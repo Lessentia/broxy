@@ -25,9 +25,11 @@ fn guard(path: &Path) -> Result<RuGuardActor, broxy_proxy::ProxyError> {
 
 #[test]
 fn gate1_then_verified_masks_or_blocks() -> Result<(), Box<dyn std::error::Error>> {
-    let dir = std::env::temp_dir().join(format!("g2-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("g{:x}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
     fs::create_dir(&dir)?;
-    let path = dir.join("gate.sock");
+    let path = dir.join("g.s");
+    assert!(path.as_os_str().as_encoded_bytes().len() < 108); // SUN_LEN incl. NUL
     let listener = UnixListener::bind(&path)?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
     let inn = (0..100)

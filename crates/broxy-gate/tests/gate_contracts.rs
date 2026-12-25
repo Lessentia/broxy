@@ -937,3 +937,81 @@ fn non_frozen_tools_cargo_scripts_source_build_slot_guard() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn single_pass_clippy_wrapper_rejects_warnings_and_fplint_violations_equally_strictly() -> TestResult {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_nanos();
+    let base = std::env::temp_dir().join(format!("bx-1pass-{}-{nanos}", std::process::id()));
+    let target = base.join("target");
+    fs::create_dir_all(base.join("src"))?;
+    fs::create_dir_all(base.join("tests"))?;
+    let sysroot_out = Command::new("rustc").args(["--print", "sysroot"]).output()?;
+    assert!(sysroot_out.status.success(), "rustc --print sysroot failed");
+    let driver = Path::new(String::from_utf8(sysroot_out.stdout)?.trim()).join("bin/clippy-driver");
+    assert!(driver.is_file(), "missing clippy-driver at {}", driver.display());
+
+    let run_check = |lib_rs: &str, test_rs: &str| -> Result<std::process::Output, Box<dyn std::error::Error>> {
+        fs::write(base.join("src/lib.rs"), lib_rs)?;
+        fs::write(base.join("tests/smoke.rs"), test_rs)?;
+        let out = Command::new(env!("CARGO"))
+            .current_dir(&base)
+            .args(["check", "--offline", "--all-targets"])
+            .env("CARGO_TARGET_DIR", &target)
+            .env("CARGO_NET_OFFLINE", "true")
+            .env("RUSTC_WRAPPER", "")
+            .env("RUSTC_WORKSPACE_WRAPPER", env!("CARGO_BIN_EXE_broxy-gate"))
+            .env("BROXY_GATE_CLIPPY_DRIVER", &driver)
+            .output()?;
+        Ok(out)
+    };
+
+    let outcome = (|| -> TestResult {
+        fs::write(
+            base.join("Cargo.toml"),
+            "[package]\nname = \"bx_1pass_probe\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )?;
+        let clean_lib = "pub fn inc(x: u32) -> u32 {\n    x.saturating_add(1)\n}\n";
+        let clean_test = "#[test]\nfn ok() {\n    let v = std::hint::black_box(Some(1_u32)).expect(\"allowed in tests\");\n    assert_eq!(bx_1pass_probe::inc(v), 2);\n}\n";
+
+        // 1. Clean production + expect() in tests -> PASS.
+        let clean = run_check(clean_lib, clean_test)?;
+        assert!(
+            clean.status.success(),
+            "clean crate failed single-pass wrapper: {}",
+            String::from_utf8_lossy(&clean.stderr)
+        );
+
+        // 2. Artificial rustc warning in production -> FAIL.
+        let rustc_warn = run_check(
+            "pub fn inc(x: u32) -> u32 {\n    let unused = 7_u32;\n    x.saturating_add(1)\n}\n",
+            clean_test,
+        )?;
+        assert!(!rustc_warn.status.success(), "rustc warning in src must fail");
+
+        // 3. Artificial standard clippy warning in production -> FAIL.
+        let clippy_warn = run_check(
+            "pub fn inc(x: u32) -> u32 {\n    return x.saturating_add(1);\n}\n",
+            clean_test,
+        )?;
+        assert!(!clippy_warn.status.success(), "clippy warning in src must fail");
+
+        // 4. Artificial fplint P2 violation (unwrap_used) in production -> FAIL.
+        let fplint_p2 = run_check(
+            "pub fn inc(x: u32) -> u32 {\n    std::hint::black_box(Some(x)).unwrap().saturating_add(1)\n}\n",
+            clean_test,
+        )?;
+        assert!(!fplint_p2.status.success(), "fplint unwrap_used in src must fail");
+
+        // 5. Artificial rustc warning in integration test -> FAIL (-D warnings on --all-targets).
+        let test_warn = run_check(
+            clean_lib,
+            "#[test]\nfn ok() {\n    let unused = 9_u32;\n    assert_eq!(bx_1pass_probe::inc(1), 2);\n}\n",
+        )?;
+        assert!(!test_warn.status.success(), "rustc warning in tests must fail");
+        Ok(())
+    })();
+    let _ = fs::remove_dir_all(&base);
+    outcome
+}

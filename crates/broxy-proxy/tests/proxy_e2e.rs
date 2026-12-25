@@ -1,6 +1,6 @@
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::sync::mpsc;
 use std::thread;
 
@@ -337,7 +337,14 @@ fn unix_socket_ipc_forbids_tainted_extraction_protects_live_socket_and_burns() {
     )
     .expect("daemon");
 
-    let sock_path = std::env::temp_dir().join(format!("broxy_ipc_{}.sock", std::process::id()));
+    let sock_dir = std::env::temp_dir().join(format!("p1{:x}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&sock_dir);
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&sock_dir)
+        .expect("sock dir");
+    let sock_path = sock_dir.join("i.s");
+    assert!(sock_path.as_os_str().as_encoded_bytes().len() < 108); // SUN_LEN incl. NUL
     let ipc = IpcServer::bind(sock_path.clone(), daemon.client()).expect("bind ipc");
 
     let mode = std::fs::metadata(&sock_path).expect("meta").permissions().mode() & 0o777;
@@ -453,6 +460,7 @@ fn unix_socket_ipc_forbids_tainted_extraction_protects_live_socket_and_burns() {
     }
 
     ipc.shutdown();
+    let _ = std::fs::remove_dir_all(&sock_dir);
     daemon.shutdown();
 }
 
@@ -466,7 +474,14 @@ fn ipc_shutdown_does_not_hang_when_socket_path_unlinked_or_replaced() {
         AntiSpinConfig::default(),
     )
     .expect("daemon");
-    let sock_path = std::env::temp_dir().join(format!("bu_{}.sock", std::process::id()));
+    let sock_dir = std::env::temp_dir().join(format!("p2{:x}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&sock_dir);
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&sock_dir)
+        .expect("sock dir");
+    let sock_path = sock_dir.join("i.s");
+    assert!(sock_path.as_os_str().as_encoded_bytes().len() < 108); // SUN_LEN incl. NUL
     let ipc = IpcServer::bind(sock_path.clone(), daemon.client()).expect("bind");
 
     // Simulate another process unlinking and replacing the public socket path!
@@ -481,7 +496,7 @@ fn ipc_shutdown_does_not_hang_when_socket_path_unlinked_or_replaced() {
     );
     // Replacement inode MUST NOT be deleted by the old server's cleanup!
     assert_eq!(std::fs::read(&sock_path).expect("read replacement"), b"replacement_file");
-    let _ = std::fs::remove_file(&sock_path);
+    let _ = std::fs::remove_dir_all(&sock_dir);
     daemon.shutdown();
 }
 

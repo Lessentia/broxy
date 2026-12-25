@@ -11,7 +11,12 @@ const IMAGE: &[u8] = b"\x89PNG\r\n\x1a\nsynthetic";
 
 #[test]
 fn visual_original_and_text_share_one_turn_even_in_replayed_history() -> Result {
-    let path = std::env::temp_dir().join(format!("risk-{}.sock", std::process::id()));
+    use std::os::unix::fs::DirBuilderExt;
+    let dir = std::env::temp_dir().join(format!("sr2{:x}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+    let path = dir.join("v.s");
+    assert!(path.as_os_str().as_encoded_bytes().len() < 108); // SUN_LEN incl. NUL
     let socket = UnixListener::bind(&path)?;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
     let harness = Harness::new(Default::default())?;
@@ -79,6 +84,6 @@ fn visual_original_and_text_share_one_turn_even_in_replayed_history() -> Result 
         assert_eq!(summary.cumulative_bits, if added { 25 } else { 16 });
         assert_eq!(harness.count(), 1);
     }
-    std::fs::remove_file(path)?;
+    std::fs::remove_dir_all(dir)?;
     Ok(())
 }

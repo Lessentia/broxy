@@ -108,7 +108,13 @@ fn p0_run_passes_clean_ref_as_literal_env_data_never_shell_code() {
     )
     .expect("daemon");
     let pid = std::process::id();
-    let sock = std::env::temp_dir().join(format!("broxy_cli_p0_{pid}.sock"));
+    let sock_dir = tempfile::Builder::new()
+        .prefix("c")
+        .rand_bytes(3)
+        .tempdir_in(std::env::temp_dir())
+        .expect("sock dir");
+    let sock = sock_dir.path().join("i.s");
+    assert!(sock.as_os_str().as_encoded_bytes().len() < 108); // SUN_LEN incl. NUL
     let pwn_marker = std::env::temp_dir().join(format!("broxy_cli_pwn_{pid}"));
     let _ = fs::remove_file(&pwn_marker);
     let ipc = IpcServer::bind(sock.clone(), daemon.client()).expect("ipc");
@@ -447,8 +453,12 @@ fn dogfooding_run_preserves_multi_arg_quotes_and_avoids_short_output_digest_bloa
         ScanPolicy::default(),
         AntiSpinConfig::default(),
     )?;
-    let tmp = tempfile::tempdir()?;
-    let sock = tmp.path().join("ipc.sock");
+    let tmp = tempfile::Builder::new()
+        .prefix("c")
+        .rand_bytes(3)
+        .tempdir_in(std::env::temp_dir())?;
+    let sock = tmp.path().join("i.s");
+    assert!(sock.as_os_str().as_encoded_bytes().len() < 108); // SUN_LEN incl. NUL
     let ipc = IpcServer::bind(sock.clone(), daemon.client())?;
 
     // Multi-arg `broxy run -- printf '%s\n' "alpha beta"` MUST preserve literal quoting AND

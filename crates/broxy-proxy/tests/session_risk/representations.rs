@@ -137,7 +137,12 @@ fn vault_entries(scope: &Scope) -> Result<usize> {
 
 #[test]
 fn latched_scope_skips_visual_sidecar_and_vault_writes() -> Result {
-    let path = std::env::temp_dir().join(format!("latched-{}.sock", std::process::id()));
+    use std::os::unix::fs::DirBuilderExt;
+    let dir = std::env::temp_dir().join(format!("sr1{:x}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+    let path = dir.join("v.s");
+    assert!(path.as_os_str().as_encoded_bytes().len() < 108); // SUN_LEN incl. NUL
     let socket = UnixListener::bind(&path)?;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
     socket.set_nonblocking(true)?;
@@ -178,7 +183,7 @@ fn latched_scope_skips_visual_sidecar_and_vault_writes() -> Result {
         assert_eq!(scope.session.session_risk_summary()?, before);
     }
     assert_eq!(harness.count(), 1);
-    std::fs::remove_file(path)?;
+    std::fs::remove_dir_all(dir)?;
     Ok(())
 }
 

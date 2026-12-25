@@ -1,6 +1,7 @@
 mod arena;
 mod build_graph;
 mod build_slot;
+mod clippy_pass;
 mod inventory;
 mod metrics;
 mod mutation;
@@ -11,6 +12,8 @@ mod scratch;
 mod standalone;
 mod static_checks;
 mod suites;
+
+pub use clippy_pass::{CLIPPY_DRIVER_ENV, exec_wrapper as exec_clippy_wrapper};
 
 use crate::domain::{
     cli::{Action, Options, Scope, parse},
@@ -188,10 +191,14 @@ fn run(repo: &Path, opts: Options, git_head: String) -> Result<Value> {
     let mut value = serde_json::to_value(report)?;
     if let Some(obj) = value.as_object_mut() {
         obj.insert("inventory_version".into(), json!(inventory::INVENTORY_VERSION));
-        obj.insert(
-            "linker".into(),
-            json!(if linker_flag.is_some() { "mold" } else { "default" }),
-        );
+        let effective_linker = if process::merged_rustflags(linker_flag)
+            .is_some_and(|flags| flags.contains("mold"))
+        {
+            "mold"
+        } else {
+            "default"
+        };
+        obj.insert("linker".into(), json!(effective_linker));
         obj.insert("workers".into(), json!(jobs));
         obj.insert("incremental".into(), json!(incremental));
         if let Ok(prep) = prepared {

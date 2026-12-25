@@ -40,8 +40,7 @@ pub fn git(root: &Path, args: &[&str]) -> Result<String> {
 }
 pub fn detect_mold(mode: LinkerMode) -> Result<Option<&'static str>> {
     match mode {
-        LinkerMode::Default => Ok(None),
-        LinkerMode::Auto => Ok(Path::new(MOLD_PATH).is_file().then_some(MOLD_FLAG)),
+        LinkerMode::Default | LinkerMode::Auto => Ok(None),
         LinkerMode::Mold => {
             if Path::new(MOLD_PATH).is_file() {
                 Ok(Some(MOLD_FLAG))
@@ -162,4 +161,21 @@ pub fn output_file(repo: &Path, path: &Path, bytes: &[u8]) -> Result<()> {
     let mut file = std::fs::File::create_new(parent.join(name))?;
     file.write_all(bytes)?;
     file.flush().map_err(io::Error::into)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detect_mold_keeps_explicit_mold_and_avoids_auto_divergence() -> Result<()> {
+        assert_eq!(detect_mold(LinkerMode::Default)?, None);
+        assert_eq!(detect_mold(LinkerMode::Auto)?, None);
+        if Path::new(MOLD_PATH).is_file() {
+            assert_eq!(detect_mold(LinkerMode::Mold)?, Some(MOLD_FLAG));
+        } else {
+            assert!(detect_mold(LinkerMode::Mold).is_err());
+        }
+        Ok(())
+    }
 }
