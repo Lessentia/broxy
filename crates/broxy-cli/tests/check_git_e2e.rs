@@ -483,3 +483,273 @@ fn review_regressions_oversized_vault_sibling_env_explicit_auth_and_space_and_pa
         .expect("run commit -a");
     assert!(!commit_a.status.success(), "commit -a bypassed pre-exec leak check");
 }
+
+fn png_payload(size: usize) -> Vec<u8> {
+    let mut buf = vec![0x89u8, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d];
+    if size > buf.len() {
+        buf.resize(size, 0x5au8);
+    }
+    buf
+}
+
+fn broxy_isolated(repo: &Path) -> Command {
+    let mut cmd = Command::new(broxy_bin());
+    cmd.current_dir(repo)
+        .env_remove("BROXY_SESSION_ID")
+        .env_remove("BROXY_SESSION_FILE")
+        .env_remove("BROXY_CHECK_TOKEN")
+        .env_remove("BROXY_CHECK_SOCKET");
+    cmd
+}
+
+#[test]
+fn batch_staged_binary_inspection_handles_60_pngs_disguised_secrets_and_oversized_fail_closed() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let repo = tmp.path();
+    init_repo(repo);
+
+    fs::write(repo.join(".gitattributes"), "*.dat binary\n").expect("write gitattributes");
+    assert!(git(repo, &["add", ".gitattributes"]).status.success());
+    assert!(git(repo, &["commit", "-q", "-m", "init"]).status.success());
+
+    // 1. 60 staged 256 KiB PNG binaries pass cleanly in one batch.
+    let img_dir = repo.join("assets");
+    fs::create_dir_all(&img_dir).expect("mkdir assets");
+    let png_256k = png_payload(256 * 1024);
+    for idx in 0..60 {
+        fs::write(img_dir.join(format!("img_{idx:02}.png")), &png_256k).expect("write png");
+    }
+    assert!(git(repo, &["add", "assets"]).status.success());
+    let clean_60 = broxy_isolated(repo)
+        .args(["check", "--staged", "--json"])
+        .output()
+        .expect("check 60 pngs");
+    assert!(
+        clean_60.status.success(),
+        "60 staged PNGs failed: {}",
+        String::from_utf8_lossy(&clean_60.stderr)
+    );
+    let json_60: serde_json::Value = serde_json::from_slice(&clean_60.stdout).expect("json 60");
+    assert_eq!(json_60["status"], "clean");
+    assert_eq!(json_60["skipped_binaries"], 60);
+    assert_eq!(json_60["findings_count"], 0);
+
+    // 2. Disguised text (*.dat binary) with secret alongside 10 real binaries must BLOCK (Zero-Trace).
+    assert!(git(repo, &["reset", "-q"]).status.success());
+    let mix_dir = repo.join("mix");
+    fs::create_dir_all(&mix_dir).expect("mkdir mix");
+    for idx in 0..10 {
+        fs::write(mix_dir.join(format!("real_{idx}.png")), png_payload(4096)).expect("write real");
+    }
+    let secret = concat!("ghp_", "BatchDisguisedSecret0123456789abcdef");
+    fs::write(mix_dir.join("hidden.dat"), format!("val={secret}\n")).expect("write hidden.dat");
+    assert!(git(repo, &["add", "mix"]).status.success());
+
+    let blocked = broxy_isolated(repo)
+        .args(["check", "--staged", "--json"])
+        .output()
+        .expect("check disguised mix");
+    assert_eq!(blocked.status.code(), Some(1), "disguised secret must block");
+    let out_s = String::from_utf8_lossy(&blocked.stdout);
+    let err_s = String::from_utf8_lossy(&blocked.stderr);
+    assert!(!out_s.contains(secret), "secret leaked in stdout");
+    assert!(!err_s.contains(secret), "secret leaked in stderr");
+    let json_mix: serde_json::Value = serde_json::from_str(&out_s).expect("json mix");
+    assert_eq!(json_mix["status"], "blocked");
+    assert_eq!(json_mix["skipped_binaries"], 10);
+    assert_eq!(json_mix["findings"][0]["path"], "mix/hidden.dat");
+    assert_eq!(json_mix["findings"][0]["kind"], "secret");
+
+    // 3. Disguised text > 2 MiB fails closed (exit 2), even if a NUL byte is appended past 2 MiB.
+    assert!(git(repo, &["reset", "-q"]).status.success());
+    let mut oversized = vec![b'A'; 2 * 1024 * 1024 + 1];
+    fs::write(repo.join("huge.dat"), &oversized).expect("write huge.dat");
+    assert!(git(repo, &["add", "huge.dat"]).status.success());
+    let fail_big = broxy_isolated(repo)
+        .args(["check", "--staged", "--json"])
+        .output()
+        .expect("check oversized text");
+    assert_eq!(fail_big.status.code(), Some(2), "oversized disguised text must fail closed");
+    assert!(
+        String::from_utf8_lossy(&fail_big.stderr).contains("exceeds 2 MiB check limit"),
+        "unexpected stderr: {}",
+        String::from_utf8_lossy(&fail_big.stderr)
+    );
+
+    oversized.push(0u8);
+    fs::write(repo.join("huge.dat"), &oversized).expect("write huge.dat with trailing NUL");
+    assert!(git(repo, &["add", "huge.dat"]).status.success());
+    let fail_trailing_nul = broxy_isolated(repo)
+        .args(["check", "--staged", "--json"])
+        .output()
+        .expect("check oversized trailing nul");
+    assert_eq!(
+        fail_trailing_nul.status.code(),
+        Some(2),
+        "trailing NUL past 2 MiB must not bypass check limit"
+    );
+
+    // 4. Genuine binary > 2 MiB (PNG with early NUL) passes cleanly via streaming early-NUL.
+    assert!(git(repo, &["reset", "-q"]).status.success());
+    fs::write(repo.join("large.png"), png_payload(2 * 1024 * 1024 + 8192)).expect("write large png");
+    assert!(git(repo, &["add", "large.png"]).status.success());
+    let ok_large_png = broxy_isolated(repo)
+        .args(["check", "--staged", "--json"])
+        .output()
+        .expect("check large png");
+    assert!(
+        ok_large_png.status.success(),
+        "large genuine PNG failed: {}",
+        String::from_utf8_lossy(&ok_large_png.stderr)
+    );
+    let json_large: serde_json::Value = serde_json::from_slice(&ok_large_png.stdout).expect("json");
+    assert_eq!(json_large["skipped_binaries"], 1);
+}
+
+#[test]
+fn batch_staged_binary_inspection_edge_cases_delete_cyrillic_newline_empty_and_worktree() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let repo = tmp.path().join("repo");
+    fs::create_dir_all(&repo).expect("mkdir repo");
+    init_repo(&repo);
+
+    fs::write(repo.join(".gitattributes"), "*.dat binary\n").expect("write attrs");
+    fs::write(repo.join("to_delete.png"), png_payload(512)).expect("write delete target");
+    fs::write(repo.join("tracked_big.png"), png_payload(256)).expect("write tracked png");
+    fs::write(repo.join("tracked_text.dat"), "init\n").expect("write tracked dat");
+    assert!(
+        git(
+            &repo,
+            &[
+                "add",
+                ".gitattributes",
+                "to_delete.png",
+                "tracked_big.png",
+                "tracked_text.dat",
+            ],
+        )
+        .status
+        .success()
+    );
+    assert!(git(&repo, &["commit", "-q", "-m", "baseline"]).status.success());
+
+    // 1. Staged deletion of a binary + empty 0-byte binary-flagged file + normal PNG.
+    assert!(git(&repo, &["rm", "-q", "to_delete.png"]).status.success());
+    fs::write(repo.join("empty.dat"), b"").expect("write empty.dat");
+    fs::write(repo.join("fresh.png"), png_payload(1024)).expect("write fresh.png");
+    assert!(git(&repo, &["add", "empty.dat", "fresh.png"]).status.success());
+    let edge_clean = broxy_isolated(&repo)
+        .args(["check", "--staged", "--json"])
+        .output()
+        .expect("check deletion + empty");
+    assert!(
+        edge_clean.status.success(),
+        "deletion + empty failed: {}",
+        String::from_utf8_lossy(&edge_clean.stderr)
+    );
+    let json_edge: serde_json::Value = serde_json::from_slice(&edge_clean.stdout).expect("json");
+    assert_eq!(json_edge["status"], "clean");
+    // to_delete.png (missing -> genuine) + fresh.png (genuine) = 2; empty.dat (0 bytes -> scanned text, 0 findings).
+    assert_eq!(json_edge["skipped_binaries"], 2);
+
+    // 2. Spaces and Cyrillic filenames (genuine binary + disguised secret).
+    assert!(git(&repo, &["reset", "-q", "HEAD"]).status.success());
+    let cyr_dir = repo.join("папка с пробелом");
+    fs::create_dir_all(&cyr_dir).expect("mkdir cyr");
+    let secret = concat!("ghp_", "CyrillicPathSecret0123456789abcdef12");
+    fs::write(cyr_dir.join("картинка 1.png"), png_payload(1024)).expect("write cyr png");
+    fs::write(cyr_dir.join("секрет файл.dat"), format!("val={secret}\n")).expect("write cyr dat");
+    assert!(git(&repo, &["add", "папка с пробелом"]).status.success());
+    let cyr_res = broxy_isolated(&repo)
+        .args(["check", "--staged", "--json"])
+        .output()
+        .expect("check cyrillic");
+    assert_eq!(cyr_res.status.code(), Some(1), "cyrillic disguised secret must block");
+    let cyr_out = String::from_utf8_lossy(&cyr_res.stdout);
+    assert!(!cyr_out.contains(secret));
+    let cyr_json: serde_json::Value = serde_json::from_str(&cyr_out).expect("cyr json");
+    assert_eq!(cyr_json["skipped_binaries"], 1);
+    assert_eq!(cyr_json["findings"][0]["path"], "папка с пробелом/секрет файл.dat");
+
+    // 3. Filename containing literal `\n` exercises single-path fallback alongside batched PNG.
+    assert!(git(&repo, &["reset", "-q", "HEAD"]).status.success());
+    let nl_dat = "line1\nline2.dat";
+    let nl_png = "line1\nbin.png";
+    fs::write(repo.join(nl_dat), format!("val={secret}\n")).expect("write nl dat");
+    fs::write(repo.join(nl_png), png_payload(512)).expect("write nl png");
+    fs::write(repo.join("normal_batch.png"), png_payload(512)).expect("write normal png");
+    assert!(git(&repo, &["add", nl_dat, nl_png, "normal_batch.png"]).status.success());
+    let nl_res = broxy_isolated(&repo)
+        .args(["check", "--staged", "--json"])
+        .output()
+        .expect("check newline path");
+    assert_eq!(nl_res.status.code(), Some(1), "newline disguised secret must block");
+    let nl_out = String::from_utf8_lossy(&nl_res.stdout);
+    assert!(!nl_out.contains(secret));
+    let nl_json: serde_json::Value = serde_json::from_str(&nl_out).expect("nl json");
+    assert_eq!(nl_json["skipped_binaries"], 2);
+    assert_eq!(nl_json["findings"][0]["path"], nl_dat);
+
+    // 4. Genuine newline PNG alone passes cleanly via fallback.
+    assert!(git(&repo, &["reset", "-q", "HEAD"]).status.success());
+    assert!(git(&repo, &["add", nl_png]).status.success());
+    let nl_clean = broxy_isolated(&repo)
+        .args(["check", "--staged", "--json"])
+        .output()
+        .expect("check newline png");
+    assert!(nl_clean.status.success());
+    let nl_clean_json: serde_json::Value = serde_json::from_slice(&nl_clean.stdout).expect("json");
+    assert_eq!(nl_clean_json["skipped_binaries"], 1);
+
+    // 5. Worktree scope (`git commit -am` via `broxy run`) streams >2 MiB genuine PNG cleanly
+    //    and fails closed on >2 MiB disguised text without touching ambient sockets.
+    assert!(git(&repo, &["reset", "-q", "HEAD"]).status.success());
+    assert!(git(&repo, &["checkout", "-q", "--", "to_delete.png"]).status.success());
+    let daemon = SessionDaemon::spawn(
+        VaultConfig::default(),
+        ScanPolicy::default(),
+        AntiSpinConfig::default(),
+    )
+    .expect("daemon");
+    let sid_str = "bxs_22223333444455556666777788889999";
+    let sock = tmp.path().join("broxy.sock");
+    let _ipc = IpcServer::bind(sock.clone(), daemon.client()).expect("bind");
+
+    fs::write(repo.join("tracked_big.png"), png_payload(2 * 1024 * 1024 + 4096))
+        .expect("overwrite tracked png with >2 MiB");
+    let commit_a_bin = broxy_isolated(&repo)
+        .env("BROXY_SESSION_ID", sid_str)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .args(["run", "--socket"])
+        .arg(&sock)
+        .args(["--", "git", "commit", "-am", "update large png"])
+        .output()
+        .expect("run commit -am large png");
+    assert!(
+        commit_a_bin.status.success(),
+        "large genuine PNG in worktree commit -a failed: {}",
+        String::from_utf8_lossy(&commit_a_bin.stderr)
+    );
+
+    fs::write(repo.join("tracked_text.dat"), vec![b'B'; 2 * 1024 * 1024 + 1])
+        .expect("overwrite tracked dat with >2 MiB text");
+    let commit_a_big_text = broxy_isolated(&repo)
+        .env("BROXY_SESSION_ID", sid_str)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .args(["run", "--socket"])
+        .arg(&sock)
+        .args(["--", "git", "commit", "-am", "oversized disguised text"])
+        .output()
+        .expect("run commit -am oversized text");
+    assert!(
+        !commit_a_big_text.status.success(),
+        "oversized disguised text in worktree commit -a must fail closed"
+    );
+    assert!(
+        String::from_utf8_lossy(&commit_a_big_text.stderr).contains("exceeds 2 MiB check limit"),
+        "unexpected stderr: {}",
+        String::from_utf8_lossy(&commit_a_big_text.stderr)
+    );
+}

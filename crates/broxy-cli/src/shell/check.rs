@@ -14,7 +14,7 @@ use broxy_scanner::{
 };
 use git_ops::{
     BlobInspection, MAX_CHECK_INPUT_BYTES, effective_hooks_dir, has_broxy_hook,
-    inspect_binary_path, list_binary_paths, read_git_diff,
+    inspect_binary_paths, list_binary_paths, read_git_diff,
 };
 use serde::Serialize;
 use std::fs::File;
@@ -153,9 +153,10 @@ fn check_git_scope(
         append_diff_vault_findings(q, &parsed, &mut report)?;
     }
     let binary_paths = list_binary_paths(repo_dir, scope)?;
+    let inspections = inspect_binary_paths(repo_dir, scope, &binary_paths)?;
     let mut genuine_binaries = 0usize;
-    for path in &binary_paths {
-        match inspect_binary_path(repo_dir, scope, path)? {
+    for (path, inspection) in binary_paths.iter().zip(inspections) {
+        match inspection {
             BlobInspection::GenuineBinary => genuine_binaries += 1,
             BlobInspection::DisguisedText(blob) => {
                 let text = String::from_utf8_lossy(&blob);
