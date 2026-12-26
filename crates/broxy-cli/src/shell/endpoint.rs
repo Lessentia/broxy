@@ -113,7 +113,6 @@ impl Endpoint {
     fn select(config: &str, explicit: Option<PathBuf>, access: Access) -> Result<Self, EndpointError> {
         let binding = SessionBinding::from_env()
             .map_err(|e| EndpointError::new(FailureReason::IpcError, e.to_string()))?;
-        let fetch_caps = matches!(access, Access::Run(_));
         if explicit.is_none()
             && config.is_empty()
             && binding == SessionBinding::Legacy
@@ -121,7 +120,7 @@ impl Endpoint {
             if let Some(ws) = Workspace::automatic()
                 .map_err(|e| EndpointError::new(FailureReason::IpcError, e.to_string()))?
             {
-                let lease = ws.lease(access).map_err(|e| {
+                let leased = ws.lease(access).map_err(|e| {
                     let msg = e.to_string();
                     let reason = if msg.contains("incompatible workspace session") {
                         FailureReason::UnsupportedDaemon
@@ -130,12 +129,8 @@ impl Endpoint {
                     };
                     EndpointError::new(reason, format!("workspace session: {msg}"))
                 })?;
+                let (lease, caps) = leased.unzip();
                 let socket = ws.socket();
-                let caps = if fetch_caps && lease.is_some() {
-                    send_ipc_capabilities(&socket).ok()
-                } else {
-                    None
-                };
                 return Ok(Self { socket, route: Route::Workspace(lease), caps });
             }
             // Agent output must not silently enter a machine-wide legacy namespace.
@@ -144,6 +139,7 @@ impl Endpoint {
             }
         }
         let socket = socket_path(config, explicit);
+        let fetch_caps = matches!(access, Access::Run(_));
         let scope = match access {
             Access::Run(_) => binding.negotiate_run(&socket),
             Access::Read | Access::Scan => binding.negotiate(&socket),

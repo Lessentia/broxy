@@ -1,7 +1,7 @@
 //! A workspace owns one local RAM actor. Clients hold shared directory locks until
 //! completion. Binding and idle shutdown both require an exclusive directory lock.
 use super::{Outcome, effective_uid, runner};
-use broxy_proxy::{IpcServer, shell::ipc_server::probe};
+use broxy_proxy::{DaemonCapabilities, IpcServer, shell::ipc_server::probe};
 use std::{
     env,
     fs::{self, File, TryLockError},
@@ -104,7 +104,7 @@ impl Workspace {
         Ok(dir)
     }
 
-    fn ready(&self) -> Outcome<bool> {
+    fn ready(&self) -> Outcome<Option<DaemonCapabilities>> {
         let socket = self.socket();
         match fs::symlink_metadata(&socket) {
             Ok(m)
@@ -113,34 +113,32 @@ impl Workspace {
                     && m.mode() & 0o777 == 0o600 =>
             {}
             Ok(_) => return Err("expected a private session socket".into()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e.into()),
         }
-        let Some(caps) = probe(&socket)? else { return Ok(false) };
-        if caps.protocol_version != runner::PROTOCOL
-            || !caps.supports_reports()
-        {
+        let Some(caps) = probe(&socket)? else { return Ok(None) };
+        if caps.protocol_version != runner::PROTOCOL || !caps.supports_reports() {
             return Err("incompatible workspace session".into());
         }
-        Ok(true)
+        Ok(Some(caps))
     }
 
     /// Inspection never creates a directory or starts a replacement.
-    pub(super) fn lease(&self, access: Access) -> Outcome<Option<File>> {
+    pub(super) fn lease(&self, access: Access) -> Outcome<Option<(File, DaemonCapabilities)>> {
         let config = match access {
             Access::Read => {
                 if !self.dir.try_exists()? { return Ok(None); }
                 let dir = self.directory()?;
-                wait_for(|| dir.try_lock_shared(), || Ok(true))?;
-                return Ok(self.ready()?.then_some(dir));
+                wait_for(|| dir.try_lock_shared(), || Ok(Some(())))?;
+                return Ok(self.ready()?.map(|caps| (dir, caps)));
             }
             Access::Scan => None,
             Access::Run(path) => path,
         };
         let dir = self.directory()?;
         let mut child: Option<Child> = None;
-        wait_for(|| dir.try_lock_shared(), || {
-            if self.ready()? { return Ok(true); }
+        let caps = wait_for(|| dir.try_lock_shared(), || {
+            if let Some(caps) = self.ready()? { return Ok(Some(caps)); }
             dir.unlock()?;
             if let Some(process) = &mut child {
                 if let Some(status) = process.try_wait()? {
@@ -149,9 +147,9 @@ impl Workspace {
             } else {
                 child = Some(start(config.as_deref())?);
             }
-            Ok(false)
+            Ok(None)
         })?;
-        Ok(Some(dir))
+        Ok(Some((dir, caps)))
     }
 
     pub(super) fn serve(config: Option<&Path>) -> Outcome {
@@ -161,8 +159,8 @@ impl Workspace {
         let cfg = runner::load_config(config, Some(crate::domain::config::Profile::Strict))?;
         let idle = cfg.vault.ttl_seconds.min(1800) * 1000;
         let dir = workspace.directory()?;
-        wait_for(|| dir.try_lock(), || Ok(true))?;
-        if workspace.ready()? {
+        wait_for(|| dir.try_lock(), || Ok(Some(())))?;
+        if workspace.ready()?.is_some() {
             return Ok(());
         }
         let daemon = runner::session_daemon(&cfg)?;
@@ -191,15 +189,19 @@ impl Workspace {
 
 /// A failed readiness check releases the lease before retrying. Lock contention
 /// and helper startup share a single deadline.
-fn wait_for(
+fn wait_for<T>(
     mut lock: impl FnMut() -> Result<(), TryLockError>,
-    mut ready: impl FnMut() -> Outcome<bool>,
-) -> Outcome {
+    mut ready: impl FnMut() -> Outcome<Option<T>>,
+) -> Outcome<T> {
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
         match lock() {
-            Ok(()) if ready()? => return Ok(()),
-            Ok(()) | Err(TryLockError::WouldBlock) => (),
+            Ok(()) => {
+                if let Some(value) = ready()? {
+                    return Ok(value);
+                }
+            }
+            Err(TryLockError::WouldBlock) => (),
             Err(TryLockError::Error(e)) => return Err(e.into()),
         }
         if Instant::now() >= deadline {
@@ -279,4 +281,63 @@ fn session_drops_call_metadata() {
     assert!(child.get_envs().all(|(name, _)| {
         name != "BROXY_FEEDBACK" && !name.as_encoded_bytes().starts_with(b"BROXY_EFFICIENCY")
     }));
+}
+
+#[test]
+fn workspace_endpoint_reuses_lease_capabilities() -> Outcome {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::{fs::PermissionsExt, net::UnixListener};
+    use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+    const CHILD: &str = "BROXY_TEST_WS_CAPS_CHILD";
+    if env::var_os(CHILD).is_none() {
+        let base = env::temp_dir();
+        let parent = if base.is_absolute() && base.as_os_str().len() <= 36 { base } else { PathBuf::from("/tmp") };
+        let tmp = tempfile::tempdir_in(parent)?;
+        let (repo, rt) = (tmp.path().join("repo"), tmp.path().join("rt"));
+        fs::create_dir_all(repo.join(".git"))?;
+        fs::create_dir(&rt)?;
+        fs::set_permissions(&rt, fs::Permissions::from_mode(0o700))?;
+        let out = Command::new(env::current_exe()?)
+            .args(["--exact", "shell::session::workspace_endpoint_reuses_lease_capabilities"])
+            .current_dir(&repo).env_clear().env("XDG_RUNTIME_DIR", &rt).env(CHILD, "1")
+            .output()?;
+        assert!(
+            out.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr),
+        );
+        return Ok(());
+    }
+    let ws = Workspace::automatic()?.ok_or("expected workspace")?;
+    let _dir = ws.directory()?;
+    let sock = ws.socket();
+    let listener = UnixListener::bind(&sock)?;
+    fs::set_permissions(&sock, fs::Permissions::from_mode(0o600))?;
+    let policy = DaemonCapabilities::REPORT_POLICY;
+    let caps_json = format!(r#"{{"protocol_version":2,"server_version":"0.2.7","capabilities":["present.v1","diagnose.v2","{policy}","vault_check.v1","capture_window.v1","log_grep_notice.v1"],"session_isolation":true,"mitm_supported":true,"tool_guard_supported":true,"command_ingest_supported":true}}"#);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_srv = Arc::clone(&calls);
+    let server = thread::spawn(move || {
+        for _ in 0..2 {
+            let Ok((mut stream, _)) = listener.accept() else { break };
+            let mut line = String::new();
+            let _read = BufReader::new(&stream).read_line(&mut line);
+            assert!(line.contains("capabilities"));
+            calls_srv.fetch_add(1, Ordering::SeqCst);
+            let _wrote = writeln!(stream, "{caps_json}");
+        }
+    });
+    let ep_open = super::endpoint::Endpoint::open(None).map_err(String::from)?;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let ep_run = super::endpoint::Endpoint::for_run("", None, None).map_err(String::from)?;
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert!(server.join().is_ok());
+    for ep in [&ep_open, &ep_run] {
+        assert!(ep.online().map_err(String::from)?);
+        assert!(ep.supports_vault_check() && ep.supports_capture_window());
+        assert!(ep.supports_log_grep_notice().map_err(String::from)?);
+        ep.require_reports().map_err(String::from)?;
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    Ok(())
 }

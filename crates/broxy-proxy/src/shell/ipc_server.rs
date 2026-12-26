@@ -3,7 +3,7 @@
 //! - Tracks exact `(dev, ino)` so cleanup never removes another instance's socket.
 //! - Multiplexes `UnixListener` + a private `UnixStream::pair()` shutdown pipe via `libc::poll`,
 //!   so shutdown wakes immediately even if the public socket path was unlinked or rebound.
-//! - Enforces a strict lock-free active-worker cap (`MAX_IPC_WORKERS`) plus per-client byte and
+//! - Reuses a lock-free worker pool capped at `MAX_IPC_WORKERS` plus per-client byte and
 //!   timeout bounds so hostile or stalled clients cannot exhaust threads or hang shutdown.
 
 use std::fs;
@@ -13,7 +13,8 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -76,11 +77,10 @@ impl IpcServer {
 
         let stop = Arc::new(AtomicBool::new(false));
         let stop_flag = Arc::clone(&stop);
-        let active_workers = Arc::new(AtomicUsize::new(0));
 
         let join = thread::Builder::new()
             .name("broxy-ipc-listener".to_string())
-            .spawn(move || accept_loop(listener, wake_rx, session, stop_flag, active_workers))
+            .spawn(move || accept_loop(listener, wake_rx, session, stop_flag))
             .map_err(|err| ProxyError::Io(err.to_string()))?;
 
         Ok(Self {
@@ -194,38 +194,95 @@ fn wait_for_listener_or_wake(listener_fd: i32, wake_fd: i32) -> PollOutcome {
     PollOutcome::Retry
 }
 
-struct WorkerSlotGuard {
-    counter: Arc<AtomicUsize>,
+struct WorkerSlot {
+    busy: Arc<AtomicBool>,
+    tx: SyncSender<UnixStream>,
+    join: JoinHandle<()>,
 }
 
-impl WorkerSlotGuard {
-    fn try_acquire(counter: &Arc<AtomicUsize>, limit: usize) -> Option<Self> {
-        let mut current = counter.load(Ordering::Acquire);
-        loop {
-            if current >= limit {
-                return None;
+struct WorkerPool {
+    slots: Vec<WorkerSlot>,
+}
+
+impl WorkerPool {
+    const fn new() -> Self {
+        Self { slots: Vec::new() }
+    }
+
+    fn dispatch(&mut self, stream: UnixStream, session: &SessionClient) -> bool {
+        self.slots.retain(|slot| !slot.join.is_finished());
+        let Some(stream) = self.try_reuse(stream) else {
+            return true;
+        };
+        if self.slots.len() >= MAX_IPC_WORKERS {
+            reply_busy(stream);
+            return true;
+        }
+        match spawn_worker(stream, session.clone()) {
+            Ok(slot) => {
+                self.slots.push(slot);
+                true
             }
-            match counter.compare_exchange_weak(
-                current,
-                current + 1,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => {
-                    return Some(Self {
-                        counter: Arc::clone(counter),
-                    });
-                }
-                Err(observed) => current = observed,
-            }
+            Err(_) => false,
         }
     }
+
+    fn try_reuse(&self, mut stream: UnixStream) -> Option<UnixStream> {
+        for slot in &self.slots {
+            if slot
+                .busy
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+            {
+                continue;
+            }
+            match slot.tx.try_send(stream) {
+                Ok(()) => return None,
+                Err(TrySendError::Full(returned)) => {
+                    slot.busy.store(false, Ordering::Release);
+                    stream = returned;
+                }
+                Err(TrySendError::Disconnected(returned)) => {
+                    stream = returned;
+                }
+            }
+        }
+        Some(stream)
+    }
 }
 
-impl Drop for WorkerSlotGuard {
-    fn drop(&mut self) {
-        self.counter.fetch_sub(1, Ordering::AcqRel);
+fn spawn_worker(first: UnixStream, session: SessionClient) -> io::Result<WorkerSlot> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    let busy = Arc::new(AtomicBool::new(true));
+    let worker_busy = Arc::clone(&busy);
+    let join = thread::Builder::new()
+        .name("broxy-ipc-worker".to_string())
+        .spawn(move || run_worker(first, rx, session, worker_busy))?;
+    Ok(WorkerSlot { busy, tx, join })
+}
+
+fn run_worker(
+    first: UnixStream,
+    rx: Receiver<UnixStream>,
+    session: SessionClient,
+    busy: Arc<AtomicBool>,
+) {
+    let mut next = Some(first);
+    while let Some(stream) = next.take().or_else(|| rx.recv().ok()) {
+        if let Err(err) = handle_ipc_connection(stream, &session) {
+            let _ignored = err;
+        }
+        busy.store(false, Ordering::Release);
     }
+}
+
+fn reply_busy(mut stream: UnixStream) {
+    let _wt = stream.set_write_timeout(Some(BUSY_REPLY_TIMEOUT));
+    let resp = IpcResponse::error(
+        IpcErrorCode::IpcError,
+        "IPC server busy: maximum concurrent workers reached",
+    );
+    let _sent = write_ipc_response(&mut stream, &resp);
 }
 
 fn accept_loop(
@@ -233,63 +290,38 @@ fn accept_loop(
     wake_rx: UnixStream,
     session: SessionClient,
     stop: Arc<AtomicBool>,
-    active_workers: Arc<AtomicUsize>,
 ) {
     let listener_fd = listener.as_raw_fd();
     let wake_fd = wake_rx.as_raw_fd();
+    let mut pool = WorkerPool::new();
 
     while !stop.load(Ordering::Relaxed) {
         match wait_for_listener_or_wake(listener_fd, wake_fd) {
             PollOutcome::WakeShutdown => break,
             PollOutcome::Retry => continue,
             PollOutcome::AcceptReady => {
-                drain_pending_accepts(&listener, &session, &stop, &active_workers);
+                drain_pending_accepts(&listener, &session, &stop, &mut pool);
             }
         }
     }
+    // Dropping `pool` closes every worker's channel without joining stalled clients.
 }
 
 fn drain_pending_accepts(
     listener: &UnixListener,
     session: &SessionClient,
     stop: &Arc<AtomicBool>,
-    active_workers: &Arc<AtomicUsize>,
+    pool: &mut WorkerPool,
 ) {
     while !stop.load(Ordering::Relaxed) {
         match listener.accept() {
-            Ok((mut stream, _addr)) => {
+            Ok((stream, _addr)) => {
                 let _blocking = stream.set_nonblocking(false);
-                let Some(slot_guard) =
-                    WorkerSlotGuard::try_acquire(active_workers, MAX_IPC_WORKERS)
-                else {
-                    let _wt = stream.set_write_timeout(Some(BUSY_REPLY_TIMEOUT));
-                    let resp = IpcResponse::error(
-                        IpcErrorCode::IpcError,
-                        "IPC server busy: maximum concurrent workers reached",
-                    );
-                    let _sent = write_ipc_response(&mut stream, &resp);
-                    continue;
-                };
-                let worker_session = session.clone();
-                let spawn_res = thread::Builder::new()
-                    .name("broxy-ipc-worker".to_string())
-                    .spawn(move || {
-                        let _guard = slot_guard;
-                        if let Err(err) = handle_ipc_connection(stream, &worker_session) {
-                            let _ignored = err;
-                        }
-                    });
-                if spawn_res.is_err() {
+                if !pool.dispatch(stream, session) {
                     break;
                 }
             }
-            Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
-            Err(_) => {
-                if stop.load(Ordering::Relaxed) {
-                    break;
-                }
-                break;
-            }
+            Err(_) => break,
         }
     }
 }
