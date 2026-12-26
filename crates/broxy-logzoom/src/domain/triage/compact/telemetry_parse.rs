@@ -12,7 +12,7 @@ use super::fold::scrub_changed_content;
 use super::metrics::{DurationUnit, parse_decimal_scaled, parse_duration_ns};
 use super::prefix::{TelemetryLevel, split_routine_telemetry_prefix, strip_eol};
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum SlotTemplate {
     Exact(String),
     Index(String),
@@ -38,16 +38,15 @@ pub(super) struct TelemetryRow {
 }
 
 pub(super) fn parse_telemetry_row(row_idx: usize, raw: &str) -> Option<TelemetryRow> {
+    let (timestamp, level, body) = split_routine_telemetry_prefix(raw)?;
     let line = strip_eol(raw)?;
-    if line.is_empty()
-        || line.contains("{{ref:")
-        || line.contains(['"', '\'', '`'])
+    if body.contains("{{ref:")
+        || body.contains(['"', '\'', '`'])
+        || contains_source_location(body)
         || is_error_line(line)
-        || contains_source_location(line)
     {
         return None;
     }
-    let (timestamp, level, body) = split_routine_telemetry_prefix(raw)?;
     let (safe, _) = scrub_prose(body, ReportMode::Agent);
     let scrubbed = scrub_changed_content(body, &safe);
     let cleaned = if scrubbed {
@@ -105,27 +104,26 @@ fn classify_token(tok: &str) -> Option<(SlotTemplate, SlotValue)> {
 }
 
 fn classify_kv(tok: &str, key: &str, val: &str) -> Option<(SlotTemplate, SlotValue)> {
-    let low = key.to_ascii_lowercase();
-    if is_zero_counter_key(&low) {
+    if is_zero_counter_key(key) {
         return (val == "0").then(|| (SlotTemplate::Exact(tok.to_owned()), SlotValue::Exact));
     }
-    if is_forbidden_alert_word(&low) || is_forbidden_alert_word(val) {
+    if is_forbidden_alert_word(key) || is_forbidden_alert_word(val) {
         return None;
     }
-    if is_routing_index_key(&low)
+    if is_routing_index_key(key)
         && val.len() <= 10
         && val.bytes().all(|b| b.is_ascii_digit())
         && let Ok(n) = val.parse::<u64>()
     {
         return Some((SlotTemplate::Index(key.to_owned()), SlotValue::Index(n)));
     }
-    if let Some((ns, unit)) = parse_duration_kv(&low, val) {
+    if let Some((ns, unit)) = parse_duration_kv(key, val) {
         return Some((
             SlotTemplate::Duration(key.to_owned()),
             SlotValue::Duration { ns, unit },
         ));
     }
-    if is_correlation_key(&low) && is_safe_correlation_val(val) {
+    if is_correlation_key(key) && is_safe_correlation_val(val) {
         return Some((
             SlotTemplate::Correlation(key.to_owned()),
             SlotValue::Correlation(val.to_owned()),
@@ -134,19 +132,17 @@ fn classify_kv(tok: &str, key: &str, val: &str) -> Option<(SlotTemplate, SlotVal
     Some((SlotTemplate::Exact(tok.to_owned()), SlotValue::Exact))
 }
 
-fn parse_duration_kv(low_key: &str, val: &str) -> Option<(u64, DurationUnit)> {
-    match low_key {
-        "latency" | "duration" | "elapsed" | "rtt" | "took" => parse_duration_ns(val),
-        "latency_ms" | "duration_ms" | "elapsed_ms" | "rtt_ms" => {
-            parse_decimal_scaled(val, DurationUnit::Ms).map(|ns| (ns, DurationUnit::Ms))
-        }
-        "latency_us" | "duration_us" => {
-            parse_decimal_scaled(val, DurationUnit::Us).map(|ns| (ns, DurationUnit::Us))
-        }
-        "latency_s" | "duration_s" => {
-            parse_decimal_scaled(val, DurationUnit::Sec).map(|ns| (ns, DurationUnit::Sec))
-        }
-        _ => None,
+fn parse_duration_kv(key: &str, val: &str) -> Option<(u64, DurationUnit)> {
+    if matches_any_ci(key, &["latency", "duration", "elapsed", "rtt", "took"]) {
+        parse_duration_ns(val)
+    } else if matches_any_ci(key, &["latency_ms", "duration_ms", "elapsed_ms", "rtt_ms"]) {
+        parse_decimal_scaled(val, DurationUnit::Ms).map(|ns| (ns, DurationUnit::Ms))
+    } else if matches_any_ci(key, &["latency_us", "duration_us"]) {
+        parse_decimal_scaled(val, DurationUnit::Us).map(|ns| (ns, DurationUnit::Us))
+    } else if matches_any_ci(key, &["latency_s", "duration_s"]) {
+        parse_decimal_scaled(val, DurationUnit::Sec).map(|ns| (ns, DurationUnit::Sec))
+    } else {
+        None
     }
 }
 
@@ -163,60 +159,49 @@ fn is_safe_correlation_val(val: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
-fn is_zero_counter_key(low: &str) -> bool {
-    matches!(
-        low,
-        "errors"
-            | "warnings"
-            | "retries"
-            | "dropped"
-            | "failed"
-            | "timeouts"
-            | "skipped"
-            | "rejected"
-            | "throttled"
-            | "leaks"
-    )
+fn is_zero_counter_key(key: &str) -> bool {
+    const KEYS: &[&str] = &[
+        "errors", "warnings", "retries", "dropped", "failed", "timeouts", "skipped", "rejected",
+        "throttled", "leaks",
+    ];
+    matches_any_ci(key, KEYS)
 }
 
-fn is_routing_index_key(low: &str) -> bool {
-    matches!(
-        low,
-        "worker"
-            | "shard"
-            | "slot"
-            | "thread"
-            | "tid"
-            | "pid"
-            | "core"
-            | "cpu"
-            | "replica"
-            | "partition"
-            | "conn"
-            | "conn_id"
-    )
+fn is_routing_index_key(key: &str) -> bool {
+    const KEYS: &[&str] = &[
+        "worker", "shard", "slot", "thread", "tid", "pid", "core", "cpu", "replica", "partition",
+        "conn", "conn_id",
+    ];
+    matches_any_ci(key, KEYS)
 }
 
-fn is_correlation_key(low: &str) -> bool {
-    matches!(
-        low,
-        "req_id" | "request_id" | "trace_id" | "span_id" | "corr_id" | "correlation_id"
-    )
+fn is_correlation_key(key: &str) -> bool {
+    const KEYS: &[&str] = &[
+        "req_id",
+        "request_id",
+        "trace_id",
+        "span_id",
+        "corr_id",
+        "correlation_id",
+    ];
+    matches_any_ci(key, KEYS)
 }
 
 fn is_forbidden_alert_word(tok: &str) -> bool {
-    let clean = tok
-        .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-        .to_ascii_lowercase();
-    matches!(
-        clean.as_str(),
-        "warn" | "warning" | "warnings" | "deprecated" | "retry" | "retries" | "retrying"
-            | "timeout" | "timeouts" | "slow" | "stall" | "stalled" | "mismatch" | "drift"
-            | "corrupt" | "corrupted" | "anomaly" | "alert" | "critical" | "fatal" | "panic"
-            | "abort" | "aborted" | "rollback" | "denied" | "rejected" | "evicted" | "throttled"
-            | "overflow" | "underflow" | "leak" | "stale" | "dropped" | "skipped" | "ignored"
-            | "missing" | "diverged" | "error" | "errors" | "fail" | "failed" | "failure"
-    )
+    const WORDS: &[&str] = &[
+        "warn", "warning", "warnings", "deprecated", "retry", "retries", "retrying", "timeout",
+        "timeouts", "slow", "stall", "stalled", "mismatch", "drift", "corrupt", "corrupted",
+        "anomaly", "alert", "critical", "fatal", "panic", "abort", "aborted", "rollback",
+        "denied", "rejected", "evicted", "throttled", "overflow", "underflow", "leak", "stale",
+        "dropped", "skipped", "ignored", "missing", "diverged", "error", "errors", "fail",
+        "failed", "failure",
+    ];
+    let clean = tok.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+    matches_any_ci(clean, WORDS)
+}
+
+fn matches_any_ci(word: &str, candidates: &[&str]) -> bool {
+    candidates.iter().any(|c| word.eq_ignore_ascii_case(c))
 }
 
 fn contains_source_location(text: &str) -> bool {
@@ -234,4 +219,36 @@ fn contains_source_location(text: &str) -> bool {
             && line_str.bytes().all(|b| b.is_ascii_digit())
             && EXTS.iter().any(|ext| path.ends_with(ext))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SlotTemplate, parse_telemetry_row};
+
+    #[test]
+    fn prefix_first_telemetry_parser_preserves_guards_and_ci_keys() {
+        assert!(parse_telemetry_row(0, "ERROR boom\n").is_none());
+        assert!(parse_telemetry_row(0, "INFO status=503 unavailable\n").is_none());
+        assert!(parse_telemetry_row(0, "INFO failed src/main.rs:12\n").is_none());
+        assert!(parse_telemetry_row(0, "INFO errors=1 status=200 ok\n").is_none());
+
+        let parsed = parse_telemetry_row(
+            0,
+            "2026-01-01T00:00:00Z INFO Worker=3 Latency=12ms Req_Id=abc123 errors=0 status=200 ok\n",
+        );
+        assert!(parsed.is_some());
+        if let Some(row) = parsed {
+            assert_eq!(
+                row.template,
+                vec![
+                    SlotTemplate::Index("Worker".to_owned()),
+                    SlotTemplate::Duration("Latency".to_owned()),
+                    SlotTemplate::Correlation("Req_Id".to_owned()),
+                    SlotTemplate::Exact("errors=0".to_owned()),
+                    SlotTemplate::Exact("status=200".to_owned()),
+                    SlotTemplate::Exact("ok".to_owned()),
+                ]
+            );
+        }
+    }
 }

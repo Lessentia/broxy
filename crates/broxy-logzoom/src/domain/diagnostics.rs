@@ -50,10 +50,41 @@ pub(super) fn classify_line(line: &str) -> Option<DiagnosticKind> {
 }
 
 /// Zero-allocation sound prefilter covering every trigger word/prefix across all rules.
+///
+/// HTTP keywords (`http`/`status`) only trigger when the line also contains an isolated
+/// 3-digit `400..=599` status token, avoiding `to_ascii_lowercase` on `status=200` / `HTTP 200`
+/// lines while preserving exact equivalence with `detect_http` and every non-HTTP rule.
 fn has_diagnostic_candidate(trimmed: &str) -> bool {
-    trimmed
-        .split(|c: char| !c.is_alphanumeric())
-        .any(|word| word.len() >= 2 && is_trigger_word(word))
+    let mut saw_http_keyword = false;
+    let mut saw_http_err_code = false;
+    for word in trimmed.split(|c: char| !c.is_alphanumeric()) {
+        if word.len() < 2 {
+            continue;
+        }
+        if is_trigger_word(word) {
+            return true;
+        }
+        if is_http_err_code_word(word) {
+            if saw_http_keyword {
+                return true;
+            }
+            saw_http_err_code = true;
+        } else if is_http_keyword(word) {
+            if saw_http_err_code {
+                return true;
+            }
+            saw_http_keyword = true;
+        }
+    }
+    false
+}
+
+fn is_http_keyword(word: &str) -> bool {
+    word.eq_ignore_ascii_case("http") || word.eq_ignore_ascii_case("status")
+}
+
+fn is_http_err_code_word(word: &str) -> bool {
+    matches!(word.as_bytes(), [b'4' | b'5', b'0'..=b'9', b'0'..=b'9'])
 }
 
 fn is_trigger_word(word: &str) -> bool {
@@ -77,7 +108,6 @@ fn is_trigger_word(word: &str) -> bool {
         Some(b'd') => matches_any_ci(word, &["decode", "denied", "directory"]),
         Some(b'e') => matches_any_ci(word, &["err", "errors", "exist"]),
         Some(b'f') => matches_any_ci(word, &["fail", "failed", "failure", "failures", "fatal"]),
-        Some(b'h') => word.eq_ignore_ascii_case("http"),
         Some(b'i') => word.eq_ignore_ascii_case("invalid"),
         Some(b'j') => word.eq_ignore_ascii_case("jq"),
         Some(b'k') => word.eq_ignore_ascii_case("killed"),
@@ -90,10 +120,7 @@ fn is_trigger_word(word: &str) -> bool {
         Some(b'r') => matches_any_ci(word, &["refused", "requires", "reset"]),
         Some(b's') => {
             starts_with_ascii_ci(bytes, b"segfault")
-                || matches_any_ci(
-                    word,
-                    &["segmentation", "sh", "sigsegv", "status", "syntax"],
-                )
+                || matches_any_ci(word, &["segmentation", "sh", "sigsegv", "syntax"])
         }
         Some(b't') => matches_any_ci(word, &["timed", "timeout", "timeouts", "traceback"]),
         _ => false,
@@ -256,3 +283,6 @@ pub(super) fn fold_runs(text: &str, eligible: impl Fn(&str) -> bool, omit: impl 
 pub(super) fn diagnostic(line: &str) -> bool {
     matches!(line.split_once(' '), Some(("INFO" | "WARN" | "ERROR" | "DEBUG" | "TRACE" | "FATAL", _)))
 }
+
+#[cfg(test)]
+mod perf_tests;

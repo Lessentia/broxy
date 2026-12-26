@@ -104,25 +104,25 @@ fn span_zero_counted(line: &str, lower: &str, start: usize, last: &str) -> bool 
 }
 
 pub(super) fn is_http_key(key: &str) -> bool {
-    matches!(
-        key.to_ascii_lowercase().as_str(),
-        "http"
-            | "status"
-            | "http_status"
-            | "http-status"
-            | "status_code"
-            | "status-code"
-            | "http_code"
-            | "http-code"
-    )
+    const KEYS: &[&str] = &[
+        "http",
+        "status",
+        "http_status",
+        "http-status",
+        "status_code",
+        "status-code",
+        "http_code",
+        "http-code",
+    ];
+    KEYS.iter().any(|candidate| key.eq_ignore_ascii_case(candidate))
 }
 
 pub(super) fn is_http_label(label: &str) -> bool {
+    const PROTOCOLS: &[&str] = &["http/1.0", "http/1.1", "http/2", "http/2.0", "http/3"];
     is_http_key(label)
-        || matches!(
-            label.to_ascii_lowercase().as_str(),
-            "http/1.0" | "http/1.1" | "http/2" | "http/2.0" | "http/3"
-        )
+        || PROTOCOLS
+            .iter()
+            .any(|candidate| label.eq_ignore_ascii_case(candidate))
 }
 
 pub(super) fn parse_http_err(raw: &str) -> Option<(u16, &str)> {
@@ -135,26 +135,12 @@ pub(super) fn parse_http_err(raw: &str) -> Option<(u16, &str)> {
 }
 
 fn is_non_http_unit(tok: &str) -> bool {
-    let clean = tok
-        .trim_matches(|c: char| !c.is_ascii_alphanumeric())
-        .to_ascii_lowercase();
-    matches!(
-        clean.as_str(),
-        "ms" | "us"
-            | "ns"
-            | "s"
-            | "sec"
-            | "kb"
-            | "mb"
-            | "gb"
-            | "b"
-            | "bytes"
-            | "items"
-            | "rows"
-            | "lines"
-            | "files"
-            | "tests"
-            | "passed"
-            | "ok"
-    )
+    const UNITS: &[&str] = &[
+        "ms", "us", "ns", "s", "sec", "kb", "mb", "gb", "b", "bytes", "items", "rows", "lines",
+        "files", "tests", "passed", "ok",
+    ];
+    let clean = tok.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+    UNITS
+        .iter()
+        .any(|candidate| clean.eq_ignore_ascii_case(candidate))
 }

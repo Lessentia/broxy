@@ -105,8 +105,9 @@ pub(super) fn classify_errors(
             }
         }
         last_end = end;
-        let (priority, family) = block_priority(initial_kind, head);
-        let position = positions.entry(key).or_insert_with(|| {
+        let position = *positions.entry(key).or_insert_with(|| {
+            let (priority, family) = block_priority(initial_kind, head);
+            let slot = errors.len();
             errors.push(ErrorBlock {
                 kind: initial_kind,
                 priority,
@@ -115,9 +116,9 @@ pub(super) fn classify_errors(
                 rows: index..end,
                 count: 0,
             });
-            errors.len() - 1
+            slot
         });
-        if let Some(block) = errors.get_mut(*position) {
+        if let Some(block) = errors.get_mut(position) {
             block.count += 1;
         }
         index = end;

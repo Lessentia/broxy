@@ -8,6 +8,7 @@ pub const CAPTURE_BYTES: usize = 512 * 1024;
 pub(super) const LINE_CLIPPED_MARKER: &str = "… [line clipped]";
 const MAX_BLOCK_CONTEXT: usize = 10;
 const MAX_FOLLOW_UP: usize = 3;
+const MAX_SEEN_ERRORS: usize = 512;
 
 #[derive(Default)]
 pub struct Window {
@@ -87,9 +88,19 @@ impl Window {
             self.follow_up = self.follow_up.saturating_sub(1);
             return;
         }
+        let can_follow_up = self.last_kept + 1 == number && self.follow_up > 0;
+        if self.seen.len() >= MAX_SEEN_ERRORS {
+            if can_follow_up && !is_error_line(text) {
+                self.keep(number, text);
+                self.step_follow_up();
+            } else {
+                self.reset_block();
+            }
+            return;
+        }
         if is_error_line(text) {
             let key = self.dedup_key(number, text);
-            if self.seen.len() < 512 && self.seen.insert(key) {
+            if self.seen.insert(key) {
                 self.start_block(number, text);
                 self.keep(number, text);
             } else {
@@ -97,7 +108,7 @@ impl Window {
             }
             return;
         }
-        if self.last_kept + 1 == number && self.follow_up > 0 {
+        if can_follow_up {
             self.keep(number, text);
             self.step_follow_up();
         } else {
@@ -228,5 +239,36 @@ impl LineMap {
     pub(super) fn source(&self, row: usize) -> usize {
         let n = self.0.partition_point(|&(at, _)| at <= row);
         row.saturating_add(self.skipped(n))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CAPTURE_BYTES, LineMap, MAX_SEEN_ERRORS, Window};
+
+    #[test]
+    fn select_middle_stops_scanning_past_seen_cap_and_keeps_valid_map() {
+        let mut win = Window::default();
+        let pad = "INFO 2026-01-01T00:00:00Z status=200 ok padding payload for head fill\n";
+        let head_rows = (CAPTURE_BYTES / pad.len()) + 20;
+        let mut buf = String::with_capacity(head_rows * pad.len() + 700 * 64);
+        for _ in 0..head_rows {
+            buf.push_str(pad);
+        }
+        for idx in 0..MAX_SEEN_ERRORS + 120 {
+            buf.push_str(&format!("ERROR unique_cap_probe_{idx:04} failed\n"));
+            buf.push_str(&format!("plain follow_up_marker_{idx:04}\n"));
+        }
+        for _ in 0..head_rows {
+            buf.push_str(pad);
+        }
+        win.push(&buf);
+        let (text, jumps) = win.finish();
+        assert!(text.contains("ERROR unique_cap_probe_0000 failed"));
+        assert!(text.contains("ERROR unique_cap_probe_0511 failed"));
+        assert!(text.contains("plain follow_up_marker_0511"));
+        assert!(!text.contains("ERROR unique_cap_probe_0512 failed"));
+        assert!(!text.contains("ERROR unique_cap_probe_0600 failed"));
+        assert!(LineMap::new(jumps, text.lines().count()).is_ok());
     }
 }

@@ -64,6 +64,10 @@ impl BlockPlan {
         })
     }
 
+    pub(super) fn head_len(&self) -> usize {
+        self.head_rendered.len()
+    }
+
     pub(super) fn measure(&self, map: &LineMap) -> usize {
         self.head_rendered.len()
             + measure_span_with_gaps(map, SpanKind::Before, &self.before_entries, &self.before_keep)

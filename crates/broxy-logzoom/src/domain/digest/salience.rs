@@ -179,6 +179,35 @@ pub(super) fn select_before_by_cap(tiers: &[LineTier], cap: usize) -> Vec<bool> 
     keep
 }
 
+const fn gap_marker_prefix(span_kind: SpanKind) -> &'static str {
+    match span_kind { SpanKind::Before => "  ^ ... ", SpanKind::Trace => "  ... " }
+}
+
+const fn gap_marker_unit(omitted_count: usize) -> &'static str {
+    if omitted_count == 1 { "line" } else { "lines" }
+}
+
+const fn usize_digits(mut n: usize) -> usize {
+    let mut digits = 1usize;
+    while n >= 10 { n /= 10; digits += 1; }
+    digits
+}
+
+/// Exact UTF-8 byte length of [`format_gap_marker`] with zero heap allocations.
+pub(super) const fn gap_marker_len(
+    span_kind: SpanKind, omitted_count: usize, first_src: usize, last_src: usize,
+) -> usize {
+    let base = gap_marker_prefix(span_kind).len()
+        + "(+".len()
+        + usize_digits(omitted_count)
+        + " omitted ".len()
+        + gap_marker_unit(omitted_count).len()
+        + ", L".len()
+        + usize_digits(first_src)
+        + ")\n".len();
+    if first_src == last_src { base } else { base + "..".len() + usize_digits(last_src) }
+}
+
 /// Formats an honest in-place omission marker with exact 1-based `LineMap` source coordinates.
 pub(super) fn format_gap_marker(
     span_kind: SpanKind,
@@ -186,11 +215,8 @@ pub(super) fn format_gap_marker(
     first_src: usize,
     last_src: usize,
 ) -> String {
-    let prefix = match span_kind {
-        SpanKind::Before => "  ^ ... ",
-        SpanKind::Trace => "  ... ",
-    };
-    let unit = if omitted_count == 1 { "line" } else { "lines" };
+    let prefix = gap_marker_prefix(span_kind);
+    let unit = gap_marker_unit(omitted_count);
     if first_src == last_src {
         format!("{prefix}(+{omitted_count} omitted {unit}, L{first_src})\n")
     } else {
@@ -269,13 +295,12 @@ fn emit_gap(
     let raw_bytes: usize = slice.iter().map(|(_, text)| text.len()).sum();
     let first_src = slice.first().map_or(1, |(line_idx, _)| map.source(*line_idx + 1));
     let last_src = slice.last().map_or(first_src, |(line_idx, _)| map.source(*line_idx + 1));
-    let marker = format_gap_marker(span_kind, count, first_src, last_src);
-    if raw_bytes <= marker.len() {
+    if raw_bytes <= gap_marker_len(span_kind, count, first_src, last_src) {
         for (_, text) in slice {
             out.push_str(text);
         }
     } else {
-        out.push_str(&marker);
+        out.push_str(&format_gap_marker(span_kind, count, first_src, last_src));
     }
 }
 
@@ -296,7 +321,7 @@ fn measure_gap(
     let raw_bytes: usize = slice.iter().map(|(_, text)| text.len()).sum();
     let first_src = slice.first().map_or(1, |(line_idx, _)| map.source(*line_idx + 1));
     let last_src = slice.last().map_or(first_src, |(line_idx, _)| map.source(*line_idx + 1));
-    let marker_len = format_gap_marker(span_kind, count, first_src, last_src).len();
+    let marker_len = gap_marker_len(span_kind, count, first_src, last_src);
     raw_bytes.min(marker_len)
 }
 

@@ -8,7 +8,7 @@ use super::super::super::diagnostics::is_error_line;
 use super::metrics::{DurationUnit, parse_decimal_scaled};
 use super::prefix::strip_eol;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ProgressKind {
     Compile,
     Check,
@@ -40,7 +40,7 @@ impl ProgressKind {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct ParsedProgress {
     pub kind: ProgressKind,
     pub duration_ns: Option<u64>,
@@ -48,37 +48,42 @@ pub(super) struct ParsedProgress {
 
 pub(super) fn go_run_name(raw: &str) -> Option<&str> {
     let line = strip_eol(raw)?;
-    if line.contains("{{ref:") || is_error_line(line) {
-        return None;
-    }
     let after = line.strip_prefix("=== RUN")?;
     if !after.starts_with(' ') {
         return None;
     }
     let name = after.trim_start_matches(' ');
-    is_safe_go_test_name(name).then_some(name)
+    if !is_safe_go_test_name(name) || line.contains("{{ref:") || is_error_line(line) {
+        return None;
+    }
+    Some(name)
 }
 
 pub(super) fn go_pass_duration_ns(raw: &str, expected_name: &str) -> Option<u64> {
     let line = strip_eol(raw)?;
-    if line.contains("{{ref:") || is_error_line(line) {
-        return None;
-    }
     let rest = line.strip_prefix("--- PASS: ")?;
     let (name, dur) = rest.split_once(' ')?;
     if name != expected_name {
         return None;
     }
     let inner = dur.strip_prefix('(')?.strip_suffix("s)")?;
-    parse_decimal_scaled(inner, DurationUnit::Sec)
+    let duration_ns = parse_decimal_scaled(inner, DurationUnit::Sec)?;
+    if line.contains("{{ref:") || is_error_line(line) {
+        return None;
+    }
+    Some(duration_ns)
 }
 
 pub(super) fn classify_progress(raw: &str) -> Option<ParsedProgress> {
     let line = strip_eol(raw)?;
+    let parsed = classify_progress_syntax(line.trim_start_matches(' '))?;
     if line.contains("{{ref:") || is_error_line(line) {
         return None;
     }
-    let trimmed = line.trim_start_matches(' ');
+    Some(parsed)
+}
+
+fn classify_progress_syntax(trimmed: &str) -> Option<ParsedProgress> {
     if let Some(kind) = classify_cargo_or_rust(trimmed) {
         return Some(ParsedProgress { kind, duration_ns: None });
     }
@@ -217,4 +222,29 @@ fn is_safe_pytest_node(node: &str) -> bool {
     !node.is_empty()
         && !node.contains("..")
         && node.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b':' | b'.'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ProgressKind, classify_progress, go_pass_duration_ns, go_run_name};
+
+    #[test]
+    fn prefix_first_classification_preserves_error_and_ref_guards() {
+        assert_eq!(go_run_name("=== RUN   TestLedger\n"), Some("TestLedger"));
+        assert_eq!(go_run_name("=== RUN   TestFatalError\n"), None);
+        assert_eq!(go_run_name("INFO status=200 ok\n"), None);
+        assert_eq!(go_pass_duration_ns("--- PASS: TestLedger (0.12s)\n", "TestLedger"), Some(120_000_000));
+        assert_eq!(go_pass_duration_ns("--- PASS: TestError (0.12s)\n", "TestError"), None);
+
+        assert_eq!(
+            classify_progress("Compiling serde v1.0.210\n").map(|p| p.kind),
+            Some(ProgressKind::Compile)
+        );
+        assert_eq!(
+            classify_progress("test domain::smoke ... ok\n").map(|p| p.kind),
+            Some(ProgressKind::RustTestOk)
+        );
+        assert_eq!(classify_progress("tests/a.py::test_error PASSED\n"), None);
+        assert_eq!(classify_progress("INFO worker=1 status=200 ok\n"), None);
+    }
 }

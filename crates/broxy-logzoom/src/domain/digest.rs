@@ -323,3 +323,6 @@ fn compute_reduction_percent(raw_chars: usize, digest_chars: usize) -> u8 {
     let pct = saved.saturating_mul(100) / raw_chars;
     u8::try_from(pct.min(100)).unwrap_or(100)
 }
+
+#[cfg(test)]
+mod perf_tests;

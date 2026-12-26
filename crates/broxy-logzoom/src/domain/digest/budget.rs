@@ -13,13 +13,21 @@ use super::DigestConfig;
 
 mod plan;
 mod secondary;
-use plan::BlockPlan;
+use plan::{BlockPlan, UpgradeSlot};
 use secondary::{build_bounded_repeats, build_bounded_stderr, build_bounded_tail};
 
 /// Soft byte threshold up to which secondary `Context` lines are included in Agent digests.
 const SOFT_CONTEXT_BUDGET: usize = 4 * 1024;
 /// Maximum bytes spent on uncovered trailing stderr lines in Agent mode.
 const AGENT_STDERR_CAP: usize = 4 * 1024;
+/// Minimum possible rendered byte length of a single error block header (`L1 [occurrences=1] \n`).
+const MIN_BLOCK_HEAD_BYTES: usize = "L1 [occurrences=1] \n".len();
+
+#[derive(Clone, Copy)]
+struct AdmittedPlan {
+    idx: usize,
+    cost: usize,
+}
 
 /// Owned configuration for one bounded `Agent` digest pass (P5: no borrowed fields).
 #[derive(Clone, Copy)]
@@ -64,13 +72,22 @@ pub(super) fn render_agent_body(
     let mut omitted_notice = String::new();
     if !plans.is_empty() && used + "[ERRORS]\n".len() <= spec.budget {
         used += "[ERRORS]\n".len();
-        used = admit_tier_zero(&mut plans, &order, map, max_line, used, spec.budget);
+        let (after_admit, mut admitted) =
+            admit_tier_zero(&mut plans, &order, map, max_line, used, spec.budget);
+        used = after_admit;
         omitted_notice = build_omitted_blocks_notice(&plans);
         used += omitted_notice.len();
-        used = water_fill_tier(&mut plans, &order, map, LineTier::Proof, used, spec.budget);
+        used = water_fill_tier(&mut plans, &mut admitted, map, LineTier::Proof, used, spec.budget);
         if omitted_notice.is_empty() {
             let soft_cap = SOFT_CONTEXT_BUDGET.min(spec.budget);
-            let _ = water_fill_tier(&mut plans, &order, map, LineTier::Context, used, soft_cap);
+            let _ = water_fill_tier(
+                &mut plans,
+                &mut admitted,
+                map,
+                LineTier::Context,
+                used,
+                soft_cap,
+            );
         }
         out.push_str("[ERRORS]\n");
         for plan in &plans {
@@ -123,11 +140,11 @@ pub(super) fn render_agent_body(
 }
 
 fn priority_order(plans: &[BlockPlan]) -> Vec<usize> {
-    let mut family_counts: HashMap<(u8, String), usize> = HashMap::new();
+    let mut family_counts: HashMap<(u8, &str), usize> = HashMap::new();
     let mut keys: Vec<(u8, usize, usize)> = Vec::with_capacity(plans.len());
     for (idx, plan) in plans.iter().enumerate() {
         let entry = family_counts
-            .entry((plan.priority, plan.family.clone()))
+            .entry((plan.priority, plan.family.as_str()))
             .or_insert(0);
         let occ = *entry;
         *entry += 1;
@@ -144,24 +161,32 @@ fn admit_tier_zero(
     max_line: usize,
     mut used: usize,
     budget: usize,
-) -> usize {
+) -> (usize, Vec<AdmittedPlan>) {
     let total = plans.len();
     let max_notice = format!("... (+{total} omitted error blocks, L{max_line}..{max_line})\n").len();
-    let mut admitted_count = 0usize;
+    let min_head_opt = plans.iter().map(BlockPlan::head_len).min();
+    let min_head = min_head_opt.unwrap_or(MIN_BLOCK_HEAD_BYTES);
+    let mut admitted = Vec::new();
     for &idx in order {
-        let reserve = if admitted_count + 1 < total {
+        let reserve = if admitted.len() + 1 < total {
             max_notice
         } else {
             0
         };
+        if used.saturating_add(min_head).saturating_add(reserve) > budget {
+            break;
+        }
         let Some(plan) = plans.get_mut(idx) else {
             continue;
         };
+        if used.saturating_add(plan.head_len()).saturating_add(reserve) > budget {
+            continue;
+        }
         plan.select_tier(LineTier::Decisive);
         let cost = plan.measure(map);
         if used + cost + reserve <= budget {
             plan.admitted = true;
-            admitted_count += 1;
+            admitted.push(AdmittedPlan { idx, cost });
             used += cost;
             continue;
         }
@@ -169,49 +194,66 @@ fn admit_tier_zero(
         let min_cost = plan.measure(map);
         if used + min_cost + reserve <= budget {
             plan.admitted = true;
-            admitted_count += 1;
+            admitted.push(AdmittedPlan { idx, cost: min_cost });
             used += min_cost;
         }
     }
-    used
+    (used, admitted)
 }
 
 fn water_fill_tier(
     plans: &mut [BlockPlan],
-    order: &[usize],
+    admitted: &mut [AdmittedPlan],
     map: &LineMap,
     tier: LineTier,
     mut used: usize,
     cap: usize,
 ) -> usize {
+    let mut active: Vec<usize> = (0..admitted.len()).collect();
     loop {
         let mut progressed = false;
-        for &idx in order {
-            let Some(plan) = plans.get_mut(idx) else {
-                continue;
+        active.retain(|&slot_idx| {
+            let Some(entry) = admitted.get_mut(slot_idx) else {
+                return false;
             };
-            if !plan.admitted {
-                continue;
-            }
+            let Some(plan) = plans.get_mut(entry.idx) else {
+                return false;
+            };
             let Some(slot) = plan.next_unkept_for_tier(tier) else {
-                continue;
+                return false;
             };
-            let before = plan.measure(map);
-            plan.set_slot(slot, true);
-            let after = plan.measure(map);
-            let next_used = used.saturating_sub(before).saturating_add(after);
-            if next_used <= cap {
+            if let Some(next_used) = try_upgrade_plan(plan, entry, slot, map, used, cap) {
                 used = next_used;
                 progressed = true;
-            } else {
-                plan.set_slot(slot, false);
             }
-        }
+            true
+        });
         if !progressed {
             break;
         }
     }
     used
+}
+
+fn try_upgrade_plan(
+    plan: &mut BlockPlan,
+    entry: &mut AdmittedPlan,
+    slot: UpgradeSlot,
+    map: &LineMap,
+    used: usize,
+    cap: usize,
+) -> Option<usize> {
+    let before = entry.cost;
+    plan.set_slot(slot, true);
+    let after = plan.measure(map);
+    let next_used = used.saturating_sub(before).saturating_add(after);
+    if next_used <= cap {
+        entry.cost = after;
+        Some(next_used)
+    } else {
+        plan.set_slot(slot, false);
+        None
+    }
 }
 
 fn build_omitted_blocks_notice(plans: &[BlockPlan]) -> String {
