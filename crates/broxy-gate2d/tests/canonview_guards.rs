@@ -1567,6 +1567,9 @@ fn acceptance_wave_fixes_cover_word_boundaries_eponyms_settlements_catalogs_clau
         ("Музей-заповедник Иванов посетил утром.", "Иванов"),
         ("Памятник Ивану Петрову поручили отмыть.", "Ивану Петрову"),
         ("Памятник Ивану Петрову стоит отмыть самому.", "Ивану Петрову"),
+        ("Памятник Ивану Петрову стоит в сквере отмыть самому.", "Ивану Петрову"),
+        ("Памятник Ивану Петрову стоит на площади осмотреть лично.", "Ивану Петрову"),
+        ("Памятник Ивану Петрову стоит в сквере, отмыть самому.", "Ивану Петрову"),
         ("Памятник Ивану Петрову стоит. В сквере красиво.", "Ивану Петрову"),
         ("Памятник Ивану Петрову стоит осмотреть в сквере.", "Ивану Петрову"),
         ("Памятник Ивану Петрову передали на реставрацию.", "Ивану Петрову"),
@@ -1842,8 +1845,26 @@ fn acceptance_wave_fixes_cover_word_boundaries_eponyms_settlements_catalogs_clau
     );
     let four_names = "Ivan Petrov Rustem Khairullin";
     let tv4 = build_p3_translit_view(four_names, Genre::Business, &[]).ok_or("4-word p3")?;
-    let four_subs: Vec<&str> = tv4.spans.iter().map(|s| s.orig_sub.as_str()).collect();
-    assert_eq!(four_subs, vec!["Ivan Petrov", "Rustem Khairullin"]);
+    assert_eq!(tv4.spans.len(), 2);
+    let f0 = tv4.spans.first().ok_or("f0")?;
+    let f1 = tv4.spans.get(1).ok_or("f1")?;
+    assert_eq!((f0.orig_sub.as_str(), f0.orig_range.clone()), ("Ivan Petrov", 0..11));
+    assert_eq!((f1.orig_sub.as_str(), f1.orig_range.clone()), ("Rustem Khairullin", 12..29));
+    assert_eq!(four_names.get(f0.orig_range.clone()), Some("Ivan Petrov"));
+    assert_eq!(four_names.get(f1.orig_range.clone()), Some("Rustem Khairullin"));
+    assert_eq!(tv4.cyrillic_text.get(f0.cyr_range.clone()), Some(f0.cyr_sub.as_str()));
+    assert_eq!(tv4.cyrillic_text.get(f1.cyr_range.clone()), Some(f1.cyr_sub.as_str()));
+    let f_both = select_translit_hits(
+        &tv4,
+        &[],
+        &[(f0.cyr_range.clone(), Kind::Person)],
+        &[(f1.cyr_range.clone(), Kind::Person)],
+    )?;
+    let f_both_subs: Vec<&str> = f_both.iter().map(|h| h.substring.as_str()).collect();
+    assert_eq!(f_both_subs, vec!["Ivan Petrov", "Rustem Khairullin"]);
+    let f_second = select_translit_hits(&tv4, &[], &[], &[(f1.cyr_range.clone(), Kind::Person)])?;
+    assert_eq!(f_second.len(), 1);
+    assert_eq!(f_second.first().map(|h| h.substring.as_str()), Some("Rustem Khairullin"));
 
     let seventeen_long = format!("{pad}{seventeen_short} {pad}");
     let sv_long = build_p3_translit_view(&seventeen_long, Genre::Business, &[])
