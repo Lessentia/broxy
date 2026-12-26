@@ -4,7 +4,7 @@
 use super::code;
 use super::docs::has_ru_identity_document;
 use super::eponym::{
-    PublicPlaceSpan, blank_public_place_spans, has_unvetted_cap_after_placeholder,
+    PublicPlaceSpan, blank_public_place_spans, has_adjacent_clause_person_subject,
     is_minzdrav_drug_table_row, is_public_medical_catalog_line, leading_medical_catalog_code_end,
 };
 use super::lexicon::{ORDINARY_CONFIDENTIAL, is_statutory_public_law_conf};
@@ -76,7 +76,7 @@ pub(super) fn scan_names(
             Vec::new()
         };
         let (has_p, has_m) = named(&rem, &rem_locked, is_code);
-        if !has_p && !has_m && !is_code && has_unvetted_cap_after_placeholder(&rem) {
+        if !has_p && !has_m && !is_code && has_adjacent_clause_person_subject(text, place_spans) {
             return (true, false);
         }
         (has_p, has_m)

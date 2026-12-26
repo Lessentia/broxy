@@ -242,30 +242,37 @@ impl Calibration {
     }
 }
 
-/// Unambiguous Russian clinical pathology heads permitted ONLY for `Kind::Patient` hits
-/// inside unanchored `Genre::Medical` reference sentences when `Small` and `Base` disagree.
-/// Never applies to `Kind::Person`, `B_surgical`, or `FastSafe`.
-fn is_clinical_pathology_head(word: &str) -> bool {
-    let low = word.to_lowercase().replace('ё', "е");
-    matches!(
-        low.as_str(),
-        "фибрилляция" | "фибрилляции" | "аритмия" | "аритмии" | "гипертензия" | "гипертензии"
-            | "тахикардия" | "тахикардии" | "брадикардия" | "брадикардии" | "пневмония"
-            | "пневмонии" | "ишемия" | "ишемии" | "анемия" | "анемии" | "тромбоэмболия"
-            | "тромбоэмболии"
-    )
-}
-
+/// Admits ONLY a single verified clinical pathology lexeme or closed 2-word anatomical form
+/// (`Фибрилляция предсердий`) with zero digits, punctuation, or open trailing words.
 fn is_non_personal_patient_hit(hit: &Hit) -> bool {
-    let mut words = hit.substring.split(|c: char| !c.is_alphabetic()).filter(|w| !w.is_empty());
-    let Some(first) = words.next() else {
+    let trimmed = hit.substring.trim().trim_end_matches('.');
+    let alpha_ws = |c: char| c.is_alphabetic() || matches!(c, ' ' | '\t' | '\u{a0}' | '-' | '‑' | '–');
+    if trimmed.is_empty() || !trimmed.chars().all(alpha_ws) {
         return false;
-    };
-    is_clinical_pathology_head(first)
-        && words.all(|w| {
-            !w.starts_with(char::is_uppercase)
-                && !super::adjudicate::is_init_surname_or_name(&w.to_lowercase().replace('ё', "е"))
-        })
+    }
+    let words: Vec<&str> = trimmed.split_whitespace().collect();
+    if let [head] = words.as_slice() {
+        matches!(
+            head.to_lowercase().replace('ё', "е").as_str(),
+            "фибрилляция" | "фибрилляции" | "аритмия" | "аритмии" | "гипертензия" | "гипертензии"
+                | "тахикардия" | "тахикардии" | "брадикардия" | "брадикардии" | "пневмония"
+                | "пневмонии" | "ишемия" | "ишемии" | "анемия" | "анемии" | "тромбоэмболия"
+                | "тромбоэмболии"
+        )
+    } else if let [head, qual] = words.as_slice() {
+        let pair = (head.to_lowercase().replace('ё', "е"), qual.to_lowercase().replace('ё', "е"));
+        !qual.starts_with(char::is_uppercase)
+            && matches!(
+                (pair.0.as_str(), pair.1.as_str()),
+                ("фибрилляция" | "фибрилляции", "предсердий")
+                    | ("аритмия" | "аритмии", "сердца")
+                    | ("гипертензия" | "гипертензии", "артериальная" | "артериальной")
+                    | ("ишемия" | "ишемии", "миокарда")
+                    | ("тромбоэмболия" | "тромбоэмболии", "легочной")
+            )
+    } else {
+        false
+    }
 }
 
 /// Evaluates the guarded/precision arbitration decision from context priors, model hits,
@@ -277,11 +284,8 @@ pub fn decide_guarded_or_precision(
     hits: &[Hit],
     calibration: &Calibration,
 ) -> Decision {
-    let code_text_person =
-        row.ctx.genre == Genre::Code && super::adjudicate::has_code_text_person_hit(text, hits);
-    let concrete_address = hits
-        .iter()
-        .any(|h| h.kind == Kind::Address && h.substring.contains(char::is_numeric));
+    let code_text_person = row.ctx.genre == Genre::Code && super::adjudicate::has_code_text_person_hit(text, hits);
+    let concrete_address = hits.iter().any(|h| h.kind == Kind::Address && h.substring.contains(char::is_numeric));
     let public = !row.ctx.explicit_anchor
         && !row.ctx.has_person_name
         && row.ctx.evidence > 0
@@ -295,23 +299,15 @@ pub fn decide_guarded_or_precision(
                     && is_non_personal_patient_hit(h);
             }
             !h.substring.contains(char::is_uppercase)
-                || h.substring
-                    .split(|c: char| !c.is_alphabetic())
-                    .filter(|w| !w.is_empty())
-                    .all(|w| {
-                        !w.starts_with(char::is_uppercase)
-                            || super::adjudicate::is_non_name_sentence_starter(w)
-                            || (row.ctx.anchor == Anchor::Absent
-                                && !row.ctx.has_multi_word_name
-                                && super::adjudicate::is_non_person_cap(w))
-                    })
+                || h.substring.split(|c: char| !c.is_alphabetic()).filter(|w| !w.is_empty()).all(|w| {
+                    !w.starts_with(char::is_uppercase)
+                        || super::adjudicate::is_non_name_sentence_starter(w)
+                        || (row.ctx.anchor == Anchor::Absent
+                            && !row.ctx.has_multi_word_name
+                            && super::adjudicate::is_non_person_cap(w))
+                })
         });
-    let has_person_or_secret_hit = hits.iter().any(|h| {
-        matches!(
-            h.kind,
-            Kind::Person | Kind::Employee | Kind::CommercialSecret
-        )
-    });
+    let has_person_or_secret_hit = hits.iter().any(|h| matches!(h.kind, Kind::Person | Kind::Employee | Kind::CommercialSecret));
     if !concrete_address
         && !code_text_person
         && row.ctx.anchor == Anchor::Absent

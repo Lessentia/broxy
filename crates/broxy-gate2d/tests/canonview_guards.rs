@@ -335,11 +335,13 @@ fn standalone_public_eponyms_and_toponyms_are_safe_while_concrete_addresses_and_
     );
     for trailing_unknown in [
         "пр. Салавата Юлаева. Дзуццати пришёл.",
+        "Дзуццати пришёл. пр. Салавата Юлаева.",
         "ул. Гагарина. Цаллагты приехал.",
         "Намский улус! Дьулустан приехал.",
         "Театр им. А.С. Пушкина? Кыргыс ответил.",
         "В справочнике описан синдром Марфана. Дзуццати прочитал.",
         "пр. Салавата Юлаева.\nДзуццати пришёл.",
+        "Хорошее место . Дзуццати пришёл. пр. Салавата Юлаева.",
     ] {
         let uctx = priors.assess(trailing_unknown);
         assert!(uctx.has_person_name, "missed unknown surname after place: {trailing_unknown}");
@@ -376,6 +378,9 @@ fn standalone_public_eponyms_and_toponyms_are_safe_while_concrete_addresses_and_
     for clean_multi in [
         "пр. Салавата Юлаева. Намский улус.",
         "Намский улус. Встреча назначена на завтра.",
+        "пр. Салавата Юлаева. Остановка открыта.",
+        "Остановка открыта. пр. Салавата Юлаева.",
+        "Хорошее место . пр. Салавата Юлаева.",
     ] {
         let mctx = priors.assess(clean_multi);
         assert_eq!(mctx.anchor, Anchor::Absent, "clean multi-place/vetted starter anchored: {clean_multi}");
@@ -437,6 +442,8 @@ fn standalone_public_eponyms_and_toponyms_are_safe_while_concrete_addresses_and_
         ("у дзуццати синдром Марфана, требуется диагностика.", "дзуццати"),
         ("синдром и синдром Марфана, требуется диагностика.", "синдром"),
         ("у иванова синдром Марфана.", "иванова синдром Марфана"),
+        ("аритмия у дзуццати, синдром Марфана.", "аритмия у дзуццати"),
+        ("аритмия 123, требуется диагностика.", "аритмия 123"),
         ("Театр им. А.С. Пушкина", "Пушкина"),
     ] {
         let hit = vec![Hit {
