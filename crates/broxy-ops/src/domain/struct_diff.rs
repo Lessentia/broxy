@@ -1,7 +1,10 @@
 //! Compact closed-world structural config diff for JSON, TOML, YAML, and text coordinates.
 //! Emits changed key paths and safe scalar deltas while withholding secrets and private strings.
+mod privacy;
+
 use super::diff::{DiffOutcome, diff_bytes};
 use super::validate::{FormatKind, validate_syntax};
+use privacy::{Change, Changes, PathSeg, is_secret_key};
 use saphyr_parser::{Event, Parser, ScalarStyle};
 use serde::{Deserialize, Deserializer, Serialize, de::{MapAccess, SeqAccess, Visitor}};
 use std::collections::BTreeMap;
@@ -72,15 +75,6 @@ struct TextSummary {
     #[serde(skip_serializing_if = "Vec::is_empty")] hunks: Vec<[usize; 4]>,
 }
 
-#[derive(Serialize)]
-struct Change {
-    path: String,
-    #[serde(skip_serializing_if = "Option::is_none")] op: Option<&'static str>,
-    #[serde(skip_serializing_if = "Option::is_none")] old: Option<Tree>,
-    #[serde(skip_serializing_if = "Option::is_none")] new: Option<Tree>,
-    #[serde(skip_serializing_if = "Option::is_none")] redacted: Option<bool>,
-}
-
 /// Computes a compact closed-world structural diff summary for JSON, TOML, YAML, or text.
 pub fn structural_diff_summary(
     bytes_a: &[u8], bytes_b: &[u8], hint_a: &str, hint_b: &str,
@@ -94,14 +88,15 @@ pub fn structural_diff_summary(
     if let (Ok(ta), Ok(tb)) = (std::str::from_utf8(bytes_a), std::str::from_utf8(bytes_b))
         && let Some((fmt, va, vb)) = detect_and_parse(ta, tb, hint_a, hint_b)
     {
-        let (mut changes, mut total) = (Vec::new(), 0usize);
-        compare_trees("", "", &va, &vb, &mut changes, &mut total);
+        let (mut out, mut path) = (Changes::default(), Vec::new());
+        compare_trees(&mut path, "", &va, &vb, &mut out);
+        let (changes, total) = out.into_parts();
         let (identical, truncated) = (total == 0, total > changes.len());
-        let out = serde_json::to_string(&StructuralDiff {
+        let json = serde_json::to_string(&StructuralDiff {
             format: fmt, identical: identical.then_some(true), changes,
             total: truncated.then_some(total), truncated: truncated.then_some(true),
         }).map_err(|e| e.to_string())?;
-        return Ok((identical, out));
+        return Ok((identical, json));
     }
     text_or_binary_summary(bytes_a, bytes_b)
 }
@@ -216,113 +211,83 @@ fn parse_hunk(line: &str) -> Option<[usize; 4]> {
     Some([os, ol, ns, nl])
 }
 
-fn compare_trees(path: &str, key: &str, a: &Tree, b: &Tree, out: &mut Vec<Change>, total: &mut usize) {
-    if a == b { return; }
-    // Do not descend into credentials. Child names and numbers can be secrets too.
-    if matches!(a, Tree::Map(_) | Tree::Seq(_)) && secret_group(&normalized(key)) {
-        return push_change(path, key, None, Some(a), Some(b), out, total);
-    }
+fn compare_trees<'a>(
+    path: &mut Vec<PathSeg<&'a str>>,
+    key: &'a str,
+    a: &'a Tree,
+    b: &'a Tree,
+    out: &mut Changes,
+) {
     match (a, b) {
-        (Tree::Map(ma), Tree::Map(mb)) => {
-            for (k, va) in ma {
-                let child = join_path(path, &safe_key(k));
-                match mb.get(k) {
-                    Some(vb) => compare_trees(&child, k, va, vb, out, total),
-                    None => push_change(&child, k, Some("removed"), Some(va), None, out, total),
-                }
-            }
-            for (k, vb) in mb {
-                if !ma.contains_key(k) {
-                    push_change(&join_path(path, &safe_key(k)), k, Some("added"), None, Some(vb), out, total);
-                }
-            }
-        }
-        (Tree::Seq(sa), Tree::Seq(sb)) => {
-            for (i, (va, vb)) in sa.iter().zip(sb.iter()).enumerate() {
-                compare_trees(&format!("{path}[{i}]"), key, va, vb, out, total);
-            }
-            for (i, v) in sa.iter().enumerate().skip(sb.len()) {
-                push_change(&format!("{path}[{i}]"), key, Some("removed"), Some(v), None, out, total);
-            }
-            for (i, v) in sb.iter().enumerate().skip(sa.len()) {
-                push_change(&format!("{path}[{i}]"), key, Some("added"), None, Some(v), out, total);
-            }
-        }
+        (Tree::Map(ma), Tree::Map(mb)) => compare_maps(path, ma, mb, out),
+        (Tree::Seq(sa), Tree::Seq(sb)) => compare_seqs(path, key, sa, sb, out),
+        _ if a == b => {}
         _ => {
-            let op = (std::mem::discriminant(a) != std::mem::discriminant(b)).then_some("type_changed");
-            push_change(path, key, op, Some(a), Some(b), out, total);
+            let op = (std::mem::discriminant(a) != std::mem::discriminant(b))
+                .then_some("type_changed");
+            out.push(path, key, op, Some(a), Some(b));
         }
     }
 }
 
-fn push_change(path: &str, key: &str, op: Option<&'static str>, old: Option<&Tree>, new: Option<&Tree>,
-    out: &mut Vec<Change>, total: &mut usize) {
-    *total += 1;
-    if out.len() >= MAX_CHANGES { return; }
-    let sensitive = is_private_key(key);
-    let safe_old = old.and_then(|v| safe_scalar(v, sensitive));
-    let safe_new = new.and_then(|v| safe_scalar(v, sensitive));
-    let redacted = sensitive || (old.is_some() && safe_old.is_none()) || (new.is_some() && safe_new.is_none());
-    out.push(Change {
-        path: if path.is_empty() { "$".into() } else { path.to_owned() },
-        op, old: safe_old, new: safe_new, redacted: redacted.then_some(true),
-    });
-}
-
-fn safe_scalar(v: &Tree, sensitive: bool) -> Option<Tree> {
-    if sensitive { return None; }
-    match v {
-        Tree::Null | Tree::Bool(_) | Tree::Int(_) => Some(v.clone()),
-        Tree::Float(f) if f.is_finite() => Some(Tree::Float(*f)),
-        Tree::Str(s) if is_safe_str(s) => Some(Tree::Str(s.clone())),
-        Tree::Float(_) | Tree::Str(_) | Tree::Seq(_) | Tree::Map(_) => None,
+fn compare_maps<'a>(
+    path: &mut Vec<PathSeg<&'a str>>,
+    ma: &'a BTreeMap<String, Tree>,
+    mb: &'a BTreeMap<String, Tree>,
+    out: &mut Changes,
+) {
+    let mut ib = mb.iter().peekable();
+    let mut added = Vec::new();
+    for (ka, va) in ma {
+        while let Some((kb, vb)) = ib.next_if(|&(kb, _)| kb < ka) {
+            if out.has_room(added.len()) {
+                added.push((kb.as_str(), vb));
+            } else {
+                out.record_overflow();
+            }
+        }
+        path.push(PathSeg::Key(ka.as_str()));
+        if let Some((_, vb)) = ib.next_if(|&(kb, _)| kb == ka) {
+            // Do not descend into credentials. Child names and numbers can be secrets too.
+            if matches!(va, Tree::Map(_) | Tree::Seq(_)) && is_secret_key(ka) {
+                if va != vb {
+                    out.push(path, ka, None, Some(va), Some(vb));
+                }
+            } else {
+                compare_trees(path, ka, va, vb, out);
+            }
+        } else {
+            out.push(path, ka, Some("removed"), Some(va), None);
+        }
+        path.pop();
+    }
+    for (k, vb) in added.into_iter().chain(ib.map(|(k, v)| (k.as_str(), v))) {
+        path.push(PathSeg::Key(k));
+        out.push(path, k, Some("added"), None, Some(vb));
+        path.pop();
     }
 }
 
-fn is_safe_str(s: &str) -> bool {
-    if matches!(s, "localhost" | "127.0.0.1" | "0.0.0.0" | "::1" | "::") { return true; }
-    let mut p = s.strip_prefix('v').unwrap_or(s).split('.');
-    if let (Some(a), Some(b), Some(c), None) = (p.next(), p.next(), p.next(), p.next())
-        && [a, b, c].iter().all(|x| !x.is_empty() && x.len() <= 5 && x.bytes().all(|d| d.is_ascii_digit()))
-    { return true; }
-    matches!(s.to_ascii_lowercase().as_str(),
-        "ok" | "healthy" | "unhealthy" | "failed" | "degraded" | "reachable" | "unreachable"
-            | "online" | "offline" | "enabled" | "disabled" | "true" | "false" | "strict"
-            | "dev" | "minimal" | "info" | "warn" | "error" | "debug" | "trace" | "http"
-            | "https" | "tcp" | "udp" | "grpc" | "always" | "never" | "ifnotpresent"
-            | "rollingupdate" | "recreate" | "get" | "post" | "put" | "delete" | "json" | "toml" | "yaml" | "sql")
-}
-
-fn normalized(key: &str) -> String {
-    key.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect()
-}
-
-fn secret_group(norm: &str) -> bool {
-    const SECRETS: &[&str] = &[
-        "password", "passwd", "secret", "token", "apikey", "key", "pin", "otp", "auth", "cookie",
-        "credential", "private",
-    ];
-    SECRETS.iter().any(|p| norm.contains(p))
-}
-
-fn is_private_key(key: &str) -> bool {
-    let norm = normalized(key);
-    const PATTERNS: &[&str] = &[
-        "user", "login", "owner", "email", "mail", "phone", "author",
-        "maintainer", "contact", "host", "node", "peer", "server", "endpoint", "url", "uri",
-        "dsn", "addr", "ip", "image", "registry", "tenant", "customer", "client", "org", "cluster",
-        "workdir", "path", "dir", "home", "note", "comment", "message", "account", "session",
-        "device", "machine", "computer", "subject", "issuer",
-    ];
-    secret_group(&norm) || PATTERNS.iter().any(|p| norm.contains(p))
-}
-
-fn safe_key(key: &str) -> String {
-    if key.is_empty() || key.len() > 48 || key.contains(['@', '/', '\\', ' ', '\t', '\n', ':'])
-        || key.parse::<core::net::IpAddr>().is_ok()
-    { "<opaque_key>".to_owned() } else { key.to_owned() }
-}
-
-fn join_path(parent: &str, segment: &str) -> String {
-    if parent.is_empty() { segment.to_owned() } else { format!("{parent}.{segment}") }
+fn compare_seqs<'a>(
+    path: &mut Vec<PathSeg<&'a str>>,
+    key: &'a str,
+    sa: &'a [Tree],
+    sb: &'a [Tree],
+    out: &mut Changes,
+) {
+    for (i, (va, vb)) in sa.iter().zip(sb.iter()).enumerate() {
+        path.push(PathSeg::Index(i));
+        compare_trees(path, key, va, vb, out);
+        path.pop();
+    }
+    for (i, v) in sa.iter().enumerate().skip(sb.len()) {
+        path.push(PathSeg::Index(i));
+        out.push(path, key, Some("removed"), Some(v), None);
+        path.pop();
+    }
+    for (i, v) in sb.iter().enumerate().skip(sa.len()) {
+        path.push(PathSeg::Index(i));
+        out.push(path, key, Some("added"), None, Some(v));
+        path.pop();
+    }
 }
