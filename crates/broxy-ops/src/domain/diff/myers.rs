@@ -9,7 +9,7 @@ use super::Edit;
 
 /// Maximum edit distance (`removed + added`) solved before falling back to
 /// whole-range delete + insert. Must be even so `MAX_D == 2 * (MAX_D / 2)`.
-const MAX_D: usize = 2_048;
+pub(super) const MAX_D: usize = 2_048;
 
 /// Sentinel for an unreachable diagonal (`x <= slice.len() < usize::MAX`).
 const UNREACHABLE: usize = usize::MAX;
@@ -46,33 +46,45 @@ struct Frontier {
     vb: Vec<usize>,
 }
 
-pub(super) fn edit_script(old: &[&str], new: &[&str]) -> Vec<Edit> {
-    let mut edits = Vec::with_capacity(old.len().saturating_add(new.len()));
-    let Some(max_budget) = initial_budget(old, new) else {
-        push_fallback(&mut edits, old.len(), new.len());
-        return edits;
-    };
+pub(super) fn solve_bounded<A: PartialEq<B>, B>(
+    old: &[A],
+    new: &[B],
+    max_budget: usize,
+    edits: &mut Vec<Edit>,
+) {
     let mut frontier = Frontier::new(max_budget);
-    conquer(old, new, max_budget, &mut frontier, &mut edits);
-    edits
+    conquer(old, new, max_budget, &mut frontier, edits);
 }
 
-fn initial_budget(old: &[&str], new: &[&str]) -> Option<usize> {
-    if old.is_empty() || new.is_empty() || old.len().abs_diff(new.len()) > MAX_D {
-        return None;
+/// Probe already-trimmed non-empty slices for an exact edit script within `fast_budget`.
+/// Returns `true` and appends the exact script when `D(old, new) <= fast_budget`;
+/// returns `false` leaving `edits` unchanged otherwise.
+pub(super) fn try_fast_sparse<A: PartialEq<B>, B>(
+    old: &[A],
+    new: &[B],
+    fast_budget: usize,
+    edits: &mut Vec<Edit>,
+) -> bool {
+    if old.is_empty() || new.is_empty() || old.len().abs_diff(new.len()) > fast_budget {
+        return false;
     }
-    Some(MAX_D.min(old.len().saturating_add(new.len())))
+    let mut frontier = Frontier::new(fast_budget);
+    let Some(snake) = frontier.find_middle_snake(old, new, fast_budget) else {
+        return false;
+    };
+    expand_middle_snake(old, new, snake, &mut frontier, edits);
+    true
 }
 
-fn push_fallback(edits: &mut Vec<Edit>, removed: usize, added: usize) {
+pub(super) fn push_fallback(edits: &mut Vec<Edit>, removed: usize, added: usize) {
     edits.extend(std::iter::repeat_n(Edit::Delete, removed));
     edits.extend(std::iter::repeat_n(Edit::Insert, added));
 }
 
-fn trim_common<'a>(
-    mut old: &'a [&'a str],
-    mut new: &'a [&'a str],
-) -> (usize, &'a [&'a str], &'a [&'a str], usize) {
+pub(super) fn trim_common<'a, 'b, A: PartialEq<B>, B>(
+    mut old: &'a [A],
+    mut new: &'b [B],
+) -> (usize, &'a [A], &'b [B], usize) {
     let (mut prefix, mut suffix) = (0, 0);
     while let ([a, rest_a @ ..], [b, rest_b @ ..]) = (old, new)
         && a == b
@@ -89,9 +101,9 @@ fn trim_common<'a>(
     (prefix, old, new, suffix)
 }
 
-fn conquer(
-    old: &[&str],
-    new: &[&str],
+fn conquer<A: PartialEq<B>, B>(
+    old: &[A],
+    new: &[B],
     budget: usize,
     frontier: &mut Frontier,
     edits: &mut Vec<Edit>,
@@ -100,23 +112,33 @@ fn conquer(
     edits.extend(std::iter::repeat_n(Edit::Keep, prefix));
     if old.is_empty() || new.is_empty() || old.len().abs_diff(new.len()) > budget {
         push_fallback(edits, old.len(), new.len());
-    } else if let Some(s) = frontier.find_middle_snake(old, new, budget) {
-        if let (Some(lo), Some(ln), Some(ro), Some(rn)) = (
-            old.get(..s.x_start),
-            new.get(..s.y_start),
-            old.get(s.x_end..),
-            new.get(s.y_end..),
-        ) {
-            conquer(lo, ln, s.d_left, frontier, edits);
-            edits.extend(std::iter::repeat_n(Edit::Keep, s.x_end - s.x_start));
-            conquer(ro, rn, s.d_right, frontier, edits);
-        } else {
-            push_fallback(edits, old.len(), new.len());
-        }
+    } else if let Some(snake) = frontier.find_middle_snake(old, new, budget) {
+        expand_middle_snake(old, new, snake, frontier, edits);
     } else {
         push_fallback(edits, old.len(), new.len());
     }
     edits.extend(std::iter::repeat_n(Edit::Keep, suffix));
+}
+
+fn expand_middle_snake<A: PartialEq<B>, B>(
+    old: &[A],
+    new: &[B],
+    s: MiddleSnake,
+    frontier: &mut Frontier,
+    edits: &mut Vec<Edit>,
+) {
+    if let (Some(lo), Some(ln), Some(ro), Some(rn)) = (
+        old.get(..s.x_start),
+        new.get(..s.y_start),
+        old.get(s.x_end..),
+        new.get(s.y_end..),
+    ) {
+        conquer(lo, ln, s.d_left, frontier, edits);
+        edits.extend(std::iter::repeat_n(Edit::Keep, s.x_end.saturating_sub(s.x_start)));
+        conquer(ro, rn, s.d_right, frontier, edits);
+    } else {
+        push_fallback(edits, old.len(), new.len());
+    }
 }
 
 impl Frontier {
@@ -126,7 +148,12 @@ impl Frontier {
         Self { offset, vf: vec![UNREACHABLE; len], vb: vec![UNREACHABLE; len] }
     }
 
-    fn find_middle_snake(&mut self, old: &[&str], new: &[&str], budget: usize) -> Option<MiddleSnake> {
+    fn find_middle_snake<A: PartialEq<B>, B>(
+        &mut self,
+        old: &[A],
+        new: &[B],
+        budget: usize,
+    ) -> Option<MiddleSnake> {
         let dims = Dims { n: old.len(), m: new.len() };
         let parity = delta_parity(dims);
         let max_d = max_half_steps(budget, parity).min(self.offset);
@@ -146,10 +173,10 @@ impl Frontier {
         None
     }
 
-    fn forward_step(
+    fn forward_step<A: PartialEq<B>, B>(
         &mut self,
-        old: &[&str],
-        new: &[&str],
+        old: &[A],
+        new: &[B],
         d: usize,
         parity: DeltaParity,
     ) -> Option<MiddleSnake> {
@@ -180,10 +207,10 @@ impl Frontier {
         None
     }
 
-    fn backward_step(
+    fn backward_step<A: PartialEq<B>, B>(
         &mut self,
-        old: &[&str],
-        new: &[&str],
+        old: &[A],
+        new: &[B],
         d: usize,
         parity: DeltaParity,
     ) -> Option<MiddleSnake> {
@@ -299,14 +326,14 @@ fn step_start(
     (y <= dims.m).then_some((x, y))
 }
 
-fn extend_forward_snake(old: &[&str], new: &[&str], x: usize, y: usize) -> usize {
+fn extend_forward_snake<A: PartialEq<B>, B>(old: &[A], new: &[B], x: usize, y: usize) -> usize {
     let (Some(a), Some(b)) = (old.get(x..), new.get(y..)) else {
         return x;
     };
-    x + a.iter().zip(b).take_while(|(l, r)| l == r).count()
+    x + a.iter().zip(b).take_while(|&(l, r)| l == r).count()
 }
 
-fn extend_backward_snake(old: &[&str], new: &[&str], rx: usize, ry: usize) -> usize {
+fn extend_backward_snake<A: PartialEq<B>, B>(old: &[A], new: &[B], rx: usize, ry: usize) -> usize {
     let (Some(a_end), Some(b_end)) = (old.len().checked_sub(rx), new.len().checked_sub(ry)) else {
         return rx;
     };
@@ -314,5 +341,5 @@ fn extend_backward_snake(old: &[&str], new: &[&str], rx: usize, ry: usize) -> us
         return rx;
     };
     let (a_rev, b_rev) = (a.iter().rev(), b.iter().rev());
-    rx + a_rev.zip(b_rev).take_while(|(l, r)| l == r).count()
+    rx + a_rev.zip(b_rev).take_while(|&(l, r)| l == r).count()
 }

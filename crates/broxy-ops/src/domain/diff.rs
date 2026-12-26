@@ -1,8 +1,18 @@
 //! Byte-exact comparison and zero-context unified patches.
 
+mod intern;
 mod myers;
 
 use super::compare::{DiffKind, compare_bytes};
+use intern::InternPlan;
+
+/// Below this combined line count, skip interning and run Myers directly on `&str`.
+const SMALL_DIRECT_LIMIT: usize = 64;
+
+/// Even edit-distance cap probed directly on `&str` before paying for hash interning.
+/// Keeps small sparse edits (`edges`, `shift`, `repeat`, `lf`) allocation-free while
+/// performing at most ~30 string comparisons on dense mismatches.
+const FAST_SPARSE_BUDGET: usize = 8;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DiffOutcome {
@@ -73,20 +83,8 @@ pub fn unified_diff(old: &str, new: &str, label_old: &str, label_new: &str) -> D
 fn text_patch(old: &str, new: &str, label_old: &str, label_new: &str) -> DiffReport {
     let old: Vec<_> = old.split_inclusive('\n').collect();
     let new: Vec<_> = new.split_inclusive('\n').collect();
-    let (mut old, mut new) = (old.as_slice(), new.as_slice());
-    let mut prefix = 0;
-    while let ([a, rest_a @ ..], [b, rest_b @ ..]) = (old, new)
-        && a == b
-    {
-        (old, new) = (rest_a, rest_b);
-        prefix += 1;
-    }
-    while let ([rest_a @ .., a], [rest_b @ .., b]) = (old, new)
-        && a == b
-    {
-        (old, new) = (rest_a, rest_b);
-    }
-    let edits = myers::edit_script(old, new);
+    let (prefix, old, new, _) = myers::trim_common(old.as_slice(), new.as_slice());
+    let edits = compute_edits(old, new);
     let mut report = DiffReport {
         identical: false,
         added_lines: 0,
@@ -95,6 +93,38 @@ fn text_patch(old: &str, new: &str, label_old: &str, label_new: &str) -> DiffRep
     };
     report.hunks(prefix, old, new, &edits);
     report
+}
+
+fn compute_edits(old: &[&str], new: &[&str]) -> Vec<Edit> {
+    let mut edits = Vec::with_capacity(old.len().saturating_add(new.len()));
+    if old.is_empty() || new.is_empty() || old.len().abs_diff(new.len()) > myers::MAX_D {
+        myers::push_fallback(&mut edits, old.len(), new.len());
+        return edits;
+    }
+    let max_budget = myers::MAX_D.min(old.len().saturating_add(new.len()));
+    if old.len().saturating_add(new.len()) <= SMALL_DIRECT_LIMIT {
+        myers::solve_bounded(old, new, max_budget, &mut edits);
+        return edits;
+    }
+    if max_budget > FAST_SPARSE_BUDGET
+        && myers::try_fast_sparse(old, new, FAST_SPARSE_BUDGET, &mut edits)
+    {
+        return edits;
+    }
+    match intern::intern_lines(old, new, max_budget) {
+        InternPlan::ExceedsBudget => myers::push_fallback(&mut edits, old.len(), new.len()),
+        InternPlan::Mapped {
+            old: old_ids,
+            new: new_ids,
+        } => myers::solve_bounded(
+            old_ids.as_slice(),
+            new_ids.as_slice(),
+            max_budget,
+            &mut edits,
+        ),
+        InternPlan::IdSpaceExhausted => myers::solve_bounded(old, new, max_budget, &mut edits),
+    }
+    edits
 }
 
 impl DiffReport {

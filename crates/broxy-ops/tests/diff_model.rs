@@ -533,3 +533,221 @@ fn small_corpus_matches_reference_lcs_optimality() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn multiset_lower_bound_handles_dense_and_repeat_boundaries() -> Result<(), String> {
+    const MYERS_MAX_D: usize = 2_048;
+
+    // 1. Dense mismatches: symmetric 50k and asymmetric (|n - m| = 500 <= MAX_D)
+    // must hit the multiset lower bound and round-trip cleanly.
+    for (n, m) in [(10_000usize, 10_500usize), (50_000, 50_000)] {
+        let mut old = String::with_capacity(n * 28);
+        let mut new = String::with_capacity(m * 28);
+        for idx in 0..n {
+            old.push_str(&format!("record {idx:06} value alpha\n"));
+        }
+        for idx in 0..m {
+            new.push_str(&format!("record {idx:06} value bravo\n"));
+        }
+        let patch = unified_diff(&old, &new, "A", "B");
+        assert_eq!((patch.removed_lines, patch.added_lines), (n, m));
+        assert_eq!(apply_unified_patch(&old, &patch.unified)?, new);
+    }
+
+    let build_with_repeats = |old_head: usize,
+                              old_dups: usize,
+                              old_tail: usize,
+                              new_head: usize,
+                              new_dups: usize,
+                              new_tail: usize| {
+        let mut old = String::new();
+        let mut new = String::new();
+        for idx in 0..old_head {
+            old.push_str(&format!("oh-{idx}\n"));
+        }
+        for _ in 0..old_dups {
+            old.push_str("dup\n");
+        }
+        for idx in 0..old_tail {
+            old.push_str(&format!("ot-{idx}\n"));
+        }
+        for idx in 0..new_head {
+            new.push_str(&format!("nh-{idx}\n"));
+        }
+        for _ in 0..new_dups {
+            new.push_str("dup\n");
+        }
+        for idx in 0..new_tail {
+            new.push_str(&format!("nt-{idx}\n"));
+        }
+        (old, new)
+    };
+
+    // 2. Exact multiset boundary with repeats: max_lcs = min(10, 10) = 10,
+    // n + m - 2 * max_lcs = 1034 + 1034 - 20 = 2048 == MAX_D -> enters Myers and keeps all 10.
+    let (old_eq, new_eq) = build_with_repeats(512, 10, 512, 512, 10, 512);
+    let eq_patch = unified_diff(&old_eq, &new_eq, "A", "B");
+    assert_eq!(eq_patch.removed_lines + eq_patch.added_lines, MYERS_MAX_D);
+    assert_eq!(
+        (eq_patch.removed_lines, eq_patch.added_lines),
+        (1_024, 1_024)
+    );
+    assert_eq!(apply_unified_patch(&old_eq, &eq_patch.unified)?, new_eq);
+
+    // 3. Surplus repeats in `new`: max_lcs = min(10, 12) = 10,
+    // n + m - 2 * max_lcs = 1034 + 1036 - 20 = 2050 == MAX_D + 2 -> instant fallback.
+    let (old_surplus_new, new_surplus_new) = build_with_repeats(512, 10, 512, 512, 12, 512);
+    let surplus_new_patch = unified_diff(&old_surplus_new, &new_surplus_new, "A", "B");
+    assert_eq!(
+        (
+            surplus_new_patch.removed_lines,
+            surplus_new_patch.added_lines
+        ),
+        (1_034, 1_036)
+    );
+    assert_eq!(
+        apply_unified_patch(&old_surplus_new, &surplus_new_patch.unified)?,
+        new_surplus_new
+    );
+
+    // 4. Surplus repeats in `old`: max_lcs = min(12, 10) = 10,
+    // n + m - 2 * max_lcs = 1036 + 1034 - 20 = 2050 == MAX_D + 2 -> instant fallback.
+    let (old_surplus_old, new_surplus_old) = build_with_repeats(512, 12, 512, 512, 10, 512);
+    let surplus_old_patch = unified_diff(&old_surplus_old, &new_surplus_old, "A", "B");
+    assert_eq!(
+        (
+            surplus_old_patch.removed_lines,
+            surplus_old_patch.added_lines
+        ),
+        (1_036, 1_034)
+    );
+    assert_eq!(
+        apply_unified_patch(&old_surplus_old, &surplus_old_patch.unified)?,
+        new_surplus_old
+    );
+
+    // 5. Extreme 1-to-many multiplicity: max_lcs = min(1, 1025) = 1.
+    // D = 2048 == MAX_D keeps the single shared line; D = 2050 == MAX_D + 2 falls back.
+    let (old_one_ok, new_one_ok) = build_with_repeats(512, 1, 512, 0, 1_025, 0);
+    let one_ok_patch = unified_diff(&old_one_ok, &new_one_ok, "A", "B");
+    assert_eq!(
+        (one_ok_patch.removed_lines, one_ok_patch.added_lines),
+        (1_024, 1_024)
+    );
+    assert_eq!(
+        apply_unified_patch(&old_one_ok, &one_ok_patch.unified)?,
+        new_one_ok
+    );
+
+    let (old_one_over, new_one_over) = build_with_repeats(513, 1, 512, 0, 1_026, 0);
+    let one_over_patch = unified_diff(&old_one_over, &new_one_over, "A", "B");
+    assert_eq!(
+        (one_over_patch.removed_lines, one_over_patch.added_lines),
+        (1_026, 1_026)
+    );
+    assert_eq!(
+        apply_unified_patch(&old_one_over, &one_over_patch.unified)?,
+        new_one_over
+    );
+
+    // 6. Same multiset with transposed blocks: lower bound is 2048 == MAX_D (enters Myers),
+    // but true LCS is 60 (D = 2168 > MAX_D), so Myers safely falls back.
+    let mut old_rev = String::new();
+    let mut new_rev = String::new();
+    for idx in 0..512 {
+        old_rev.push_str(&format!("rh-o-{idx}\n"));
+        new_rev.push_str(&format!("rh-n-{idx}\n"));
+    }
+    for _ in 0..60 {
+        old_rev.push_str("block-p\n");
+        new_rev.push_str("block-q\n");
+    }
+    for _ in 0..60 {
+        old_rev.push_str("block-q\n");
+        new_rev.push_str("block-p\n");
+    }
+    for idx in 0..512 {
+        old_rev.push_str(&format!("rt-o-{idx}\n"));
+        new_rev.push_str(&format!("rt-n-{idx}\n"));
+    }
+    let rev_patch = unified_diff(&old_rev, &new_rev, "A", "B");
+    assert_eq!(
+        (rev_patch.removed_lines, rev_patch.added_lines),
+        (1_144, 1_144)
+    );
+    assert_eq!(apply_unified_patch(&old_rev, &rev_patch.unified)?, new_rev);
+
+    Ok(())
+}
+
+#[test]
+fn interned_myers_matches_reference_optimality_with_surplus_repeats() -> Result<(), String> {
+    // Regression guard: when `new` contains a matching line MORE times than `old`,
+    // occurrences after `remaining` hits 0 MUST still receive the line's `OldLineId`
+    // (not `NO_MATCH`), otherwise alignment with the later occurrence is lost.
+    // Here n + m = 123 > 64 and D = 41 > 8, forcing the interned Myers path.
+    let mut old = String::new();
+    let mut new = String::new();
+    for idx in 0..10 {
+        old.push_str(&format!("old-pre-{idx}\n"));
+        new.push_str(&format!("new-pre-{idx}\n"));
+    }
+    new.push_str("target\n");
+    for idx in 0..40 {
+        let mid = format!("mid-{idx}\n");
+        old.push_str(&mid);
+        new.push_str(&mid);
+    }
+    old.push_str("target\n");
+    new.push_str("target\n");
+    for idx in 0..10 {
+        old.push_str(&format!("old-post-{idx}\n"));
+        new.push_str(&format!("new-post-{idx}\n"));
+    }
+    let patch = unified_diff(&old, &new, "A", "B");
+    assert_eq!((patch.removed_lines, patch.added_lines), (20, 21));
+    assert_eq!(apply_unified_patch(&old, &patch.unified)?, new);
+
+    // Deterministic sweep across medium sequences (n + m > 64, D > 8) mixing repeated
+    // shared lines and `new`-only lines (`NO_MATCH`) to verify exact LCS optimality.
+    let alphabet = ["a\n", "b\n", "c\n", "d\n", "e\n"];
+    let mut state: u64 = 0x517c_c1b7_2722_0a95;
+    let mut next_usize = |bound: usize| -> usize {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        usize::try_from((state >> 33) % u64::try_from(bound).expect("bound fits u64"))
+            .expect("index fits usize")
+    };
+    for case in 0..60 {
+        let len_a = 36 + next_usize(28);
+        let len_b = 36 + next_usize(28);
+        let mut old_seq = String::new();
+        let mut new_seq = String::new();
+        for i in 0..len_a {
+            if next_usize(6) == 0 {
+                old_seq.push_str(&format!("only-old-{case}-{i}\n"));
+            } else {
+                old_seq.push_str(alphabet[next_usize(alphabet.len())]);
+            }
+        }
+        for j in 0..len_b {
+            if next_usize(5) == 0 {
+                new_seq.push_str(&format!("only-new-{case}-{j}\n"));
+            } else {
+                new_seq.push_str(alphabet[next_usize(alphabet.len())]);
+            }
+        }
+        let old_lines: Vec<_> = old_seq.split_inclusive('\n').collect();
+        let new_lines: Vec<_> = new_seq.split_inclusive('\n').collect();
+        let expected_d = reference_min_edit_distance(&old_lines, &new_lines);
+        let got = unified_diff(&old_seq, &new_seq, "A", "B");
+        assert_eq!(
+            got.removed_lines + got.added_lines,
+            expected_d,
+            "non-optimal interned diff on case {case}"
+        );
+        assert_eq!(apply_unified_patch(&old_seq, &got.unified)?, new_seq);
+    }
+    Ok(())
+}
