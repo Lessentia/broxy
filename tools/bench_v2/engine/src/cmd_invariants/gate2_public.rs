@@ -160,7 +160,7 @@ fn check_public_named_toponyms_arbiter_safe(priors: &Priors, cal: &Calibration) 
         }
     }
     CheckRecord::from_failures(
-        "rust.6b.gate2_public_named_toponyms_arbiter_safe",
+        "rust.6b.standalone_places",
         "6B",
         "gate2_public_safe",
         CheckKind::Invariant,
@@ -293,7 +293,7 @@ fn check_refs_explicit_anchor(
         Err(e) => failures.push(format!("multi_clause_alias: arbiter error: {e}")),
     }
     CheckRecord::from_failures(
-        "rust.6b.gate2_refs_gt_zero_explicit_anchor",
+        "rust.6b.ref_anchor",
         "6B",
         "gate2_refs_anchor",
         CheckKind::Control,
