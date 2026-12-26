@@ -3,7 +3,10 @@ use super::super::{
     inventory,
     process::{Result, checked, run_parallel},
 };
-use crate::domain::cli::Options;
+use crate::domain::{
+    cli::Options,
+    job_budget::{Allocation, JobBudget},
+};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
@@ -34,8 +37,10 @@ fn configure_test_env(
     pkg: &str,
     opts: &Options,
     mode: &str,
+    test_threads: usize,
 ) {
     cmd.current_dir(pkg_dir)
+        .env("RUST_TEST_THREADS", test_threads.to_string())
         .env("CARGO_MANIFEST_DIR", pkg_dir)
         .env("CARGO_PKG_NAME", pkg)
         .env("CARGO_TERM_COLOR", "never")
@@ -115,11 +120,24 @@ fn check_ignored(pkg: &str, target: &str, observed: &BTreeSet<String>) -> Result
     Ok(observed.iter().cloned().collect())
 }
 
-fn run_direct_binary(job: &SuiteJob, opts: &Options, repo: &Path) -> Result<Value> {
+fn run_direct_binary(
+    job: &SuiteJob,
+    opts: &Options,
+    repo: &Path,
+    test_threads: usize,
+) -> Result<Value> {
     let started = std::time::Instant::now();
     let mode = inventory::budget(&job.target);
     let mut cmd = Command::new(&job.exe);
-    configure_test_env(&mut cmd, &job.pkg_dir, repo, &job.package, opts, mode);
+    configure_test_env(
+        &mut cmd,
+        &job.pkg_dir,
+        repo,
+        &job.package,
+        opts,
+        mode,
+        test_threads,
+    );
     if let Some(test) = job.filter {
         cmd.args([test, "--exact"]);
     }
@@ -150,13 +168,13 @@ pub fn run_jobs(
     jobs: Vec<SuiteJob>,
     opts: &Options,
     repo: &Path,
-    workers: usize,
+    allocation: Allocation,
 ) -> Result<Vec<SuiteOutcome>> {
-    run_parallel(jobs, workers.clamp(1, 8), |job| {
+    run_parallel(jobs, allocation.workers, |job| {
         let label = job
             .filter
             .map_or_else(|| format!("{}/{}", job.package, job.target), str::to_owned);
-        let result = run_direct_binary(job, opts, repo);
+        let result = run_direct_binary(job, opts, repo, allocation.per_worker);
         SuiteOutcome {
             package: job.package.clone(),
             target: job.target.clone(),
@@ -171,7 +189,7 @@ pub fn run_unit_bins(
     opts: &Options,
     scope: Option<&BTreeSet<String>>,
     repo: &Path,
-    workers: usize,
+    budget: JobBudget,
 ) -> Result<Value> {
     let selected: Vec<UnitBin> = bins
         .iter()
@@ -182,9 +200,18 @@ pub fn run_unit_bins(
         return Ok(json!({"passed": 0, "binaries": 0, "budget_mode": "gate_cases"}));
     }
     let bin_count = selected.len();
-    let results = run_parallel(selected, workers.clamp(1, 8), |bin| -> Result<usize> {
+    let allocation = budget.split(bin_count.min(8));
+    let results = run_parallel(selected, allocation.workers, |bin| -> Result<usize> {
         let mut cmd = Command::new(&bin.exe);
-        configure_test_env(&mut cmd, &bin.pkg_dir, repo, &bin.package, opts, "gate_cases");
+        configure_test_env(
+            &mut cmd,
+            &bin.pkg_dir,
+            repo,
+            &bin.package,
+            opts,
+            "gate_cases",
+            allocation.per_worker,
+        );
         let out = checked(&mut cmd)?;
         let (n, ignored) = parse_libtest(&out.stdout, 0)?;
         if !ignored.is_empty() {
@@ -203,5 +230,7 @@ pub fn run_unit_bins(
     if scope.is_none() && total < 1 {
         return Err("workspace unit tests passed 0".into());
     }
-    Ok(json!({"passed": total, "binaries": bin_count, "budget_mode": "gate_cases"}))
+    Ok(
+        json!({"passed": total, "binaries": bin_count, "workers": allocation.workers, "test_threads": allocation.per_worker, "budget_mode": "gate_cases"}),
+    )
 }

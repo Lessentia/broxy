@@ -1,4 +1,4 @@
-use crate::domain::cli::LinkerMode;
+use crate::domain::{cli::LinkerMode, job_budget::JobBudget};
 use std::{
     env, io,
     path::Path,
@@ -90,14 +90,16 @@ pub fn cargo_with_target(
 pub fn cargo(root: &Path, target_dir: &Path, verb: &str) -> Command {
     cargo_with_target(root, target_dir, verb, None)
 }
-pub fn worker_count(requested: Option<usize>) -> usize {
-    if let Some(n) = requested {
-        return n.clamp(1, 16);
-    }
-    std::thread::available_parallelism()
+pub fn job_budget(requested: Option<usize>) -> Result<JobBudget> {
+    let limit = match env::var("CARGO_BUILD_JOBS") {
+        Ok(value) => Some(value),
+        Err(env::VarError::NotPresent) => None,
+        Err(env::VarError::NotUnicode(_)) => return Err("invalid CARGO_BUILD_JOBS encoding".into()),
+    };
+    let available = std::thread::available_parallelism()
         .map(std::num::NonZeroUsize::get)
-        .unwrap_or(4)
-        .clamp(1, 6)
+        .unwrap_or(4);
+    Ok(JobBudget::new(requested, available, limit.as_deref())?)
 }
 /// Runs owned items across `workers` threads using lock-free `AtomicUsize` work-stealing
 /// (zero `Mutex`, zero shared mutable output; each worker owns its local result vector).
