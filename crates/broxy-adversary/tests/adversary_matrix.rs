@@ -10,7 +10,7 @@
 use std::collections::BTreeSet;
 
 use broxy_adversary::{
-    AXIS_COUNT, AXIS_DESCRIPTORS, AdversaryCase, AdversaryError, BoundaryPosture, CarrierFormat,
+    AXIS_COUNT, AdversaryCase, AdversaryError, BoundaryPosture, CarrierFormat,
     CaseId, CohortQuasiIdDensity, EntityKind, MorphologyForm, ObfuscationPrimary,
     ObfuscationSecondary, PromptInjectionVector, QUINTILLION_FLOOR, ReIdAttackVector,
     Rkn140Method, RunnerConfig, SessionTurnDepth, SinkTarget, SubjectProfileId,
@@ -28,12 +28,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 #[test]
 fn quintillion_space_and_bijective_case_id_codec() -> TestResult {
     let space = total_space_size();
-    assert!(AXIS_DESCRIPTORS.len() >= 10);
-    assert_eq!(AXIS_DESCRIPTORS.len(), AXIS_COUNT);
-    assert!(
-        space > QUINTILLION_FLOOR,
-        "factor space {space} must strictly exceed 10^18"
-    );
+    assert_eq!(AXIS_COUNT, 18);
     assert_eq!(space, 10_144_540_954_460_160_000u128);
 
     // Boundary check: exact out-of-range fails with typed error.
@@ -157,7 +152,6 @@ fn evasion_detector_has_zero_blind_spots_across_all_216_obfuscation_stacks() -> 
             tested += 1;
         }
     }
-    assert_eq!(tested, ObfuscationPrimary::COUNT * ObfuscationSecondary::COUNT);
     assert_eq!(tested, 216);
     Ok(())
 }

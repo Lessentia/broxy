@@ -374,7 +374,6 @@ fn gitattributes_binary_disguised_text_is_caught_while_real_binary_is_skipped() 
     assert_eq!(json["findings"][0]["path"], "prod.env");
     assert_eq!(json["findings"][0]["kind"], "secret");
 
-    // Verify --commit-msg CLI option and broxy doctor git hooks output.
     let msg_file = repo.join("COMMIT_EDITMSG");
     fs::write(&msg_file, format!("chore: test\n\nleak {secret}\n")).expect("write msg");
     let msg_check = Command::new(broxy_bin())

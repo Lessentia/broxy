@@ -1,4 +1,5 @@
 use super::*;
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 
 fn journal_in(dir: &Path) -> Outcome<Journal> {
@@ -35,7 +36,7 @@ fn uninstall_recovers_on_both_sides_of_file_publication() -> Outcome {
         if published {
             target.commit(temp, &target.path(&file)?, bytes, 0o600, None)?;
         } else {
-            temp.write_partial(b"partial staging bytes")?;
+            temp.file.write_all(b"partial staging bytes")?;
         }
         uninstall(&target, &plan, &journal, disk)?;
         assert!(dir.read_dir()?.next().is_none());
@@ -277,7 +278,8 @@ fn pending_receipt_preserves_foreign_json_and_unbound_ca_preserves_foreign_files
     let locked_root = tempfile::tempdir()?;
     let locked_target = Target::new(Some(locked_root.path()))?;
     let locked_dir = locked_target.path(config)?;
-    fs::create_dir_all(&locked_dir)?;
+    let created_lock = create_config_dir(&locked_target, config, Level::User)?;
+    assert!(created_lock.iter().any(|entry| entry.logical == config));
     let locked_meta = fs::symlink_metadata(&locked_dir)?;
     let peer_lock = File::open(&locked_dir)?;
     peer_lock.try_lock()?;
@@ -286,7 +288,6 @@ fn pending_receipt_preserves_foreign_json_and_unbound_ca_preserves_foreign_files
         operation: Operation::Install, execution: Execution::Apply, level: Level::User,
         root: Some(locked_root.path().into()), ca_dir: None,
     };
-    let created_lock = vec![CreatedDir::from_existing(&locked_target, config.to_owned())?];
     assert!(run_locked(&mut lock_io, &lock_spec, &locked_target, &locked_dir, created_lock).is_err());
     let after_meta = fs::symlink_metadata(&locked_dir)?;
     assert_eq!((after_meta.dev(), after_meta.ino()), (locked_meta.dev(), locked_meta.ino()));

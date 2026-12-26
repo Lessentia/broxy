@@ -7,11 +7,31 @@ use super::{
 use crate::{Failure, Result};
 
 impl RgbImageBuf {
+    pub(super) fn imagenet_rgb(&self, side: u32) -> Result<Vec<f32>> {
+        let resized = self.resize_bilinear(side, side)?;
+        let hw = resized.data.len() / 3;
+        let mut tensor = vec![0.0_f32; resized.data.len()];
+        let mean = [0.485_f32, 0.456_f32, 0.406_f32];
+        let std = [0.229_f32, 0.224_f32, 0.225_f32];
+        let (ch0, rest) = tensor.split_at_mut(hw);
+        let (ch1, ch2) = rest.split_at_mut(hw);
+        for (([r, g, b], (p0, p1)), p2) in resized
+            .data
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(ch0.iter_mut().zip(ch1.iter_mut()))
+            .zip(ch2.iter_mut())
+        {
+            *p0 = (f32::from(*r) / 255.0 - mean[0]) / std[0];
+            *p1 = (f32::from(*g) / 255.0 - mean[1]) / std[1];
+            *p2 = (f32::from(*b) / 255.0 - mean[2]) / std[2];
+        }
+        Ok(tensor)
+    }
+
     /// Bilinear resize without antialiasing (matches OpenCV `INTER_LINEAR`).
     pub fn resize_bilinear(&self, dst_w: u32, dst_h: u32) -> Result<Self> {
-        if dst_w == 0 || dst_h == 0 {
-            return Err(Failure::Ocr);
-        }
         let mut out = Self::new(dst_w, dst_h, [0, 0, 0])?;
         let scale_x = u32_to_f32(self.width) / u32_to_f32(dst_w);
         let scale_y = u32_to_f32(self.height) / u32_to_f32(dst_h);
@@ -223,9 +243,6 @@ impl RgbImageBuf {
                 sum_sq += lap * lap;
                 count = count.saturating_add(1);
             }
-        }
-        if count == 0 {
-            return 0.0;
         }
         let n = f64::from(count);
         let mean = sum / n;

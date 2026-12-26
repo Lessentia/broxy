@@ -2,9 +2,8 @@
 """Strict unified JSON metadata & Dynamic INT8 parity validator for Round 7 (Audit C3 + Astra P0/P1).
 
 Zero `assert` statements (safe under `python3 -O`).
-Rejects NaN/Infinity/-Infinity and float overflow (1e309) at parse time, recursively verifies
-finiteness across the entire JSON tree, checks strict Python `int` (excluding `bool`), and
-validates all R7-specific invariants against ACTUAL artifact files on disk:
+Rejects non-finite numbers during JSON parsing, checks strict integers (excluding booleans),
+and validates R7 invariants against the artifacts on disk:
 - `selection_status == "selected"` and `1 <= selected_half_epoch <= 2 * expected_epochs`
 - `canary_selected.decoder_errors == 0`
 - `ablation_mode in ("recall-anchor", "warm-start-only")`
@@ -47,25 +46,6 @@ def require(cond: bool, msg: str) -> None:
         raise ValueError(msg)
 
 
-def _check_tree_finite(obj, loc: str = "$") -> None:
-    if isinstance(obj, bool) or obj is None or isinstance(obj, str):
-        return
-    if isinstance(obj, int):
-        return
-    if isinstance(obj, float):
-        require(math.isfinite(obj), f"{loc}: non-finite float")
-        return
-    if isinstance(obj, list):
-        for idx, item in enumerate(obj):
-            _check_tree_finite(item, f"{loc}[{idx}]")
-        return
-    if isinstance(obj, dict):
-        for k, v in obj.items():
-            _check_tree_finite(v, f"{loc}.{k}")
-        return
-    raise ValueError(f"{loc}: unexpected JSON value type {type(obj).__name__}")
-
-
 def load_strict(path: str | Path) -> dict:
     obj = json.loads(
         Path(path).read_text(encoding="utf-8"),
@@ -73,7 +53,6 @@ def load_strict(path: str | Path) -> dict:
         parse_float=_strict_float,
     )
     require(isinstance(obj, dict), f"{path}: expected JSON object")
-    _check_tree_finite(obj, str(path))
     return obj
 
 

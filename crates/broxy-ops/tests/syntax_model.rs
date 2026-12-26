@@ -44,11 +44,8 @@ fn exprs() -> impl Strategy<Value = String> {
         })
 }
 
-fn gate_cases(default: u32) -> u32 {
-    std::env::var("BROXY_GATE_CASES").map_or(default, |value| {
-        default.max(value.parse().expect("BROXY_GATE_CASES must be a u32"))
-    })
-}
+mod common;
+use common::gate_cases;
 
 proptest! {
     #![proptest_config(ProptestConfig { cases: gate_cases(320), rng_seed: RngSeed::Fixed(0x53514c), ..ProptestConfig::default() })]

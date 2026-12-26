@@ -287,9 +287,6 @@ fn separable_box_blur_u8(src: &[u8], w: usize, h: usize, radius: u32) -> Result<
 
     for y in 0..h {
         let row = y * w;
-        if let Some(p0) = prefix.first_mut() {
-            *p0 = 0;
-        }
         let mut acc = 0_u32;
         for x in 0..w {
             acc = acc.saturating_add(u32::from(src.get(row + x).copied().unwrap_or(0)));
@@ -314,9 +311,6 @@ fn separable_box_blur_u8(src: &[u8], w: usize, h: usize, radius: u32) -> Result<
 
     let mut out = vec![0_u8; len];
     for x in 0..w {
-        if let Some(p0) = prefix.first_mut() {
-            *p0 = 0;
-        }
         let mut acc = 0_u32;
         for y in 0..h {
             acc = acc.saturating_add(u32::from(tmp.get(y * w + x).copied().unwrap_or(0)));

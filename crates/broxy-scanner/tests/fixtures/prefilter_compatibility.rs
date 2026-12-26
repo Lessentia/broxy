@@ -14,11 +14,7 @@ const KV_SECRET_PATTERN: &str = r#"(?i)(?:\b(?:authorization|password|passwd|sec
 
 #[test]
 fn prefilters_never_drop_any_direct_regex_match_including_unicode_case_folding() {
-    let engine_res = ScannerEngine::new();
-    assert!(engine_res.is_ok(), "ScannerEngine::new failed");
-    let Ok(engine) = engine_res else {
-        return;
-    };
+    let engine = ScannerEngine::new().expect("scanner engine");
     let policy = ScanPolicy::default();
     let samples = [
         "Authorization: Bearer\tTabSecretToken123456789",

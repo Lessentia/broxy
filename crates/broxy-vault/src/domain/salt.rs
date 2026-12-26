@@ -19,8 +19,7 @@ impl SessionSalt {
     }
 
     /// Derives a lowercase hex handle ID for `(kind, value)` scoped to this session.
-    /// Secrets get 8 hex chars (32 bits of salted tag); non-secret refs get 4 hex chars
-    /// (with collision suffix handled by the vault if needed).
+    /// Log IDs use 16 hex digits, sensitive IDs 8, and hash, UUID and environment IDs 4.
     #[must_use]
     pub fn derive_hex_id(&self, kind: RefKind, value: &[u8], disambiguator: u32) -> String {
         let mut hasher = Sha256::new();

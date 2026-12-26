@@ -1,6 +1,9 @@
 //! The generator assigns ownership before rendering. Neither side of this oracle calls a detector.
+mod common;
+
 use broxy_scanner::{ScanPolicy, ScannerEngine, StreamScanner, domain::stream::redact_whole, redact_text};
 use broxy_vault::{RefHandle, RefKind, SessionSalt, Vault, VaultConfig, VaultError};
+use common::gate_cases;
 use proptest::prelude::*;
 use std::sync::OnceLock;
 
@@ -142,12 +145,6 @@ fn both(parts: &[Interval], cuts: &[usize]) -> Result<(), TestCaseError> {
 fn pipe_and_unicode_delimiters_belong_to_the_public_inventory() -> Result<(), TestCaseError> {
     both(&[public("token="), secret("lowentropy"), public("|sha=169a7dfe")], &[3, 14])?;
     both(&[public("password="), secret("aëbcdefgh"), public("\u{a0}public")], &[11, 12])
-}
-
-fn gate_cases(default: u32) -> u32 {
-    std::env::var("BROXY_GATE_CASES").map_or(default, |value| {
-        default.max(value.parse().expect("BROXY_GATE_CASES must be a u32"))
-    })
 }
 
 proptest! {

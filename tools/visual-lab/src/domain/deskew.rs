@@ -168,9 +168,6 @@ fn downsample_neutral_luma(
 }
 
 fn extract_text_edge_points(luma: &[u8], w: usize, h: usize) -> Result<Vec<(f32, f32)>> {
-    if w < 3 || h < 3 {
-        return Ok(Vec::new());
-    }
     let cx = usize_to_f32(w)? * 0.5;
     let cy = usize_to_f32(h)? * 0.5;
     let mut points = Vec::new();

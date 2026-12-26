@@ -30,8 +30,8 @@ pub struct RunnerConfig {
 impl RunnerConfig {
     /// Reads `BROXY_ADV_SEED`, `BROXY_ADV_CHAOS`, and optional `BROXY_ADV_CASE` replay ID.
     pub fn from_env() -> Result<Self, AdversaryError> {
-        let seed = parse_env_u64("BROXY_ADV_SEED", 42)?;
-        let chaos_samples = parse_env_usize("BROXY_ADV_CHAOS", 512)?;
+        let seed = parse_env("BROXY_ADV_SEED", 42_u64)?;
+        let chaos_samples = parse_env("BROXY_ADV_CHAOS", 512_usize)?;
         let replay_case = match env::var("BROXY_ADV_CASE") {
             Ok(raw) => {
                 let parsed = raw.parse::<u128>().map_err(|e| AdversaryError::InvalidEnvVar {
@@ -208,23 +208,12 @@ const fn verdict_label(verdict: SufficiencyVerdict) -> &'static str {
     }
 }
 
-fn parse_env_u64(name: &'static str, default: u64) -> Result<u64, AdversaryError> {
+fn parse_env<T: std::str::FromStr>(name: &'static str, default: T) -> Result<T, AdversaryError>
+where
+    T::Err: std::fmt::Display,
+{
     match env::var(name) {
-        Ok(raw) => raw.parse::<u64>().map_err(|e| AdversaryError::InvalidEnvVar {
-            name,
-            detail: e.to_string(),
-        }),
-        Err(env::VarError::NotPresent) => Ok(default),
-        Err(e) => Err(AdversaryError::InvalidEnvVar {
-            name,
-            detail: e.to_string(),
-        }),
-    }
-}
-
-fn parse_env_usize(name: &'static str, default: usize) -> Result<usize, AdversaryError> {
-    match env::var(name) {
-        Ok(raw) => raw.parse::<usize>().map_err(|e| AdversaryError::InvalidEnvVar {
+        Ok(raw) => raw.parse::<T>().map_err(|e| AdversaryError::InvalidEnvVar {
             name,
             detail: e.to_string(),
         }),

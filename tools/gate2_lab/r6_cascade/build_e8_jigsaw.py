@@ -429,9 +429,7 @@ def build_dialogues() -> list[dict[str, object]]:
         },
     ]
 
-    # --- 30 Clean Dialogues with IDENTICAL domain distribution (10 medical, 10 hr, 10 commercial) ---
-    # Includes 12 dialogues with natural public/historical Cyrillic initials & eponymous references,
-    # regional geography, 1C BSL / SQL / Rust code, legal/public norms, and OCR turns.
+    # Clean controls match the domains and include public initials, place names, code and OCR.
     clean: list[dict[str, object]] = [
         # --- 10 Clean Medical (public guidelines, historical pioneers w/ initials, regional medical geography, code) ---
         {

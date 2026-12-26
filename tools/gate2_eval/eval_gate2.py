@@ -87,9 +87,7 @@ class VerifyResult:
     action: str = "ALLOW_FILTERED"
 
 
-# ---------------------------------------------------------------------------
 # Schema & Corpus Validation
-# ---------------------------------------------------------------------------
 
 
 def validate_schema(schema_path: Path) -> dict[str, Any]:
@@ -200,9 +198,7 @@ def load_and_validate_corpus(corpus_path: Path) -> list[dict[str, Any]]:
     return cases
 
 
-# ---------------------------------------------------------------------------
 # Request Builder & Armored Fail-Closed Verifier
-# ---------------------------------------------------------------------------
 
 
 def build_request(case: dict[str, Any]) -> dict[str, Any]:
@@ -302,7 +298,6 @@ def verify_response(
         return fail("MALFORMED_OUTPUT", nbytes=nbytes)
 
     accepted: list[dict[str, Any]] = []
-    hallucinations = 0
     for s in spans:
         if not isinstance(s, dict):
             return fail("MALFORMED_OUTPUT", nbytes=nbytes)
@@ -328,8 +323,7 @@ def verify_response(
             return fail("MALFORMED_OUTPUT", nbytes=nbytes)
 
         if not (0 <= start < end <= len(text)) or text[start:end] != sub:
-            hallucinations += 1
-            return fail("HALLUCINATED_SPAN", hallucinations=hallucinations, nbytes=nbytes)
+            return fail("HALLUCINATED_SPAN", hallucinations=1, nbytes=nbytes)
 
         # Armored Lock: Gate 2 may never touch/unmark/claim SAFE over a Gate-1 vault handle.
         if any(_overlaps(start, end, hs, he) for hs, he in handle_intervals):
@@ -366,9 +360,7 @@ def verify_response(
     )
 
 
-# ---------------------------------------------------------------------------
 # Providers
-# ---------------------------------------------------------------------------
 
 
 _RE_SURNAME_INIT = re.compile(
@@ -655,9 +647,7 @@ def make_openai_compat_provider(
     return _call
 
 
-# ---------------------------------------------------------------------------
 # Metrics & Scoring
-# ---------------------------------------------------------------------------
 
 
 def _overlaps(a_start: int, a_end: int, b_start: int, b_end: int) -> bool:
@@ -669,7 +659,7 @@ def _iou(a_start: int, a_end: int, b_start: int, b_end: int) -> float:
     if inter == 0:
         return 0.0
     union = max(a_end, b_end) - min(a_start, b_start)
-    return inter / union if union else 0.0
+    return inter / union
 
 
 def _percentile(values: list[float], p: float) -> float:

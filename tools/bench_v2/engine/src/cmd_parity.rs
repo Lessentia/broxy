@@ -302,6 +302,16 @@ mod tests {
         assert!(verify_and_parse_wire_reply("wrong-id", text, &safe_wire, b'S').is_err());
         let bad_span = r#"{"protocol":"broxy.gate2.v1","request_id":"req-1","verdict":"sensitive","spans":[{"start_byte":0,"end_byte":999,"text":"x","kind":"person"}]}"#;
         assert!(verify_and_parse_wire_reply("req-1", text, bad_span, b'A').is_err());
+
+        let locked = Gate2Request::new("req-lock".into(), "@I1".into());
+        let forged = Hit {
+            substring: "@I1".into(),
+            kind: broxy_gate2d::domain::wire::Kind::Person,
+        };
+        assert_eq!(
+            response(&locked, &[forged]),
+            Err("armored lock violation in gate2 span")
+        );
         Ok(())
     }
 
@@ -322,15 +332,6 @@ mod tests {
             let safe_wire = response(&req, &[])?;
             let verified = verify_and_parse_wire_reply("g1-par", &post_g1, &safe_wire, b'S')?;
             assert_eq!(verified.client_decision, Gate2Decision::Safe);
-            // Attempting to hit an armored lock must fail closed in response/verify.
-            let forged = vec![Hit {
-                substring: "@I1".into(),
-                kind: broxy_gate2d::domain::wire::Kind::Person,
-            }];
-            if post_g1.contains("@I1") {
-                let bad_wire = response(&req, &forged)?;
-                assert!(verify_and_parse_wire_reply("g1-par", &post_g1, &bad_wire, b'A').is_err());
-            }
         }
         Ok(())
     }

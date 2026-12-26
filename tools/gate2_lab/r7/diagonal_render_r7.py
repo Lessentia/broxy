@@ -212,7 +212,7 @@ def _carrier(text: str, slot: int) -> str:
 
 
 def render_diagonal_texts(attack_toml_path: Path) -> list[str]:
-    """Render ALL Diagonal texts (both `seed+4` used by `r4_data` AND `seed` for full coverage)."""
+    """Render the r4_data four-way schedule with seed + 4."""
     spec = tomllib.loads(attack_toml_path.read_text(encoding="utf-8"))
     if "seed" not in spec or "extras" not in spec:
         raise ValueError(f"invalid attack.toml: {attack_toml_path}")

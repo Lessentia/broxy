@@ -3,11 +3,13 @@
 
 use super::{
     deskew::rotate_cw_bilinear,
-    image_buf::{Rect, RgbImageBuf},
+    image_buf::RgbImageBuf,
     num::{f32_to_u8_clamped, u32_to_f32},
-    synth_docs::{A4_H, A4_W, FontPack, SynthDocument, synth_oms, synth_requisites, synth_snils},
+    synth_docs::{
+        A4_H, A4_W, FontPack, SynthDocument, clean_public_lines, draw_line as draw_text_line,
+        synth_oms, synth_requisites, synth_snils,
+    },
     synth_gfx::{draw_blue_signature, draw_round_blue_stamp},
-    visual_vault::{TextStyle, draw_text_clipped},
 };
 use crate::{Failure, Result};
 use ab_glyph::FontRef;
@@ -219,14 +221,7 @@ pub fn build_mobile_stamp_over_digits_invoice(
 pub fn build_mobile_clean_tilted_shadow_offer(fonts: &FontPack) -> Result<SynthDocument> {
     let sans = FontRef::try_from_slice(&fonts.sans).map_err(|_| Failure::Oracle)?;
     let mut img = RgbImageBuf::new(A4_W, A4_H, [255, 255, 255])?;
-    let lines = vec![
-        "Публичная инструкция по настройке сервиса".to_owned(),
-        "Раздел 1. Общие положения и требования к формату".to_owned(),
-        "Документ описывает стандартные параметры конфигурации.".to_owned(),
-        "Допустимые форматы обмена включают текстовые таблицы.".to_owned(),
-        "Все значения параметров проверяются автоматически.".to_owned(),
-        "Рекомендуемый таймаут сетевого ожидания равен 30 сек.".to_owned(),
-    ];
+    let lines = clean_public_lines();
     for (i, line) in lines.iter().enumerate() {
         let y = 260 + u32::try_from(i).unwrap_or(0) * 76;
         draw_text_line(&mut img, &sans, (110, y), 28.0, line)?;
@@ -269,21 +264,5 @@ fn draw_centered_doc_lines(
         let y = top_y + 68 + u32::try_from(idx - 1).unwrap_or(0) * 62;
         draw_text_line(img, sans, (110, y), 26.0, line)?;
     }
-    Ok(())
-}
-
-fn draw_text_line(
-    img: &mut RgbImageBuf,
-    font: &FontRef<'_>,
-    pos: (u32, u32),
-    px: f32,
-    text: &str,
-) -> Result<()> {
-    let style = TextStyle {
-        px_size: px,
-        clip: Rect::new(0, 0, A4_W, A4_H)?,
-        color: [15, 15, 15],
-    };
-    draw_text_clipped(img, font, pos.0, pos.1, text, style);
     Ok(())
 }

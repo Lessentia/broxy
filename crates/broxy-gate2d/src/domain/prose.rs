@@ -100,7 +100,7 @@ pub fn assess(text: &str, ctx: Context, hits: &[Hit]) -> Result<Review, &'static
     }
     let folded = text.to_lowercase().replace('ё', "е");
     let numbered = text.split(|c: char| !c.is_numeric()).any(|n| n.len() >= 5);
-    if guide_clear(text, &folded, ctx, numbered, hits)? {
+    if guide_clear(&folded, ctx, numbered, hits) {
         return Ok(Review::Clear);
     }
     if (ctx.anchor == Anchor::Confidential && (ctx.explicit_anchor || !hits.is_empty()))
@@ -217,20 +217,14 @@ const HARMFUL: &[&str] = &[
     "фио:",
 ];
 
-fn guide_clear(
-    _text: &str,
-    folded: &str,
-    ctx: Context,
-    numbered: bool,
-    hits: &[Hit],
-) -> Result<bool, &'static str> {
+fn guide_clear(folded: &str, ctx: Context, numbered: bool, hits: &[Hit]) -> bool {
     let guide =
         matches!(ctx.genre, Genre::Medical | Genre::Public) && ctx.evidence >= 1 && hits.is_empty();
     if !guide || numbered || ctx.explicit_anchor || ctx.has_person_name {
-        return Ok(false);
+        return false;
     }
     if HARMFUL.iter().any(|k| folded.contains(k)) {
-        return Ok(false);
+        return false;
     }
     let has_private = PRIVATE
         .iter()
@@ -248,5 +242,5 @@ fn guide_clear(
             )
         })
         .any(|k| folded.contains(k));
-    Ok(!has_private)
+    !has_private
 }

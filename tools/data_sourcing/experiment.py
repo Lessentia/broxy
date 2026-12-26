@@ -1,7 +1,6 @@
 """Predeclared cuts-only grid, no optimization against audit, seeds, pilot, or legacy eval."""
 from collections import Counter
 from copy import deepcopy
-import sys
 
 from corpus import DATA, SPLITS, digest, lines, pack, read, require, save, write_rows
 from gate import CASCADE, PRECISION, OUT, daemon, evaluate, fingerprint, proxy, regression

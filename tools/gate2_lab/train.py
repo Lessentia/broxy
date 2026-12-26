@@ -277,7 +277,6 @@ def order_branches(path):
     owners = {v: idx for idx, node in enumerate(nodes) for v in node.output if v}
     graph = {i: sorted({owners[v] for v in used(node) if v in owners}) for i, node in enumerate(nodes)}
     ordered = [nodes[i] for i in TopologicalSorter(graph).static_order()]
-    require(len(ordered) == len(nodes), "missing node")
     del nodes[:]
     nodes.extend(ordered)
     onnx.save(model, path)

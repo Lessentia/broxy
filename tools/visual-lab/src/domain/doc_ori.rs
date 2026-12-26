@@ -15,8 +15,6 @@ pub const DEFAULT_DOC_ORI_CONF_THRESH: f32 = 0.85;
 
 const RESIZE_SHORT: u32 = 256;
 const CROP_SIZE: u32 = 224;
-const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
-const STD: [f32; 3] = [0.229, 0.224, 0.225];
 
 /// Predicted document orientation from `PP-LCNet_x1_0_doc_ori`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -45,24 +43,7 @@ pub fn doc_ori_preprocess_bgr(img: &RgbImageBuf) -> Result<Vec<f32>> {
     let x0 = dst_w.saturating_sub(CROP_SIZE) / 2;
     let y0 = dst_h.saturating_sub(CROP_SIZE) / 2;
     let crop = resized.crop(Rect::new(x0, y0, CROP_SIZE, CROP_SIZE)?)?;
-
-    let hw = usize::try_from(CROP_SIZE * CROP_SIZE).map_err(|_| Failure::Ocr)?;
-    let mut tensor = vec![0.0_f32; hw * 3];
-    for (idx, [r_u8, g_u8, b_u8]) in crop.data.as_chunks::<3>().0.iter().enumerate() {
-        let b = f32::from(*b_u8) / 255.0;
-        let g = f32::from(*g_u8) / 255.0;
-        let r = f32::from(*r_u8) / 255.0;
-        if let Some(slot) = tensor.get_mut(idx) {
-            *slot = (b - MEAN[0]) / STD[0];
-        }
-        if let Some(slot) = tensor.get_mut(hw + idx) {
-            *slot = (g - MEAN[1]) / STD[1];
-        }
-        if let Some(slot) = tensor.get_mut(2 * hw + idx) {
-            *slot = (r - MEAN[2]) / STD[2];
-        }
-    }
-    Ok(tensor)
+    super::ocr_dbnet::det_preprocess_bgr(&crop)
 }
 
 /// Decodes `[1, 4]` (or `[4]`) orientation probabilities/logits into a [`DocOrientationPrediction`].
