@@ -153,6 +153,7 @@ fn run_direct_binary(
         "target": job.target,
         "filter": job.filter,
         "passed": count,
+        "test_threads": test_threads,
         "budget_mode": mode,
         "elapsed_ms": started.elapsed().as_millis(),
     });
@@ -164,24 +165,37 @@ fn run_direct_binary(
     Ok(detail)
 }
 
+// Some tests create their own process pool outside libtest. Give them the entire
+// gate budget without running other suites or sibling tests at the same time.
+fn partition_jobs(jobs: Vec<SuiteJob>) -> (Vec<SuiteJob>, Vec<SuiteJob>) {
+    jobs.into_iter()
+        .partition(|job| job.package == "broxy-cli" && job.target == "storage_contention")
+}
+
 pub fn run_jobs(
     jobs: Vec<SuiteJob>,
     opts: &Options,
     repo: &Path,
     allocation: Allocation,
 ) -> Result<Vec<SuiteOutcome>> {
-    run_parallel(jobs, allocation.workers, |job| {
+    let (exclusive, shared) = partition_jobs(jobs);
+    let run = |job: &SuiteJob, threads| {
         let label = job
             .filter
             .map_or_else(|| format!("{}/{}", job.package, job.target), str::to_owned);
-        let result = run_direct_binary(job, opts, repo, allocation.per_worker);
+        let result = run_direct_binary(job, opts, repo, threads);
         SuiteOutcome {
             package: job.package.clone(),
             target: job.target.clone(),
             label,
             result,
         }
-    })
+    };
+    let mut done: Vec<_> = exclusive.iter().map(|job| run(job, 1)).collect();
+    done.extend(run_parallel(shared, allocation.workers, |job| {
+        run(job, allocation.per_worker)
+    })?);
+    Ok(done)
 }
 
 pub fn run_unit_bins(
@@ -233,4 +247,34 @@ pub fn run_unit_bins(
     Ok(
         json!({"passed": total, "binaries": bin_count, "workers": allocation.workers, "test_threads": allocation.per_worker, "budget_mode": "gate_cases"}),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn self_parallelizing_burst_runs_alone_without_dropping_other_targets() {
+        let job = |package: &str, target: &str| SuiteJob {
+            package: package.into(),
+            target: target.into(),
+            filter: None,
+            exe: PathBuf::new(),
+            pkg_dir: PathBuf::new(),
+            priority: 0,
+        };
+        let (exclusive, shared) = partition_jobs(vec![
+            job("broxy-cli", "cli_e2e"),
+            job("broxy-cli", "storage_contention"),
+            job("other", "storage_contention"),
+        ]);
+        assert_eq!(exclusive.len(), 1);
+        assert_eq!(exclusive[0].package, "broxy-cli");
+        assert_eq!(exclusive[0].target, "storage_contention");
+        assert_eq!(shared.len(), 2);
+        assert_eq!(shared[0].target, "cli_e2e");
+        assert_eq!(shared[1].package, "other");
+        let (exclusive, shared) = partition_jobs(Vec::new());
+        assert!(exclusive.is_empty() && shared.is_empty());
+    }
 }
