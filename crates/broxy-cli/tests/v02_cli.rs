@@ -238,7 +238,9 @@ fn ordered_capture_outcomes_and_byte_cost() -> Result {
         assert!(binary.stdout.is_empty());
         let error = String::from_utf8(binary.stderr)?;
         assert!(
-            error.contains("non-UTF-8") && error.contains("offset 2") && error.contains("status 9")
+            error.contains("non-UTF-8")
+                && !error.contains("offset")
+                && error.contains("status 9")
         );
     }
     fs::write(dir.join("noexec"), "#!/bin/sh\n")?;
@@ -553,7 +555,11 @@ fn agent_diff_keeps_coordinates_without_echoing_credentials() -> Result {
     fs::write(dir.join("broken.toml"), "username = 'private' ???")?;
     let invalid=cli(dir).env("BROXY_AGENT","1").args(["validate","toml","broken.toml"]).output()?;
     let text=String::from_utf8(invalid.stdout)?;
-    assert_eq!(invalid.status.code(),Some(1));
-    assert!(text.contains("line=1") && !text.contains("private"));
+    assert_eq!(invalid.status.code(), Some(1));
+    assert!(
+        text.trim() == "INVALID (toml)"
+            && !text.contains("line=")
+            && !text.contains("private")
+    );
     Ok(())
 }

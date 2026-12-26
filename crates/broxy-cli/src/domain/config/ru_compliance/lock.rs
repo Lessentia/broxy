@@ -144,6 +144,39 @@ impl Ru152FzConfig {
                 "compliance.ru_152fz.contour_max_rows cannot exceed owner limit".into(),
             ));
         }
+        if self.wire_micro_tokens.is_on() && !candidate.wire_micro_tokens.is_on() {
+            return Err(ConfigError::ArmoredLock(
+                "compliance.ru_152fz.wire_micro_tokens is locked".into(),
+            ));
+        }
+        if candidate.visual_timeout_ms > self.visual_timeout_ms {
+            return Err(ConfigError::ArmoredLock(
+                "compliance.ru_152fz.visual_timeout_ms cannot exceed owner limit".into(),
+            ));
+        }
+        if !self.audit_log_path.is_empty() && candidate.audit_log_path != self.audit_log_path {
+            return Err(ConfigError::ArmoredLock(
+                "compliance.ru_152fz.audit_log_path is owner-pinned".into(),
+            ));
+        }
+        if candidate
+            .sovereign_allow_hosts
+            .iter()
+            .any(|h| !self.sovereign_allow_hosts.contains(h))
+        {
+            return Err(ConfigError::ArmoredLock(
+                "compliance.ru_152fz.sovereign_allow_hosts cannot expand owner allowlist".into(),
+            ));
+        }
+        if candidate
+            .authorized_sinks
+            .iter()
+            .any(|s| !self.authorized_sinks.contains(s))
+        {
+            return Err(ConfigError::ArmoredLock(
+                "compliance.ru_152fz.authorized_sinks cannot expand owner allowlist".into(),
+            ));
+        }
         Ok(())
     }
 }

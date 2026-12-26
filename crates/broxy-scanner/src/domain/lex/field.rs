@@ -1,16 +1,9 @@
 use super::{Body, Ends, Evidence, FieldKind, Lead, Left, Lexeme, Space, Token, Uri, ValueIntro};
+use crate::domain::unicode::{is_horizontal_space, is_json_space, is_non_latin_script};
 use broxy_vault::RefKind;
 
-pub(super) fn is_cjk(ch: char) -> bool {
-    matches!(
-        ch,
-        '\u{3040}'..='\u{30FF}' | '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}'
-            | '\u{AC00}'..='\u{D7AF}' | '\u{F900}'..='\u{FAFF}' | '\u{FF66}'..='\u{FF9F}'
-    )
-}
-
-pub(super) fn key_boundary(text: &str, pos: usize, left: Left) -> bool {
-    if super::boundary(text, pos) && !(pos == 0 && left.word()) {
+pub(super) fn key_boundary(text: &str, pos: usize, left: Left, cf: &[bool]) -> bool {
+    if super::boundary_with_cf(text, pos, cf) && !(pos == 0 && left.word()) {
         return true;
     }
     let bytes = text.as_bytes();
@@ -22,14 +15,16 @@ pub(super) fn key_boundary(text: &str, pos: usize, left: Left) -> bool {
     prev == b'_' || (prev.is_ascii_lowercase() && curr_upper)
 }
 
-pub(super) fn structured_boundary(text: &str, pos: usize, left: Left) -> bool {
-    if super::boundary(text, pos) && !(pos == 0 && left.word()) {
+pub(super) fn structured_boundary(text: &str, pos: usize, left: Left, cf: &[bool]) -> bool {
+    if super::boundary_with_cf(text, pos, cf) && !(pos == 0 && left.word()) {
         return true;
     }
     if pos == 0 {
-        return matches!(left, Left::UnicodeCjk);
+        return matches!(left, Left::UnicodeNonLatin);
     }
-    text.get(..pos).and_then(|s| s.chars().next_back()).is_some_and(super::is_cjk)
+    text.get(..pos)
+        .and_then(|s| s.chars().next_back())
+        .is_some_and(is_non_latin_script)
 }
 
 pub(super) fn classify_key(name: &str) -> FieldKind {
@@ -52,8 +47,12 @@ pub(super) fn classify_key(name: &str) -> FieldKind {
 
 impl Space {
     fn skip(self, text: &str, pos: usize) -> usize {
-        let ws = |b: &u8| matches!(b, b' ' | b'\t') || self == Self::Json && matches!(b, b'\r' | b'\n');
-        pos + text[pos..].bytes().take_while(ws).count()
+        let rest = text.get(pos..).unwrap_or("");
+        let trimmed = match self {
+            Self::Horizontal => rest.trim_start_matches(is_horizontal_space),
+            Self::Json => rest.trim_start_matches(is_json_space),
+        };
+        text.len() - trimmed.len()
     }
 }
 

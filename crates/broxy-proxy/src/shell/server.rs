@@ -305,11 +305,11 @@ fn handle_http_connection(
 
     let req = match read_http_request(&mut client, ctx.max_body_bytes) {
         Ok(r) => r,
-        Err(ProxyError::BodyTooLarge { limit }) => {
+        Err(ProxyError::BodyTooLarge { .. }) => {
             let _w = client.write_all(&error_response_wire(
                 413,
                 "Payload Too Large",
-                &format!("request body exceeded {limit} bytes"),
+                "request body exceeded maximum allowed size",
             ));
             return Ok(());
         }

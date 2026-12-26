@@ -110,6 +110,8 @@ pub fn verify_gate2_v1_response(
 }
 
 /// Half-open byte ranges which the verifier must never allow a prediction to edit.
+/// Locks closed `{{ref:...}}` proxy placeholders (including opaque spans like `{{ref:opaque@P1}}`)
+/// while never locking unclosed `{{ref:` tails to EOF or swallowing text before a later `{{ref:`.
 #[must_use]
 pub fn armored_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
     let mut ranges = Vec::new();
@@ -117,12 +119,19 @@ pub fn armored_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
     while let Some(rest) = text.get(cursor..)
         && let Some(offset) = rest.find("{{ref:")
     {
-        let start = cursor + offset;
+        let mut start = cursor + offset;
         let body = start + "{{ref:".len();
-        let end = text
-            .get(body..)
-            .and_then(|tail| tail.find("}}"))
-            .map_or(text.len(), |n| body + n + 2);
+        let Some(close_rel) = text.get(body..).and_then(|tail| tail.find("}}")) else {
+            break;
+        };
+        let close_pos = body + close_rel;
+        if let Some(last_open) = text
+            .get(body..close_pos)
+            .and_then(|inner| inner.rfind("{{ref:"))
+        {
+            start = body + last_open;
+        }
+        let end = close_pos + 2;
         ranges.push(start..end);
         cursor = end;
     }

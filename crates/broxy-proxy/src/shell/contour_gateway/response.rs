@@ -28,9 +28,7 @@ pub(super) fn enforce_response_row_budget(raw_json: &[u8], max_rows: u32) -> Res
         0
     };
     if count > usize::try_from(max_rows).unwrap_or(usize::MAX) {
-        return Err(format!(
-            "upstream response returned {count} rows exceeding approved row budget ({max_rows})"
-        ));
+        return Err("upstream response exceeded approved row budget".into());
     }
     Ok(())
 }
@@ -88,9 +86,10 @@ pub(super) fn classify_odata_metadata_xml(raw_xml: &[u8]) -> Result<Vec<u8>, Pro
     let xml = std::str::from_utf8(raw_xml)
         .map_err(|_| ProxyError::InvalidHttp("$metadata XML must be UTF-8".into()))?;
     let schemas = parse_odata_metadata(xml)
-        .map_err(|e| ProxyError::InvalidHttp(format!("invalid OData $metadata XML: {e}")))?;
+        .map_err(|_| ProxyError::InvalidHttp("invalid OData $metadata XML".into()))?;
     let report = classify_schema(&schemas, ClassificationPolicy::high_compliance());
-    serde_json::to_vec(&report).map_err(|e| ProxyError::InvalidHttp(e.to_string()))
+    serde_json::to_vec(&report)
+        .map_err(|_| ProxyError::InvalidHttp("failed to encode schema report".into()))
 }
 
 #[derive(Deserialize)]
@@ -104,14 +103,15 @@ struct RawReconcileReq {
 /// Runs deterministic integer-kopeck reconciliation directly inside the local contour (`P1-07`).
 pub(super) fn run_local_reconcile(body: &str) -> Result<Vec<u8>, String> {
     let req: RawReconcileReq =
-        serde_json::from_str(body).map_err(|e| format!("invalid reconcile JSON: {e}"))?;
+        serde_json::from_str(body).map_err(|_| "invalid reconcile JSON".to_owned())?;
     let cfg = match req.config {
         Some(c) => c,
-        None => ReconcileConfig::new(1, 200, 100).map_err(|e| e.to_string())?,
+        None => ReconcileConfig::new(1, 200, 100)
+            .map_err(|_| "invalid reconcile config".to_owned())?,
     };
     let digest = reconcile_ledgers(&req.left, &req.right, cfg)
-        .map_err(|e| format!("reconciliation failed: {e}"))?;
-    serde_json::to_vec(&digest).map_err(|e| e.to_string())
+        .map_err(|_| "reconciliation failed".to_owned())?;
+    serde_json::to_vec(&digest).map_err(|_| "failed to encode reconcile digest".to_owned())
 }
 
 /// Serializes an HTTP/1.1 200 response using ONLY allowlisted safe contour headers (`P0-04`).

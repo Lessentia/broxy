@@ -135,17 +135,23 @@ fn check_parent(path: &Path, uid: u32) -> Result<(), OpsError> {
 }
 
 fn claim_private(path: &Path, uid: u32) -> Result<(), OpsError> {
-    match fs::DirBuilder::new().mode(0o700).create(path) {
-        Ok(()) => (),
-        Err(err) if err.kind() == ErrorKind::AlreadyExists => (),
+    let created = match fs::DirBuilder::new().mode(0o700).create(path) {
+        Ok(()) => true,
+        Err(err) if err.kind() == ErrorKind::AlreadyExists => false,
         Err(err) => return Err(io_error(path, err)),
-    }
+    };
     let meta = fs::symlink_metadata(path).map_err(|err| io_error(path, err))?;
     if !meta.is_dir() || meta.uid() != uid || meta.permissions().mode() & 0o777 != 0o700 {
         return Err(io_error(
             path,
             "expected caller-owned private directory (0700)",
         ));
+    }
+    if created {
+        super::entry::sync_dir(path)?;
+        if let Some(parent) = path.parent() {
+            super::entry::sync_dir(parent)?;
+        }
     }
     Ok(())
 }
@@ -226,11 +232,8 @@ pub(super) fn resolve_parent_without_leaf(parent: &Path) -> Result<PathBuf, OpsE
 }
 
 pub(super) fn create_store(path: &Path) -> Result<(), OpsError> {
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(path)
-        .map_err(|err| io_error(path, err))
+    super::entry::create_dir_all_synced_mode(path, 0o700)?;
+    super::entry::sync_dir(path)
 }
 
 fn io_error(path: &Path, err: impl std::fmt::Display) -> OpsError {

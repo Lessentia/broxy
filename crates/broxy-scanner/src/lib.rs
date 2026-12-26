@@ -14,6 +14,7 @@ pub use domain::error::ScannerError;
 pub use domain::fingerprint::scrub_http_headers;
 pub use domain::patterns::{DetectedSpan, ScannerEngine};
 pub use domain::stream::{StreamRehydrator, StreamScanner};
+pub use domain::unicode::{is_format_char, is_horizontal_space};
 
 /// Scans `text` as a whole and replaces detected spans with vaulted handles.
 pub fn redact_text(

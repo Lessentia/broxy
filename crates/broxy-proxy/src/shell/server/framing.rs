@@ -49,7 +49,7 @@ fn read_until_header_end_with_prefix<R: Read>(
         if let Some(end) = find_header_end(&buf) {
             if end > MAX_HEAD_BYTES {
                 return Err(ProxyError::InvalidHttp(
-                    "HTTP header exceeded 64 KiB".to_string(),
+                    "HTTP header exceeded maximum allowed size".to_string(),
                 ));
             }
             let leftover = buf.split_off(end);
@@ -57,7 +57,7 @@ fn read_until_header_end_with_prefix<R: Read>(
         }
         if buf.len() >= MAX_HEAD_BYTES {
             return Err(ProxyError::InvalidHttp(
-                "HTTP header exceeded 64 KiB".to_string(),
+                "HTTP header exceeded maximum allowed size".to_string(),
             ));
         }
         let read = stream

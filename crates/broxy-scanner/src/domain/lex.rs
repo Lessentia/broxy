@@ -5,6 +5,9 @@ mod field;
 mod grammar;
 mod identity;
 pub(super) use identity::identities;
+mod left;
+pub(in crate::domain) use left::Left;
+use left::boundary_with_cf;
 mod structured;
 mod token;
 
@@ -15,7 +18,6 @@ use aho_corasick::{AhoCorasick, AhoCorasickBuilder, AhoCorasickKind};
 use broxy_vault::RefKind;
 pub(super) use field::is_code_receiver;
 use grammar::{Letters, MANY, RULES, Rule};
-use regex_automata::util::look::{Look, LookMatcher};
 use std::ops::Range;
 pub(super) use structured::Ends;
 use structured::structured;
@@ -177,10 +179,10 @@ impl Rules {
 
     pub fn visit(
         &self,
-        text: &str,
+        (text, cf): (&str, &[bool]),
         handles: &[(usize, usize)],
         heads: &[Lead],
-        left: Left,
+        (left, eof): (Left, bool),
         skip_key: impl Fn(usize) -> bool,
         mut emit: impl FnMut(Lexeme),
     ) {
@@ -196,10 +198,10 @@ impl Rules {
             };
             let at_boundary = match rule {
                 Rule::Uri => true,
-                Key => field::key_boundary(text, m.start(), left),
-                Auth => boundary(text, m.start()) && !(m.start() == 0 && left.word()),
+                Key => field::key_boundary(text, m.start(), left, cf),
+                Auth => boundary_with_cf(text, m.start(), cf) && !(m.start() == 0 && left.word()),
                 Rule::Run(..) | Rule::Jwt | Rule::Sendgrid => {
-                    field::structured_boundary(text, m.start(), left)
+                    field::structured_boundary(text, m.start(), left, cf)
                 }
             };
             if !at_boundary {
@@ -212,7 +214,7 @@ impl Rules {
                 Auth => Lead::Auth.read(text, m.start(), m.end(), handles, &mut ends),
                 Rule::Uri => uri(text, m.start(), m.end(), handles, &mut ends),
                 Rule::Run(..) | Rule::Jwt | Rule::Sendgrid if text[m.start()..m.end()] == **literal => {
-                    structured(*rule, text, m.start(), m.end(), handles, &mut ends).map(|mut hit| {
+                    structured(*rule, (text, cf), m.start(), m.end(), handles, &mut ends, eof).map(|mut hit| {
                         hit.body_start = None;
                         hit
                     })
@@ -229,15 +231,19 @@ impl Rules {
     /// each distinct grammar state; the grammar bounds this set independently of input.
     pub fn tails(&self, text: &str, heads: &[Lead], left: Left) -> Vec<Lead> {
         let mut next = Vec::new();
-        let handles = super::patterns::extract_handles_if_present(text);
+        let view = super::unicode::has_format_char(text).then(|| super::unicode::CfView::build(text));
+        let (scan_text, cf) = view
+            .as_ref()
+            .map_or((text, &[][..]), |v| (v.clean.as_str(), v.cf_slice()));
+        let handles = super::patterns::extract_handles_if_present(scan_text);
         self.visit(
-            text,
+            (scan_text, cf),
             &handles,
             heads,
-            left,
+            (left, false),
             |_| false,
             |hit| {
-                if hit.evidence.value_range.end != text.len() {
+                if hit.evidence.value_range.end != scan_text.len() {
                     return;
                 }
                 let head = match hit.body {
@@ -245,7 +251,7 @@ impl Rules {
                     Body::Waiting(head) => head,
                     Body::Value(token) => {
                         let Some(start) = hit.body_start else { return };
-                        Lead::Inside(token.after(&text[start..]), hit.evidence.kind, hit.missing)
+                        Lead::Inside(token.after(&scan_text[start..]), hit.evidence.kind, hit.missing)
                     }
                 };
                 if !next.contains(&head) {
@@ -257,73 +263,21 @@ impl Rules {
     }
 
     pub fn keep_intro(&self, text: &str, cut: usize) -> usize {
+        if super::unicode::has_format_char(text) {
+            let view = super::unicode::CfView::build(text);
+            let clean_cut = view.map_orig_to_clean_cut(cut);
+            return view.orig_start(self.keep_intro_plain(&view.clean, clean_cut));
+        }
+        self.keep_intro_plain(text, cut)
+    }
+
+    fn keep_intro_plain(&self, text: &str, cut: usize) -> usize {
         let start = text.floor_char_boundary(cut.saturating_sub(FRAME));
         self.dispatch
             .find_overlapping_iter(&text[start..])
             .find(|m| start + m.start() < cut && cut < start + m.end())
             .map_or(cut, |m| start + m.start())
     }
-}
-
-/// The first scalar of a retained window has the same word boundary as in the input.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::domain) enum Left {
-    Boundary,
-    AsciiWord,
-    AsciiLower,
-    Underscore,
-    UnicodeWord,
-    UnicodeCjk,
-    Punctuation(u8),
-}
-
-impl Left {
-    pub fn word(self) -> bool {
-        matches!(
-            self,
-            Self::AsciiWord | Self::AsciiLower | Self::Underscore | Self::UnicodeWord | Self::UnicodeCjk
-        )
-    }
-
-    pub fn ascii_word(self) -> bool {
-        matches!(self, Self::AsciiWord | Self::AsciiLower | Self::Underscore)
-    }
-
-    pub fn before(self, text: &str, start: usize) -> Self {
-        if start == 0 {
-            self
-        } else {
-            Self::after(&text[..start])
-        }
-    }
-    pub fn after(text: &str) -> Self {
-        match text.as_bytes().last().copied() {
-            Some(b @ (b'+' | b'-' | b'/' | b'.' | b'=')) => Self::Punctuation(b),
-            Some(b'_') => Self::Underscore,
-            Some(b'a'..=b'z') => Self::AsciiLower,
-            _ if !boundary(text, text.len()) => Self::Boundary,
-            Some(b) if b.is_ascii() => Self::AsciiWord,
-            _ if text.chars().next_back().is_some_and(is_cjk) => Self::UnicodeCjk,
-            _ => Self::UnicodeWord,
-        }
-    }
-}
-
-use field::is_cjk;
-
-fn boundary(text: &str, pos: usize) -> bool {
-    let bytes = text.as_bytes();
-    let before = pos
-        .checked_sub(1)
-        .and_then(|i| bytes.get(i))
-        .copied()
-        .unwrap_or(0);
-    let after = bytes.get(pos).copied().unwrap_or(0);
-    if before.is_ascii() && after.is_ascii() {
-        let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
-        return word(before) != word(after);
-    }
-    LookMatcher::new().matches(Look::WordUnicode, bytes, pos)
 }
 
 /// '=' between a field and its value is public. Padding on either end of that

@@ -1,7 +1,8 @@
 use super::{
-    Alnum, Auth, FRAME, Github, Key, Letters, Lexeme, MANY, NORMAL_LIMIT, Rule, Run, Slack, Token, Upper,
-    Url, boundary,
+    Alnum, Auth, FRAME, Github, Key, Letters, Lexeme, MANY, NORMAL_LIMIT, Rule, Run, Slack, Token,
+    Upper, Url, boundary_with_cf,
 };
+use crate::domain::unicode::is_non_latin_script;
 use broxy_vault::RefKind;
 use std::ops::Range;
 
@@ -80,11 +81,12 @@ impl Letters {
 
 pub(super) fn structured(
     rule: Rule,
-    text: &str,
+    (text, cf): (&str, &[bool]),
     context: usize,
     mut pos: usize,
     handles: &[(usize, usize)],
     ends: &mut Ends,
+    eof: bool,
 ) -> Option<Lexeme> {
     let single;
     let (kind, segments): (_, &[_]) = match rule {
@@ -119,8 +121,15 @@ pub(super) fn structured(
     }
     let reached_end = pos == text.len();
     let right_ok = |p: usize| {
-        boundary(text, p) || text.get(p..).and_then(|s| s.chars().next()).is_some_and(super::is_cjk)
+        boundary_with_cf(text, p, cf)
+            || text
+                .get(p..)
+                .and_then(|s| s.chars().next())
+                .is_some_and(is_non_latin_script)
     };
+    if !eof && reached_end && !right_ok(pos) {
+        return Some(partial());
+    }
     while pos > minimum_end && !right_ok(pos) {
         pos -= 1;
     }

@@ -63,9 +63,26 @@ def payload(root):
     return files - {"SHA256SUMS"}
 
 
+def sync_dir(folder):
+    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def write_text_synced(path, text):
+    with path.open("w", encoding="utf-8") as target:
+        target.write(text)
+        target.flush()
+        os.fsync(target.fileno())
+
+
 def copy_pinned(src, dst, sha):
     with open_regular(src, "source") as source, dst.open("wb") as target:
         shutil.copyfileobj(source, target)
+        target.flush()
+        os.fsync(target.fileno())
     require(digest(dst) == sha, f"digest mismatch: {src.name}")
 
 
@@ -98,9 +115,13 @@ def build(tmp, final, source, binary, runtime, pins):
         for name in DYNAMIC:
             copy_pinned(source / rel / name, dst / name, full[name])
             require(full[name] == original[f"{rel}/{name}"], "source/export mismatch")
-        (dst / "outputs.sha256").write_text(sums(dst, DYNAMIC))
-    (tmp / "policy.json").write_text(relocated_policy(proof / "policy.json", final))
-    (tmp / "SHA256SUMS").write_text(sums(tmp, payload(tmp)))
+        write_text_synced(dst / "outputs.sha256", sums(dst, DYNAMIC))
+        sync_dir(dst)
+    sync_dir(tmp / "models")
+    sync_dir(proof)
+    write_text_synced(tmp / "policy.json", relocated_policy(proof / "policy.json", final))
+    write_text_synced(tmp / "SHA256SUMS", sums(tmp, payload(tmp)))
+    sync_dir(tmp)
     return dict(pins, release=digest(tmp / "SHA256SUMS"))
 
 

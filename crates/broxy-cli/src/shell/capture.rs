@@ -127,15 +127,15 @@ pub fn run(
         format!("wait for child: {e}")
     })?;
     let (termination, code) = termination(status)?;
-    let (cap_stage, cap_reason, cap_offset) = match &capture {
+    let (cap_stage, cap_reason) = match &capture {
         Err(error) => error
             .get_ref()
             .and_then(|e| e.downcast_ref::<FilterFailure>())
-            .map_or((Stage::Capture, FailureReason::CaptureError, None), |fault| {
-                (fault.stage, fault.reason, fault.offset)
+            .map_or((Stage::Capture, FailureReason::CaptureError), |fault| {
+                (fault.stage, fault.reason)
             }),
-        Ok(Err(at)) => (Stage::InvalidUtf8, FailureReason::InvalidUtf8, Some(*at)),
-        Ok(Ok(_)) => (Stage::Presentation, FailureReason::Unknown, None),
+        Ok(Err(_)) => (Stage::InvalidUtf8, FailureReason::InvalidUtf8),
+        Ok(Ok(_)) => (Stage::Presentation, FailureReason::Unknown),
     };
     if let Some(call) = terminal.observation() {
         call.terminated(termination);
@@ -144,9 +144,9 @@ pub fn run(
     }
     let captured = capture
         .map_err(|_| {
-            if let (FailureReason::InvalidUtf8, Some(at)) = (cap_reason, cap_offset) {
+            if cap_reason == FailureReason::InvalidUtf8 {
                 format!(
-                    "non-UTF-8 child output at byte offset {at} (child status {code}, stage=invalid_utf8, reason=invalid_utf8, safe_summary=none)"
+                    "non-UTF-8 child output (child status {code}, stage=invalid_utf8, reason=invalid_utf8, safe_summary=none)"
                 )
             } else {
                 format!(
@@ -157,9 +157,9 @@ pub fn run(
                 )
             }
         })?
-        .map_err(|at| {
+        .map_err(|_| {
             format!(
-                "non-UTF-8 child output at byte offset {at} (child status {code}, stage=invalid_utf8, reason=invalid_utf8, safe_summary=none)"
+                "non-UTF-8 child output (child status {code}, stage=invalid_utf8, reason=invalid_utf8, safe_summary=none)"
             )
         })?;
     Ok(Output {
@@ -298,12 +298,11 @@ fn raw<'s>(
 struct FilterFailure {
     stage: Stage,
     reason: FailureReason,
-    offset: Option<u64>,
 }
 
 impl FilterFailure {
-    const fn new(stage: Stage, reason: FailureReason, offset: Option<u64>) -> Self {
-        Self { stage, reason, offset }
+    const fn new(stage: Stage, reason: FailureReason) -> Self {
+        Self { stage, reason }
     }
 }
 
@@ -327,11 +326,10 @@ fn pump(reader: impl Read, ep: Option<&Endpoint>, mut emit: impl FnMut(String)) 
         if !text.is_empty() { emit(text); }
         Ok(())
     })?;
-    if let Err(at) = status {
+    if status.is_err() {
         return Err(io::Error::other(FilterFailure::new(
             Stage::InvalidUtf8,
             FailureReason::InvalidUtf8,
-            Some(at),
         )));
     }
     emit(filter.filter(ep, None)?);
