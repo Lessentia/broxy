@@ -293,27 +293,37 @@ fn shell_io_counts_exact_written_bytes_across_faults_without_telemetry() {
     assert_eq!(shell.written_bytes(OutputStream::Stderr), 11);
     let _ = shell.finish(std::process::ExitCode::SUCCESS);
 
-    let both = format_refusal_with_stop(
-        &RefusalReceipt {
-            prefix: "capture refused".into(),
-            child: ChildState::ExitZero,
-            code: 0,
-            include_status_in_parens: true,
-            stage: Stage::InvalidUtf8,
-            reason: FailureReason::InvalidUtf8,
-            availability: OutputAvailability::PartialRawStream {
-                stdout_bytes: 22_500,
-                stderr_bytes: 11,
+    let fmt = |prefix: &str, availability| {
+        format_refusal_with_stop(
+            &RefusalReceipt {
+                prefix: prefix.into(),
+                child: ChildState::ExitZero,
+                code: 0,
+                include_status_in_parens: true,
+                stage: Stage::InvalidUtf8,
+                reason: FailureReason::InvalidUtf8,
+                availability,
+                safe_summary_json: None,
+                include_description: false,
             },
-            safe_summary_json: None,
-            include_description: false,
-        },
-        ChildStop::NotRequested,
+            ChildStop::NotRequested,
+        )
+    };
+    let both = fmt(
+        "capture refused",
+        OutputAvailability::PartialRawStream { stdout_bytes: 22_500, stderr_bytes: 11 },
     );
-    assert!(
-        both.contains(
-            "stream=both, emitted_bytes=22511, stdout_emitted_bytes=22500, stderr_emitted_bytes=11"
-        ),
-        "{both}"
+    let both_alt = fmt(
+        "capture refused",
+        OutputAvailability::PartialRawStream { stdout_bytes: 1, stderr_bytes: 999 },
     );
+    assert_eq!(both, both_alt);
+    assert!(both.contains("output=partial_stream") && both.contains("stream=both, safe_summary=none"));
+    assert!(!both.contains("emitted_bytes"), "{both}");
+
+    let triage_a = fmt("non-UTF-8 child output", OutputAvailability::SafeTriagePrefix { lines: 1 });
+    let triage_b = fmt("non-UTF-8 child output", OutputAvailability::SafeTriagePrefix { lines: 42 });
+    assert_eq!(triage_a, triage_b);
+    assert!(triage_a.contains("output=partial_safe_summary") && triage_a.contains("safe_summary=triage_prefix"));
+    assert!(!triage_a.contains("safe_prefix_lines") && !triage_a.contains("42"), "{triage_a}");
 }

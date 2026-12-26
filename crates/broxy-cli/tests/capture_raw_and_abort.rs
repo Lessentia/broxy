@@ -131,13 +131,14 @@ fn raw_cross_stream_and_both_stream_emitted_bytes_match_delivered_without_teleme
     assert_eq!(out_bytes.len(), 22_500);
     let stderr = String::from_utf8(err_bytes)?;
     assert!(stderr.contains("output=partial_stream"), "{stderr}");
-    assert!(stderr.contains("stream=stdout, emitted_bytes=22500"), "{stderr}");
+    assert!(stderr.contains("stream=stdout, safe_summary=none"), "{stderr}");
+    assert!(!stderr.contains("emitted_bytes") && !stderr.contains("22500"), "{stderr}");
     assert!(stderr.contains("child=exit_zero(0)"), "{stderr}");
     assert!(stderr.contains("stop_requested=false"), "{stderr}");
     assert!(!stderr.contains("output=refused_none"), "{stderr}");
 
     // 1b) Open-stdout variant (StreamScanner lookahead holds trailing bytes until EOF):
-    //     reported count must match the exact bytes physically written to stdout.
+    //     refusal reports partial stdout without echoing exact delivered byte counts.
     let (code, open_out, open_err_bytes, _) = run_raw_synced(
         &dirs,
         false,
@@ -148,13 +149,11 @@ fn raw_cross_stream_and_both_stream_emitted_bytes_match_delivered_without_teleme
     assert_eq!(code, Some(2));
     assert!(open_out.len() >= 16_384 && open_out.len() <= 22_500);
     let open_err = String::from_utf8(open_err_bytes)?;
+    assert!(open_err.contains("output=partial_stream"), "{open_err}");
+    assert!(open_err.contains("stream=stdout, safe_summary=none"), "{open_err}");
     assert!(
-        open_err.contains(&format!(
-            "stream=stdout, emitted_bytes={}",
-            open_out.len()
-        )),
-        "expected exact {} in {open_err}",
-        open_out.len()
+        !open_err.contains("emitted_bytes") && !open_err.contains(&open_out.len().to_string()),
+        "{open_err}"
     );
 
     // 2) Reverse cross-stream: safe stderr bytes delivered, then 0xff on stdout.
@@ -175,8 +174,10 @@ fn raw_cross_stream_and_both_stream_emitted_bytes_match_delivered_without_teleme
         .ok_or_else(|| format!("missing broxy receipt in {rev_err}"))?;
     assert_eq!(rev_prefix.len(), stderr_safe.len());
     assert!(rev_receipt.contains("output=partial_stream"), "{rev_receipt}");
+    assert!(rev_receipt.contains("stream=stderr, safe_summary=none"), "{rev_receipt}");
     assert!(
-        rev_receipt.contains(&format!("stream=stderr, emitted_bytes={}", rev_prefix.len())),
+        !rev_receipt.contains("emitted_bytes")
+            && !rev_receipt.contains(&rev_prefix.len().to_string()),
         "{rev_receipt}"
     );
 
@@ -201,15 +202,10 @@ fn raw_cross_stream_and_both_stream_emitted_bytes_match_delivered_without_teleme
         .split_once("broxy: ")
         .ok_or_else(|| format!("missing broxy receipt in {both_stderr}"))?;
     assert!(prefix_err.contains("{{ref:sec_"), "{prefix_err}");
-    let expected_out = both_stdout.len();
-    let expected_err = prefix_err.len();
-    let expected_total = expected_out + expected_err;
-    assert!(
-        receipt.contains(&format!(
-            "stream=both, emitted_bytes={expected_total}, stdout_emitted_bytes={expected_out}, stderr_emitted_bytes={expected_err}"
-        )),
-        "expected ({expected_out}, {expected_err}) in {receipt}"
-    );
+    assert!(!both_stdout.is_empty() && !prefix_err.is_empty());
+    assert!(receipt.contains("output=partial_stream"), "{receipt}");
+    assert!(receipt.contains("stream=both, safe_summary=none"), "{receipt}");
+    assert!(!receipt.contains("emitted_bytes"), "{receipt}");
     Ok(())
 }
 
@@ -248,15 +244,9 @@ fn raw_agent_transform_and_dev_full_count_real_delivered_bytes() -> Result {
     assert!(prefix_err.starts_with("$REPO/warn.log\n"), "{prefix_err}");
     assert!(!prefix_err.contains(&dirs.root.display().to_string()), "{prefix_err}");
     assert!(prefix_err.len() < err_line.len());
-    let out_len = stdout.len();
-    let err_len = prefix_err.len();
-    let total = out_len + err_len;
-    assert!(
-        receipt.contains(&format!(
-            "stream=both, emitted_bytes={total}, stdout_emitted_bytes={out_len}, stderr_emitted_bytes={err_len}"
-        )),
-        "post-agent byte count mismatch: {receipt}"
-    );
+    assert!(receipt.contains("output=partial_stream"), "{receipt}");
+    assert!(receipt.contains("stream=both, safe_summary=none"), "{receipt}");
+    assert!(!receipt.contains("emitted_bytes"), "{receipt}");
 
     // 2) Redirected to /dev/full + filter fault -> 0 delivered bytes -> output=refused_none!
     #[cfg(target_os = "linux")]
@@ -404,7 +394,9 @@ fn eof_refusal_with_closed_fds_and_60s_child_bounds_wait_and_reaps_process() -> 
     let raw_err = String::from_utf8(raw_err_bytes)?;
     assert!(raw_err.contains("child=signal(9)"), "{raw_err}");
     assert!(raw_err.contains("stop_requested=true"), "{raw_err}");
-    assert!(raw_err.contains("stream=stdout, emitted_bytes=6"), "{raw_err}");
+    assert!(raw_err.contains("output=partial_stream"), "{raw_err}");
+    assert!(raw_err.contains("stream=stdout, safe_summary=none"), "{raw_err}");
+    assert!(!raw_err.contains("emitted_bytes"), "{raw_err}");
     assert!(!pid_is_alive(&fs::read_to_string(&raw_pid)?)?);
     Ok(())
 }

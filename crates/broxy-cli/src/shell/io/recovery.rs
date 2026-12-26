@@ -113,8 +113,23 @@ impl OutputAvailability {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::SafeTriagePrefix { .. } => "partial_safe_summary",
-            Self::PartialRawStream { .. } => "partial_stream",
+            Self::SafeTriagePrefix { lines } => {
+                if lines > 0 {
+                    "partial_safe_summary"
+                } else {
+                    "refused_none"
+                }
+            }
+            Self::PartialRawStream {
+                stdout_bytes,
+                stderr_bytes,
+            } => {
+                if stdout_bytes > 0 || stderr_bytes > 0 {
+                    "partial_stream"
+                } else {
+                    "refused_none"
+                }
+            }
             Self::RefusedNone => "refused_none",
         }
     }
@@ -275,24 +290,22 @@ pub fn format_refusal_with_stop(receipt: &RefusalReceipt, stop: ChildStop) -> St
     };
     let extra = match receipt.availability {
         OutputAvailability::SafeTriagePrefix { lines } => {
-            format!("safe_summary=triage_prefix, safe_prefix_lines={lines}")
-        }
-        OutputAvailability::PartialRawStream { stdout_bytes, stderr_bytes } => {
-            match (stdout_bytes > 0, stderr_bytes > 0) {
-                (true, false) => {
-                    format!("stream=stdout, emitted_bytes={stdout_bytes}, safe_summary=none")
-                }
-                (false, true) => {
-                    format!("stream=stderr, emitted_bytes={stderr_bytes}, safe_summary=none")
-                }
-                (true, true) => format!(
-                    "stream=both, emitted_bytes={}, stdout_emitted_bytes={stdout_bytes}, stderr_emitted_bytes={stderr_bytes}, safe_summary=none",
-                    stdout_bytes.saturating_add(stderr_bytes),
-                ),
-                (false, false) => "safe_summary=none".to_owned(),
+            if lines > 0 {
+                "safe_summary=triage_prefix"
+            } else {
+                "safe_summary=none"
             }
         }
-        OutputAvailability::RefusedNone => "safe_summary=none".to_owned(),
+        OutputAvailability::PartialRawStream {
+            stdout_bytes,
+            stderr_bytes,
+        } => match (stdout_bytes > 0, stderr_bytes > 0) {
+            (true, false) => "stream=stdout, safe_summary=none",
+            (false, true) => "stream=stderr, safe_summary=none",
+            (true, true) => "stream=both, safe_summary=none",
+            (false, false) => "safe_summary=none",
+        },
+        OutputAvailability::RefusedNone => "safe_summary=none",
     };
     let mut message = format!(
         "{} (child={child_label}{status_part}, stop_requested={}, protection=refused, output={output_label}, stage={}, reason={}, {extra}, next={next})",

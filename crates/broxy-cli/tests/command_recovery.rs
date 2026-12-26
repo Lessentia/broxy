@@ -588,7 +588,7 @@ fn split_multibyte_utf8_signal_distinction_and_raw_partial_stream_axes() -> Resu
     assert!(!sig_err.contains("aborted_by_broxy"), "{sig_err}");
 
     // 3) --raw emits safe prefix on stdout, then hits malformed private JSON on stdout:
-    //    must report stream=stdout, output=partial_stream, emitted_bytes>0, zero secret leak,
+    //    must report stream=stdout, output=partial_stream without exact byte counts, zero secret leak,
     //    and child=exit_zero(0) when child already finished.
     let raw_partial_marker = root.join("raw-partial-once");
     let raw_partial_file = root.join("raw_partial");
@@ -612,10 +612,11 @@ fn split_multibyte_utf8_signal_distinction_and_raw_partial_stream_axes() -> Resu
     assert_eq!(fs::read_to_string(&raw_partial_marker)?, "x\n");
     let raw_stdout = String::from_utf8(raw_partial.stdout)?;
     let raw_stderr = String::from_utf8(raw_partial.stderr)?;
+    assert!(!raw_stdout.is_empty(), "expected partial delivered stdout");
     assert!(!raw_stdout.contains(MARKER) && !raw_stderr.contains(MARKER));
     assert!(raw_stderr.contains("output=partial_stream"), "{raw_stderr}");
-    assert!(raw_stderr.contains("stream=stdout"), "{raw_stderr}");
-    assert!(raw_stderr.contains("emitted_bytes="), "{raw_stderr}");
+    assert!(raw_stderr.contains("stream=stdout, safe_summary=none"), "{raw_stderr}");
+    assert!(!raw_stderr.contains("emitted_bytes"), "{raw_stderr}");
     assert!(raw_stderr.contains("reason=malformed_json"), "{raw_stderr}");
     assert!(raw_stderr.contains("safe_summary=none"), "{raw_stderr}");
     Ok(())

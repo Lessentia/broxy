@@ -453,10 +453,65 @@ fn item7_cli_and_config_errors_are_static_without_input_echo_or_offsets() -> Tes
     assert!(
         salv_err.contains("non-UTF-8 child output")
             && !salv_err.contains("offset")
+            && !salv_err.contains("safe_prefix_lines")
             && salv_err.contains("output=partial_safe_summary")
             && salv_err.contains("safe_summary=triage_prefix")
             && salv_err.contains("E0308"),
         "unexpected salvaged non-UTF-8 stderr: {salv_err}"
+    );
+
+    // Refusal line must stay invariant across different prefix line counts and different
+    // --raw delivered byte counts while preserving safe_summary and real stream delivery.
+    let salv_more = tmp.path().join("salv_more_lines.bin");
+    fs::write(&salv_more, [fact.as_bytes(), b"ok1\nok2\nok3\nx\xff"].concat())?;
+    let sc = broxy_cmd(tmp.path())
+        .env("XDG_RUNTIME_DIR", tmp.path())
+        .env("BROXY_AGENT", "1")
+        .args(["run", "--", "cat"])
+        .arg(&salv_more)
+        .output()?;
+    assert_eq!(sc.status.code(), Some(2));
+    assert!(sc.stdout.is_empty());
+    let sc_err = String::from_utf8_lossy(&sc.stderr);
+    assert_eq!(
+        salv_err.lines().next(),
+        sc_err.lines().next(),
+        "triage refusal line varied with prefix line count"
+    );
+    assert!(
+        sc_err.contains("broxy: safe_summary=") && sc_err.contains("E0308"),
+        "expected safe_summary preserved: {sc_err}"
+    );
+
+    let raw_part_a = tmp.path().join("raw_part_a.txt");
+    let raw_part_b = tmp.path().join("raw_part_b.txt");
+    let bad_tail = concat!("INFO ok\n{\"tok", "en\": NaN}\n");
+    fs::write(&raw_part_a, format!("{}{bad_tail}", "safe row\n".repeat(2_200)))?;
+    fs::write(&raw_part_b, format!("{}{bad_tail}", "safe row\n".repeat(3_800)))?;
+    let ra = broxy_cmd(tmp.path())
+        .env("XDG_RUNTIME_DIR", tmp.path())
+        .args(["run", "--raw", "--", "cat"])
+        .arg(&raw_part_a)
+        .output()?;
+    let rb = broxy_cmd(tmp.path())
+        .env("XDG_RUNTIME_DIR", tmp.path())
+        .args(["run", "--raw", "--", "cat"])
+        .arg(&raw_part_b)
+        .output()?;
+    assert_eq!(ra.status.code(), Some(2));
+    assert_eq!(rb.status.code(), Some(2));
+    assert!(!ra.stdout.is_empty() && rb.stdout.len() > ra.stdout.len());
+    assert_eq!(
+        ra.stderr, rb.stderr,
+        "--raw partial_stream refusal stderr varied with delivered byte count"
+    );
+    let ra_err = String::from_utf8_lossy(&ra.stderr);
+    assert!(
+        ra_err.contains("output=partial_stream")
+            && ra_err.contains("stream=stdout, safe_summary=none")
+            && ra_err.contains("reason=malformed_json")
+            && !ra_err.contains("emitted_bytes"),
+        "unexpected --raw partial_stream refusal stderr: {ra_err}"
     );
 
     // 6. `broxy contour serve --sink <invalid>` must not echo raw sink input.
