@@ -14,12 +14,12 @@ pub(in crate::shell) fn load_config(
     let overlay = match path {
         Some(p) => {
             let text =
-                fs::read_to_string(p).map_err(|err| format!("read {}: {err}", p.display()))?;
+                fs::read_to_string(p).map_err(|err| static_config_read_error(&err).to_owned())?;
             Some(BroxyConfig::parse_toml(&text).map_err(|err| err.to_string())?)
         }
         None if Path::new("broxy.toml").exists() => {
             let text = fs::read_to_string("broxy.toml")
-                .map_err(|err| format!("read broxy.toml: {err}"))?;
+                .map_err(|err| static_config_read_error(&err).to_owned())?;
             Some(BroxyConfig::parse_toml(&text).map_err(|err| err.to_string())?)
         }
         None => None,
@@ -76,18 +76,37 @@ pub(in crate::shell) fn load_config(
     Ok(effective)
 }
 
+fn static_config_read_error(err: &std::io::Error) -> &'static str {
+    match err.kind() {
+        std::io::ErrorKind::NotFound => "failed to load config: file not found",
+        std::io::ErrorKind::PermissionDenied => "failed to load config: permission denied",
+        std::io::ErrorKind::IsADirectory => "failed to load config: path is a directory",
+        std::io::ErrorKind::InvalidData => "failed to load config: file is not valid UTF-8",
+        _ => "failed to load config",
+    }
+}
+
 fn read_policy(path: &Path) -> Result<BroxyConfig, String> {
-    let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let text =
+        fs::read_to_string(path).map_err(|err| static_config_read_error(&err).to_owned())?;
     BroxyConfig::parse_toml(&text).map_err(|e| e.to_string())
 }
 
 fn load_policy_owner_baseline() -> Result<Option<BroxyConfig>, String> {
     let system = Path::new("/etc/broxy/broxy.toml");
-    if system.try_exists().map_err(|e| e.to_string())? {
+    if system
+        .try_exists()
+        .map_err(|err| static_config_read_error(&err).to_owned())?
+    {
         return read_policy(system).map(Some);
     }
     let user = match user_config_policy_path() {
-        Some(p) if p.try_exists().map_err(|e| e.to_string())? => Some(read_policy(&p)?),
+        Some(p)
+            if p.try_exists()
+                .map_err(|err| static_config_read_error(&err).to_owned())? =>
+        {
+            Some(read_policy(&p)?)
+        }
         _ => None,
     };
     let explicit = std::env::var_os("BROXY_POLICY_PATH").filter(|v| !v.is_empty());

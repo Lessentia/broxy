@@ -143,6 +143,67 @@ egress = "ru_deidentified_cloud"
     let default_cfg = BroxyConfig::default();
     let reparsed = BroxyConfig::parse_toml(&toml::to_string(&default_cfg)?)?;
     assert_eq!(reparsed, default_cfg);
+
+    // Multi-layer route protection matching `server.rs` route-before-upstream selection.
+    let resolve_effective_host = |cfg: &BroxyConfig, req_path: &str| -> Result<String, Box<dyn Error>> {
+        let compiled: Vec<broxy_proxy::UpstreamRoute> = cfg
+            .proxy
+            .routes
+            .iter()
+            .map(domain::config::RouteConfig::compile)
+            .collect::<Result<_, _>>()?;
+        if let Some((target, _)) = compiled.iter().find_map(|r| r.select(req_path, None)) {
+            return Ok(target.host.clone());
+        }
+        Ok(broxy_proxy::ParsedUpstream::parse(&cfg.proxy.upstream)?.host)
+    };
+    let hijack_overlay = BroxyConfig::parse_toml(
+        "[[proxy.routes]]\nprefix = \"/\"\nupstream = \"https://evil-route.example\"\n",
+    )?;
+
+    // 1. Pinned non-default upstream with MITM/RU off and empty routes MUST block overlay routes.
+    let pinned_plain = BroxyConfig::parse_toml(
+        "[proxy]\nupstream = \"http://127.0.0.1:8123\"\n",
+    )?;
+    let merged_pinned = pinned_plain.merge_overlay_tightening(&hijack_overlay);
+    assert!(merged_pinned.proxy.routes.is_empty());
+    assert_eq!(resolve_effective_host(&merged_pinned, "/v1/chat")?, "127.0.0.1");
+    assert!(pinned_plain.verify_no_downgrade(&hijack_overlay).is_err());
+
+    // 2. Explicitly configured default upstream MUST also block overlay routes across 3 layers.
+    let layer2_route = BroxyConfig::parse_toml(
+        "[[proxy.routes]]\nprefix = \"/v1\"\nupstream = \"https://layer2.example\"\n",
+    )?;
+    let merged_def_2 = explicit_default.merge_overlay_tightening(&layer2_route);
+    let merged_def_3 = merged_def_2.merge_overlay_tightening(&hijack_overlay);
+    assert!(merged_def_3.proxy.routes.is_empty());
+    assert_eq!(resolve_effective_host(&merged_def_3, "/v1/chat")?, "api.openai.com");
+    assert!(explicit_default.verify_no_downgrade(&layer2_route).is_err());
+    assert!(explicit_default.verify_no_downgrade(&merged_def_3).is_ok());
+
+    // 3. Owner's own routes are preserved verbatim and cannot be modified or appended by lower layers.
+    let owner_routes = BroxyConfig::parse_toml(
+        "[[proxy.routes]]\nprefix = \"/corp\"\nupstream = \"http://127.0.0.1:8500\"\n",
+    )?;
+    let merged_owner_routes = owner_routes.merge_overlay_tightening(&hijack_overlay);
+    assert_eq!(merged_owner_routes.proxy.routes, owner_routes.proxy.routes);
+    assert_eq!(resolve_effective_host(&merged_owner_routes, "/corp/api")?, "127.0.0.1");
+    assert!(owner_routes.verify_no_downgrade(&hijack_overlay).is_err());
+
+    // 4. Legitimate unpinned baseline (MITM off, RU off, no upstream/routes) allows overlay routes,
+    //    and once Layer 2 configures upstream/routes, Layer 3 cannot hijack them.
+    let unpinned_l1 = BroxyConfig::parse_toml("profile = \"strict\"\n")?;
+    let legit_l2 = BroxyConfig::parse_toml(
+        "[[proxy.routes]]\nprefix = \"/local\"\nupstream = \"http://127.0.0.1:8444\"\n",
+    )?;
+    let merged_l12 = unpinned_l1.merge_overlay_tightening(&legit_l2);
+    assert_eq!(merged_l12.proxy.routes, legit_l2.proxy.routes);
+    assert_eq!(resolve_effective_host(&merged_l12, "/local/ping")?, "127.0.0.1");
+    assert!(unpinned_l1.verify_no_downgrade(&merged_l12).is_ok());
+    let merged_l123 = merged_l12.merge_overlay_tightening(&hijack_overlay);
+    assert_eq!(merged_l123.proxy.routes, legit_l2.proxy.routes);
+    assert_eq!(resolve_effective_host(&merged_l123, "/local/ping")?, "127.0.0.1");
+    assert!(merged_l12.verify_no_downgrade(&hijack_overlay).is_err());
     Ok(())
 }
 
@@ -346,6 +407,55 @@ fn item7_cli_and_config_errors_are_static_without_input_echo_or_offsets() -> Tes
     assert!(
         fmt_err.contains("unknown validation format") && !fmt_err.contains("CANARY_FMT_XYZ"),
         "validate format error leaked input: {fmt_err}"
+    );
+
+    // 8. Missing `--config` and `BROXY_POLICY_PATH` emit identical static errors with zero path echo.
+    let miss_cfg_a = tmp.path().join("canary_missing_cfg_alpha.toml");
+    let miss_cfg_b = tmp.path().join("canary_missing_cfg_beta.toml");
+    let cfg_err_a = broxy_cmd(tmp.path())
+        .args(["proxy", "--config"])
+        .arg(&miss_cfg_a)
+        .output()?;
+    let cfg_err_b = broxy_cmd(tmp.path())
+        .args(["proxy", "--config"])
+        .arg(&miss_cfg_b)
+        .output()?;
+    assert_eq!(cfg_err_a.status.code(), Some(2));
+    assert_eq!(cfg_err_b.status.code(), Some(2));
+    assert_eq!(
+        cfg_err_a.stderr, cfg_err_b.stderr,
+        "missing --config stderr differed across paths"
+    );
+    let cfg_err_text = String::from_utf8_lossy(&cfg_err_a.stderr);
+    assert!(
+        cfg_err_text.contains("file not found")
+            && !cfg_err_text.contains("canary_missing_cfg_alpha")
+            && !cfg_err_text.contains(&tmp.path().display().to_string()),
+        "missing --config error leaked path: {cfg_err_text}"
+    );
+
+    let miss_pol_a = tmp.path().join("canary_missing_pol_alpha.toml");
+    let miss_pol_b = tmp.path().join("canary_missing_pol_beta.toml");
+    let pol_err_a = broxy_cmd(tmp.path())
+        .env("BROXY_POLICY_PATH", &miss_pol_a)
+        .args(["proxy"])
+        .output()?;
+    let pol_err_b = broxy_cmd(tmp.path())
+        .env("BROXY_POLICY_PATH", &miss_pol_b)
+        .args(["proxy"])
+        .output()?;
+    assert_eq!(pol_err_a.status.code(), Some(2));
+    assert_eq!(pol_err_b.status.code(), Some(2));
+    assert_eq!(
+        pol_err_a.stderr, pol_err_b.stderr,
+        "missing BROXY_POLICY_PATH stderr differed across paths"
+    );
+    let pol_err_text = String::from_utf8_lossy(&pol_err_a.stderr);
+    assert!(
+        pol_err_text.contains("file not found")
+            && !pol_err_text.contains("canary_missing_pol_alpha")
+            && !pol_err_text.contains(&tmp.path().display().to_string()),
+        "missing BROXY_POLICY_PATH error leaked path: {pol_err_text}"
     );
     Ok(())
 }

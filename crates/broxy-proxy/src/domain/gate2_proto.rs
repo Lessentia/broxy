@@ -119,18 +119,17 @@ pub fn armored_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
     while let Some(rest) = text.get(cursor..)
         && let Some(offset) = rest.find("{{ref:")
     {
-        let start = cursor + offset;
+        let mut start = cursor + offset;
         let body = start + "{{ref:".len();
         let Some(close_rel) = text.get(body..).and_then(|tail| tail.find("}}")) else {
             break;
         };
         let close_pos = body + close_rel;
-        if let Some(next_open) = text
+        if let Some(last_open) = text
             .get(body..close_pos)
-            .and_then(|inner| inner.find("{{ref:"))
+            .and_then(|inner| inner.rfind("{{ref:"))
         {
-            cursor = body + next_open;
-            continue;
+            start = body + last_open;
         }
         let end = close_pos + 2;
         ranges.push(start..end);

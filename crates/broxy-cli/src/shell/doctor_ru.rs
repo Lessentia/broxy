@@ -33,13 +33,22 @@ pub fn sanitize_config_load_error(err: &str) -> &'static str {
     if err.starts_with("invalid config value:") {
         return sanitize_invalid_config_value(err);
     }
-    if err.contains("No such file or directory") || err.contains("(os error 2)") {
+    if err.contains("file not found")
+        || err.contains("No such file or directory")
+        || err.contains("(os error 2)")
+    {
         return "failed to load config: file not found";
     }
-    if err.contains("Permission denied") || err.contains("(os error 13)") {
+    if err.contains("permission denied")
+        || err.contains("Permission denied")
+        || err.contains("(os error 13)")
+    {
         return "failed to load config: permission denied";
     }
-    if err.contains("Is a directory") || err.contains("(os error 21)") {
+    if err.contains("path is a directory")
+        || err.contains("Is a directory")
+        || err.contains("(os error 21)")
+    {
         return "failed to load config: path is a directory";
     }
     if err.contains("valid UTF-8") {

@@ -99,3 +99,67 @@ fn pre_publish_failure_and_nested_store_chains_preserve_invariants() -> UnitResu
     fs::remove_dir_all(&root)?;
     Ok(())
 }
+
+#[test]
+fn sync_dir_and_create_store_fail_fast_on_fifo_and_preserve_dir_symlinks() -> UnitResult {
+    use std::os::unix::fs::{OpenOptionsExt, symlink};
+    use std::process::Command;
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
+
+    let root = fresh_root("sync-fifo")?;
+    let fifo = root.join("store.fifo");
+    let status = Command::new("mkfifo").arg(&fifo).status()?;
+    assert!(status.success(), "mkfifo failed");
+    let fifo_link = root.join("store_link.fifo");
+    symlink(&fifo, &fifo_link)?;
+    let target = root.join("payload.txt");
+    fs::write(&target, b"data")?;
+
+    let run_bounded = |op: Box<dyn FnOnce() -> Result<(), OpsError> + Send>| -> Result<Result<(), OpsError>, Box<dyn std::error::Error>> {
+        let (tx, rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let _ = tx.send(op());
+        });
+        match rx.recv_timeout(Duration::from_secs(2)) {
+            Ok(res) => {
+                let _ = worker.join();
+                Ok(res)
+            }
+            Err(_) => {
+                let _ = OpenOptions::new().write(true).custom_flags(0x800).open(&fifo);
+                let _ = worker.join();
+                Err("sync_dir / create_store blocked on FIFO".into())
+            }
+        }
+    };
+
+    for bad_store in [fifo.clone(), fifo_link.clone()] {
+        let t_copy = target.clone();
+        let snap_res = run_bounded(Box::new(move || {
+            TxStore::new(bad_store).snapshot(&t_copy).map(|_| ())
+        }))?;
+        assert!(
+            matches!(snap_res, Err(OpsError::Io { ref message, .. }) if message.contains("FIFO")),
+            "expected fast FIFO rejection from TxStore::snapshot, got {snap_res:?}"
+        );
+    }
+
+    let fifo_direct = fifo.clone();
+    let sync_res = run_bounded(Box::new(move || entry::sync_dir(&fifo_direct)))?;
+    assert!(
+        matches!(sync_res, Err(OpsError::Io { ref message, .. }) if message.contains("FIFO")),
+        "expected fast FIFO rejection from sync_dir, got {sync_res:?}"
+    );
+
+    // Symlink to a real directory continues to work under existing symlink policy.
+    let real_dir = root.join("real_dir");
+    fs::create_dir(&real_dir)?;
+    let dir_link = root.join("dir_link");
+    symlink(&real_dir, &dir_link)?;
+    entry::sync_dir(&dir_link)?;
+
+    fs::remove_dir_all(&root)?;
+    Ok(())
+}

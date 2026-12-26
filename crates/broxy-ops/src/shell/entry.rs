@@ -135,13 +135,24 @@ pub(super) fn open_regular(path: &Path, observed: &Metadata) -> Result<(File, u3
     Ok((file, m.mode() & 0o7777))
 }
 
+/// Opens with `O_NONBLOCK` and checks the opened descriptor via `fstat` so a FIFO
+/// or symlink-to-FIFO fails fast instead of blocking, while symlinks to directories work.
 pub(super) fn sync_dir(dir: &Path) -> Result<(), OpsError> {
     let target = if dir.as_os_str().is_empty() {
         Path::new(".")
     } else {
         dir
     };
-    let dir_file = File::open(target).map_err(|e| io_error(target, e))?;
+    let dir_file = open_read_nonblocking(target)?;
+    let meta = dir_file.metadata().map_err(|e| io_error(target, e))?;
+    if !meta.is_dir() {
+        let msg = if meta.is_file() {
+            "not a directory"
+        } else {
+            unsupported(meta.file_type())
+        };
+        return Err(io_error(target, msg));
+    }
     dir_file.sync_all().map_err(|e| io_error(target, e))
 }
 

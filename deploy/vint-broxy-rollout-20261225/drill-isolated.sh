@@ -301,13 +301,15 @@ cmp "$stand/original-drop" "$drop"
 rm -f "$stand/sigterm-ready" "$stand/sigterm.err"
 echo 'PASS SIGTERM during apply rolled back atomically with no stuck applying phase'
 
-# Track 6A: Real SIGTERM right at the final store(STATE, active) commit boundary
-# (both before store() entry and at os.fsync right before os.replace) MUST roll back all 3 files + link and exit 143
-for sig_point in before-store before-replace; do
+# Track 6A: Real SIGTERM at the final store(STATE, active) commit boundary:
+# - before-store: interrupted on store(STATE, active) entry -> full rollback + exit 143
+# - in-replace: interrupted INSIDE os.replace right before actual STATE swap -> full rollback + exit 143 + 0 temp files
+# - after-commit: interrupted AFTER store(STATE, active) returned and term_mode=defer -> active state intact + exit 0
+for sig_point in before-store in-replace after-commit; do
     sig_rc=0
     uv run --offline --no-project --no-cache --no-python-downloads python3 -OB - "$kit/rollout.py" "$sig_point" \
         >"$stand/sigterm-active.out" 2>"$stand/sigterm-active.err" <<'PY' || sig_rc=$?
-import importlib.util, os, pathlib, signal, sys, tempfile, types
+import builtins, importlib.util, json, os, pathlib, signal, sys, tempfile, types
 
 rollout_path, mode = sys.argv[1], sys.argv[2]
 with tempfile.TemporaryDirectory(prefix="broxy-sigterm-active-") as tmp:
@@ -345,6 +347,13 @@ with tempfile.TemporaryDirectory(prefix="broxy-sigterm-active-") as tmp:
     mod.ready = lambda: 12345
     mod.verify_restored_gate2 = lambda sock, pid=None: None
 
+    restore_calls = [0]
+    orig_restore = mod.restore
+    def spy_restore(*a, **kw):
+        restore_calls[0] += 1
+        return orig_restore(*a, **kw)
+    mod.restore = spy_restore
+
     if mode == "before-store":
         orig_store = mod.store
         def hook_store(path, data):
@@ -352,30 +361,48 @@ with tempfile.TemporaryDirectory(prefix="broxy-sigterm-active-") as tmp:
                 os.kill(os.getpid(), signal.SIGTERM)
             return orig_store(path, data)
         mod.store = hook_store
-    elif mode == "before-replace":
-        orig_fsync = os.fsync
-        armed = [False]
-        orig_store = mod.store
-        def hook_store(path, data):
-            if path == mod.STATE and data.get("phase") == "active":
-                armed[0] = True
-            try:
-                return orig_store(path, data)
-            finally:
-                armed[0] = False
-        def hook_fsync(fd):
-            res = orig_fsync(fd)
-            if armed[0]:
-                armed[0] = False
+    elif mode == "in-replace":
+        orig_replace = os.replace
+        active_replace_reached = [False]
+        active_replace_committed = [False]
+        state_writes = [0]
+        def hook_replace(src, dst):
+            if pathlib.Path(dst) == mod.STATE:
+                state_writes[0] += 1
+                if state_writes[0] == 2:
+                    active_replace_reached[0] = True
+                    os.kill(os.getpid(), signal.SIGTERM)
+                    active_replace_committed[0] = True
+            return orig_replace(src, dst)
+        os.replace = hook_replace
+    elif mode == "after-commit":
+        orig_print = builtins.print
+        post_signal_sent = [False]
+        def hook_print(*a, **kw):
+            if a and a[0] == "apply v2 OK" and not post_signal_sent[0]:
+                post_signal_sent[0] = True
                 os.kill(os.getpid(), signal.SIGTERM)
-            return res
-        mod.store = hook_store
-        os.fsync = hook_fsync
+            return orig_print(*a, **kw)
+        builtins.print = hook_print
 
     args = types.SimpleNamespace(version="v2", profile="sovereign-local")
+    if mode == "after-commit":
+        mod.apply(args, None)
+        if restore_calls[0] != 0:
+            sys.exit(f"restore unexpectedly called after commit: {restore_calls[0]}")
+        if not mod.STATE.exists() or json.loads(mod.STATE.read_text()).get("phase") != "active":
+            sys.exit("active state missing or corrupted after post-commit SIGTERM")
+        if os.readlink(mod.LINK) != str(mod.RELEASES / "v2"):
+            sys.exit(f"link corrupted after post-commit SIGTERM: {os.readlink(mod.LINK)}")
+        if mod.TARGETS["broxy.toml"].read_bytes() != b'profile = "dev"\n':
+            sys.exit("broxy.toml corrupted after post-commit SIGTERM")
+        sys.exit(0)
+
     try:
         mod.apply(args, None)
     except mod.RolloutTerminated as error:
+        if mode == "in-replace" and (not active_replace_reached[0] or active_replace_committed[0]):
+            sys.exit(f"in-replace hook mismatch: reached={active_replace_reached[0]} committed={active_replace_committed[0]}")
         if not mod.LINK.is_symlink() or os.readlink(mod.LINK) != "releases/v1":
             sys.exit(f"link not restored after {mode}: {os.readlink(mod.LINK) if mod.LINK.is_symlink() else None}")
         if mod.STATE.exists():
@@ -390,13 +417,19 @@ with tempfile.TemporaryDirectory(prefix="broxy-sigterm-active-") as tmp:
         sys.exit(128 + signal.SIGTERM)
     sys.exit(f"apply unexpectedly succeeded under SIGTERM ({mode})")
 PY
-    [[ $sig_rc -eq 143 ]]
-    ! grep -Fq 'apply v2 OK' "$stand/sigterm-active.out"
-    grep -Fq 'apply failed, restoring verified snapshot' "$stand/sigterm-active.err"
-    grep -Fq 'rollout interrupted: received SIGTERM during apply' "$stand/sigterm-active.err"
+    if [[ $sig_point == after-commit ]]; then
+        [[ $sig_rc -eq 0 ]]
+        grep -Fq 'apply v2 OK' "$stand/sigterm-active.out"
+        ! grep -Fq 'apply failed, restoring verified snapshot' "$stand/sigterm-active.err"
+    else
+        [[ $sig_rc -eq 143 ]]
+        ! grep -Fq 'apply v2 OK' "$stand/sigterm-active.out"
+        grep -Fq 'apply failed, restoring verified snapshot' "$stand/sigterm-active.err"
+        grep -Fq 'rollout interrupted: received SIGTERM during apply' "$stand/sigterm-active.err"
+    fi
 done
 rm -f "$stand/sigterm-active.out" "$stand/sigterm-active.err"
-echo 'PASS SIGTERM at active state commit boundary rolled back all 3 files + link and exited 143'
+echo 'PASS SIGTERM before/in os.replace rolled back with exit 143 and post-commit preserved active state'
 
 # --- Wave 4 GC drill: 5 releases, pinned active + previous_release, fail-closed checks, post-gc rollback ---
 stage v4

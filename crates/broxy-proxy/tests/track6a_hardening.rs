@@ -159,7 +159,8 @@ fn item1_unclosed_ref_x_does_not_armour_rest_of_stream_or_swallow_secrets() -> T
         "Gate-2 must be allowed to redact formatted numbers after unclosed {{{{ref:x"
     );
 
-    // 2. Unclosed `{{ref:x` before a LATER valid handle must ONLY lock the valid handle.
+    // 2. Unclosed `{{ref:x` before a LATER valid handle must ONLY lock the valid handle
+    //    (including many unclosed openers in linear time via rfind).
     let valid_handle = concat!("{{ref:", "pii_01234567}}");
     let mixed = format!("{{{{ref:x +7 (916) 555-12-34 {valid_handle}");
     let ranges = armored_ranges(&mixed);
@@ -168,6 +169,13 @@ fn item1_unclosed_ref_x_does_not_armour_rest_of_stream_or_swallow_secrets() -> T
         ranges,
         vec![expected_start..expected_start + valid_handle.len()],
         "only the genuine closed handle may be locked"
+    );
+    let many_openers = format!("{}{}", "{{ref:x ".repeat(4000), valid_handle);
+    let many_start = many_openers.len() - valid_handle.len();
+    assert_eq!(
+        armored_ranges(&many_openers),
+        vec![many_start..many_openers.len()],
+        "many unclosed openers before one close must lock only the final valid handle linearly"
     );
 
     // 2b. Closed opaque placeholders (used by gate2d reverify) retain edit locks while
@@ -532,6 +540,23 @@ fn item4_ru_guard_normalizes_nbsp_and_unicode_cf_consistently() -> TestResult {
     )?;
     let client = actor.client();
 
+    let strip_validated_handles = |text: &str| -> (usize, String) {
+        let mut count = 0usize;
+        let mut out = String::with_capacity(text.len());
+        let mut cursor = 0usize;
+        for h in broxy_vault::iter_handles(text) {
+            if let Some(prefix) = text.get(cursor..h.start) {
+                out.push_str(prefix);
+            }
+            count += 1;
+            cursor = h.end;
+        }
+        if let Some(tail) = text.get(cursor..) {
+            out.push_str(tail);
+        }
+        (count, out)
+    };
+
     let nbsp_cases = [
         ("СНИЛС\u{00A0}112-233-445\u{00A0}95", "112-233-445"),
         ("Тел:\u{00A0}+7\u{00A0}916\u{00A0}555-12-34", "916"),
@@ -541,15 +566,19 @@ fn item4_ru_guard_normalizes_nbsp_and_unicode_cf_consistently() -> TestResult {
     ];
     for (input, forbidden) in nbsp_cases {
         let out_text = String::from_utf8(client.redact_outbound_text(input.as_bytes().to_vec())?)?;
+        let (text_handles, text_residual) = strip_validated_handles(&out_text);
         assert!(
-            !out_text.contains(forbidden),
-            "NBSP PII leaked in outbound text (`{input}`): {out_text}"
+            text_handles >= 1 && !text_residual.contains(forbidden),
+            "NBSP PII not redacted cleanly in outbound text (`{input}`): handles={text_handles} residual={text_residual:?}"
         );
         let payload = json!({ "note": input }).to_string();
-        let out_json = String::from_utf8(client.redact_outbound_json(payload.into_bytes())?)?;
+        let out_json: Value =
+            serde_json::from_slice(&client.redact_outbound_json(payload.into_bytes())?)?;
+        let note = out_json["note"].as_str().ok_or("note string")?;
+        let (json_handles, json_residual) = strip_validated_handles(note);
         assert!(
-            !out_json.contains(forbidden),
-            "NBSP PII leaked in outbound JSON (`{input}`): {out_json}"
+            json_handles >= 1 && !json_residual.contains(forbidden),
+            "NBSP PII not redacted cleanly in outbound JSON (`{input}`): handles={json_handles} residual={json_residual:?}"
         );
     }
 
@@ -560,9 +589,10 @@ fn item4_ru_guard_normalizes_nbsp_and_unicode_cf_consistently() -> TestResult {
     ];
     for (input, forbidden) in cf_cases {
         let out = String::from_utf8(client.redact_outbound_text(input.as_bytes().to_vec())?)?;
+        let (handles, residual) = strip_validated_handles(&out);
         assert!(
-            !out.contains(forbidden),
-            "Unicode Cf PII leaked (`{input}`): {out}"
+            handles >= 1 && !residual.contains(forbidden),
+            "Unicode Cf PII not redacted cleanly (`{input}`): handles={handles} residual={residual:?}"
         );
     }
 
@@ -839,6 +869,23 @@ fn item7_proxy_http_and_ipc_errors_are_static_without_echo_lengths_or_offsets() 
     assert!(
         missing_reply.contains("log reference not found") && !missing_reply.contains("deadbeef"),
         "LogTriage missing handle leaked id: {missing_reply}"
+    );
+
+    // IPC client connect errors on distinct missing socket paths produce identical static text (zero path echo).
+    let sock_a = tmp.path().join("canary_ipc_alpha.sock");
+    let sock_b = tmp.path().join("canary_ipc_beta.sock");
+    let conn_err_a = broxy_proxy::send_ipc_request(&sock_a, &IpcRequest::Stats)
+        .expect_err("missing sock a")
+        .to_string();
+    let conn_err_b = broxy_proxy::send_ipc_request(&sock_b, &IpcRequest::Stats)
+        .expect_err("missing sock b")
+        .to_string();
+    assert_eq!(conn_err_a, conn_err_b);
+    assert!(
+        conn_err_a.contains("IPC socket not found")
+            && !conn_err_a.contains("canary_ipc_alpha")
+            && !conn_err_a.contains(&tmp.path().display().to_string()),
+        "IPC connect error echoed socket path: {conn_err_a}"
     );
     ipc.shutdown();
     daemon.shutdown();

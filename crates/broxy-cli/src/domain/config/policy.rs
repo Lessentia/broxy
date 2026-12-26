@@ -84,9 +84,17 @@ impl ProxySettings {
 }
 
 impl BroxyConfig {
+    fn baseline_locks_routing(&self) -> bool {
+        let baseline_ru = &self.compliance.ru_152fz;
+        self.modules.mitm_proxy.is_on()
+            || baseline_ru.enabled.is_on()
+            || !self.proxy.routes.is_empty()
+            || self.proxy.has_configured_upstream()
+    }
+
     /// Merges a lower-layer invocation/project `overlay` over a policy-owner `self` baseline
     /// monotonically: security posture, numeric limits, and any baseline-configured `upstream`
-    /// can NEVER be weakened or overwritten by lower layers (INV-7 Armored Lock).
+    /// or routing table can NEVER be weakened or hijacked by lower layers (INV-7 Armored Lock).
     #[must_use]
     pub fn merge_overlay_tightening(&self, overlay: &Self) -> Self {
         let mut merged = overlay.clone();
@@ -113,10 +121,7 @@ impl BroxyConfig {
             .min(overlay.proxy.mitm.max_tool_call_bytes);
 
         let baseline_ru = &self.compliance.ru_152fz;
-        if self.modules.mitm_proxy.is_on()
-            || baseline_ru.enabled.is_on()
-            || !self.proxy.routes.is_empty()
-        {
+        if self.baseline_locks_routing() {
             merged.proxy.routes = self.proxy.routes.clone();
         }
         if matches!(merged.proxy.session_scope, SessionScope::DefaultLegacy) {
@@ -189,6 +194,11 @@ impl BroxyConfig {
         if self.proxy.has_configured_upstream() && candidate.proxy.upstream != self.proxy.upstream {
             return Err(ConfigError::ArmoredLock(
                 "proxy.upstream is locked by policy".into(),
+            ));
+        }
+        if self.baseline_locks_routing() && candidate.proxy.routes != self.proxy.routes {
+            return Err(ConfigError::ArmoredLock(
+                "proxy.routes are locked by policy".into(),
             ));
         }
         self.compliance

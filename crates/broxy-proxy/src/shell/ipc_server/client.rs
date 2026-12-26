@@ -206,8 +206,18 @@ fn exchange<T: DeserializeOwned>(
     req: &impl Serialize,
 ) -> Result<T, ProxyError> {
     let stream = UnixStream::connect(socket_path)
-        .map_err(|err| ProxyError::Io(format!("connect IPC {}: {err}", socket_path.display())))?;
+        .map_err(|err| ProxyError::Io(static_ipc_connect_error(&err).into()))?;
     exchange_on(stream, req)
+}
+
+fn static_ipc_connect_error(err: &io::Error) -> &'static str {
+    match err.kind() {
+        io::ErrorKind::NotFound => "IPC socket not found",
+        io::ErrorKind::ConnectionRefused => "IPC connection refused",
+        io::ErrorKind::PermissionDenied => "IPC permission denied",
+        io::ErrorKind::TimedOut => "IPC connection timed out",
+        _ => "IPC connection failed",
+    }
 }
 
 /// Only an absent or refused listener can be replaced. Protocol and timeout errors propagate.

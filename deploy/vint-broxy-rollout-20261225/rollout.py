@@ -34,7 +34,6 @@ TARGETS = {"broxy.toml": CFG / "broxy/broxy.toml",
            UNIT: CFG / "systemd/user" / UNIT, DROP: CFG / "systemd/user" / DROP}
 _EXTERNAL_UNIT_ERROR = "external Gate unit or overrides"
 _STAGE_DIR_RE = re.compile(r"\.stage-[A-Za-z0-9_-]{1,64}")
-_ACTIVE_COMMIT_GUARD = None
 
 
 class RolloutTerminated(BaseException):
@@ -284,17 +283,9 @@ def write(path, data):
             out.write(data)
             out.flush()
             os.fsync(out.fileno())
-
-        def _publish():
-            nonlocal tmp_name
-            os.replace(tmp_name, path)
-            tmp_name = None
-            sync_dir(path.parent)
-
-        if _ACTIVE_COMMIT_GUARD is not None and path == STATE:
-            _ACTIVE_COMMIT_GUARD(_publish)
-        else:
-            _publish()
+        os.replace(tmp_name, path)
+        tmp_name = None
+        sync_dir(path.parent)
     finally:
         if tmp_name is not None:
             Path(tmp_name).unlink(missing_ok=True)
@@ -565,7 +556,6 @@ def restore(state, *, force_offline=False):
 
 
 def apply(args, previous):
-    global _ACTIVE_COMMIT_GUARD
     if previous:
         checked_backup(previous)
         require(previous["phase"] == "active", "unfinished transition: rollback first")
@@ -579,29 +569,12 @@ def apply(args, previous):
     require(files == {k: read(p) for k, p in TARGETS.items()}, "concurrent config change")
     term_mode = "defer"
     term_pending = False
-    committed = False
 
     def _on_sigterm(_signum, _frame):
         nonlocal term_pending
         term_pending = True
         if term_mode == "abort":
             raise RolloutTerminated("received SIGTERM during apply")
-
-    def _commit_active(publish):
-        nonlocal term_mode, committed
-        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
-        try:
-            if term_pending or signal.SIGTERM in signal.sigpending():
-                term_mode = "defer"
-                raise RolloutTerminated("received SIGTERM during apply")
-            publish()
-            committed = True
-            term_mode = "defer"
-        except BaseException:
-            term_mode = "defer"
-            raise
-        finally:
-            signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
 
     prev_sigterm = signal.getsignal(signal.SIGTERM)
     signal.signal(signal.SIGTERM, _on_sigterm)
@@ -625,23 +598,16 @@ def apply(args, previous):
             ctl("restart", PROXY)
             require(active(PROXY), "proxy not active")
             ready()
-            prev_guard = _ACTIVE_COMMIT_GUARD
-            _ACTIVE_COMMIT_GUARD = _commit_active
-            try:
-                store(STATE, dict(state, phase="active"))
-            finally:
-                _ACTIVE_COMMIT_GUARD = prev_guard
-            if not committed and term_pending:
-                raise RolloutTerminated("received SIGTERM during apply")
+            store(STATE, dict(state, phase="active"))
             term_mode = "defer"
         except (Exception, KeyboardInterrupt, RolloutTerminated):
             term_mode = "defer"
             print("apply failed, restoring verified snapshot", file=sys.stderr)
             restore(state)
             raise
+        print(f"apply {args.version} OK")
     finally:
         signal.signal(signal.SIGTERM, prev_sigterm)
-    print(f"apply {args.version} OK")
 
 
 def positive_int(raw):
