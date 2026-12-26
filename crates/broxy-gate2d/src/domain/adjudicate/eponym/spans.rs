@@ -175,7 +175,10 @@ fn has_monument_locative_after_stoit(text: &str, toks: &[WordTok], stoit_idx: us
             return false;
         }
         if MONUMENT_LOCATIVE_PLACES.contains(&fold_ru(core).as_str()) {
-            return true;
+            let tail = text.get(tok.end..).unwrap_or("").trim_start_matches([' ', '\t', '\u{a0}']);
+            return tok.raw(text).ends_with('.')
+                || tail.is_empty()
+                || tail.starts_with(['.', '!', '?', ';', '\n', '\r']);
         }
     }
     false
