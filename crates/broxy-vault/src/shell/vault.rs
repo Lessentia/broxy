@@ -5,46 +5,18 @@ use std::collections::HashMap;
 use std::fmt;
 mod clock;
 mod leak_check;
+mod leak_index;
 mod scoped;
+mod storage;
 pub use clock::{Millis, MonotonicClock};
 pub use leak_check::MIN_VAULT_CHECK_SECRET_LEN;
-use sha2::{Digest, Sha256};
+pub use storage::{VaultConfig, VaultStats};
 use crate::domain::error::VaultError;
 use crate::domain::handle::{RefHandle, RefKind};
 use crate::domain::salt::SessionSalt;
 use crate::domain::scoped::SinkPolicy;
-use crate::shell::mlock::{LockStatus, MlockPolicy, MlockedBuffer};
-
-/// Configuration limits for a session vault.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct VaultConfig {
-    /// Entry time-to-live in milliseconds (default 30 minutes).
-    pub ttl_ms: u64,
-    /// Maximum number of concurrent live entries in RAM.
-    pub max_entries: usize,
-    /// Whether `mlock` failure rejects insertions ([`MlockPolicy::Strict`]) or falls back.
-    pub mlock_policy: MlockPolicy,
-}
-
-impl Default for VaultConfig {
-    fn default() -> Self {
-        Self {
-            ttl_ms: 30 * 60 * 1000,
-            max_entries: 4096,
-            mlock_policy: MlockPolicy::BestEffort,
-        }
-    }
-}
-
-/// Non-secret telemetry snapshot of the vault.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct VaultStats {
-    pub live_entries: usize,
-    pub tainted_entries: usize,
-    pub mlocked_entries: usize,
-    pub burned_total: usize,
-    pub sealed: bool,
-}
+use leak_index::LeakPrefixIndex;
+use storage::{EntryStorage, compute_dedup_key, fresh_session_salt};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum VaultLifecycle {
@@ -54,7 +26,7 @@ enum VaultLifecycle {
 
 struct VaultEntry {
     handle: RefHandle,
-    buffer: MlockedBuffer,
+    storage: EntryStorage,
     expires_at_ms: Millis,
     dedup_key: [u8; 32],
 }
@@ -65,12 +37,16 @@ pub struct Vault {
     sink_policy: SinkPolicy,
     byte_limit: usize,
     retained_bytes: usize,
+    tainted_count: usize,
+    mlocked_count: usize,
+    next_expiry_ms: Millis,
     lifecycle: VaultLifecycle,
     namespace: Option<std::num::NonZeroU32>,
     generation: u16,
     salt: SessionSalt,
     entries: HashMap<String, VaultEntry>,
     dedup_index: HashMap<[u8; 32], String>,
+    leak_index: Option<Box<LeakPrefixIndex>>,
     burned_total: usize,
 }
 
@@ -130,14 +106,24 @@ impl Vault {
             sink_policy: SinkPolicy::deny_all(),
             byte_limit: usize::MAX,
             retained_bytes: 0,
+            tainted_count: 0,
+            mlocked_count: 0,
+            next_expiry_ms: Millis::from(u64::MAX),
             lifecycle: VaultLifecycle::Active,
             namespace: None,
             generation: 0,
             salt,
             entries: HashMap::new(),
             dedup_index: HashMap::new(),
+            leak_index: None,
             burned_total: 0,
         }
+    }
+
+    /// Earliest known entry expiration timestamp in monotonic milliseconds (`u64::MAX` if empty).
+    #[must_use]
+    pub fn next_expiry_ms(&self) -> u64 {
+        u64::from(self.next_expiry_ms)
     }
 
     /// The daemon assigns each scope the capacity left after accounting for its siblings.
@@ -171,6 +157,7 @@ impl Vault {
             && entry.expires_at_ms > Millis::from(now_ms)
         {
             entry.expires_at_ms = expires_at_ms;
+            self.next_expiry_ms = self.next_expiry_ms.min(expires_at_ms);
             return Ok(entry.handle.clone());
         }
 
@@ -189,18 +176,38 @@ impl Vault {
             });
         }
         let handle = self.allocate_unique_handle(kind, raw)?;
+        let storage = EntryStorage::try_new(kind.taint(), raw, self.config.mlock_policy)?;
+        self.insert_entry(handle.clone(), storage, expires_at_ms, dedup_key);
+        Ok(handle)
+    }
+
+    fn insert_entry(
+        &mut self,
+        handle: RefHandle,
+        storage: EntryStorage,
+        expires_at_ms: Millis,
+        dedup_key: [u8; 32],
+    ) {
         let lookup_key = handle.lookup_key();
-        let buffer = MlockedBuffer::try_new(raw, self.config.mlock_policy)?;
+        let is_tainted = handle.is_tainted();
+        let is_mlocked = storage.is_mlocked();
+        if let Some(index) = &mut self.leak_index
+            && is_tainted
+        {
+            index.insert(&lookup_key, storage.as_bytes());
+        }
+        self.retained_bytes += storage.byte_len();
+        self.tainted_count += usize::from(is_tainted);
+        self.mlocked_count += usize::from(is_mlocked);
+        self.next_expiry_ms = self.next_expiry_ms.min(expires_at_ms);
+        self.dedup_index.insert(dedup_key, lookup_key.clone());
         let entry = VaultEntry {
-            handle: handle.clone(),
-            buffer,
+            handle,
+            storage,
             expires_at_ms,
             dedup_key,
         };
-        self.dedup_index.insert(dedup_key, lookup_key.clone());
-        self.retained_bytes += raw.len();
         self.entries.insert(lookup_key, entry);
-        Ok(handle)
     }
 
     /// Returns true if `handle` matches a live, unexpired entry actually stored in this vault
@@ -218,7 +225,7 @@ impl Vault {
     pub(super) fn resolve_raw(&mut self, handle: &RefHandle, now_ms: u64) -> Result<&[u8], VaultError> {
         let key = handle.lookup_key();
         self.live_entry(&key, now_ms)
-            .map(|entry| entry.buffer.as_bytes())
+            .map(|entry| entry.storage.as_bytes())
             .ok_or(VaultError::NotFound(key))
     }
 
@@ -235,15 +242,37 @@ impl Vault {
 
     /// Evicts and zeroizes all entries whose TTL has elapsed at `now_ms`.
     pub fn evict_expired(&mut self, now_ms: u64) -> usize {
-        let before = self.entries.len();
-        for (_, entry) in self
-            .entries
-            .extract_if(|_, entry| entry.expires_at_ms <= Millis::from(now_ms))
-        {
-            self.retained_bytes -= entry.buffer.len();
-            self.dedup_index.remove(&entry.dedup_key);
-            // Dropping the removed entry burns its page-owned buffer.
+        let now = Millis::from(now_ms);
+        if self.entries.is_empty() || now < self.next_expiry_ms {
+            return 0;
         }
+        let before = self.entries.len();
+        let mut evicted_tainted = false;
+        for (key, entry) in self.entries.extract_if(|_, entry| entry.expires_at_ms <= now) {
+            self.retained_bytes -= entry.storage.byte_len();
+            self.dedup_index.remove(&entry.dedup_key);
+            self.mlocked_count -= usize::from(entry.storage.is_mlocked());
+            if entry.handle.is_tainted() {
+                self.tainted_count -= 1;
+                evicted_tainted = true;
+                if let Some(index) = &mut self.leak_index {
+                    index.remove(&key, entry.storage.as_bytes());
+                }
+            }
+            // Dropping the removed entry burns its dedicated page or zeroized clean buffer.
+        }
+        if evicted_tainted {
+            if self.tainted_count == 0 {
+                self.leak_index = None;
+            } else if let Some(index) = &mut self.leak_index {
+                index.rebuild_bloom();
+            }
+        }
+        self.next_expiry_ms = self
+            .entries
+            .values()
+            .map(|entry| entry.expires_at_ms)
+            .fold(Millis::from(u64::MAX), Millis::min);
         let count = before - self.entries.len();
         self.burned_total = self.burned_total.saturating_add(count);
         count
@@ -252,8 +281,12 @@ impl Vault {
     /// Immediately zeroizes every stored entry, destroys the session salt, and seals the vault.
     pub fn burn(&mut self) -> usize {
         let count = self.entries.len();
-        self.entries.clear(); // Dropping each MlockedBuffer burns and releases its own pages.
+        self.entries.clear(); // Dropping each entry burns and releases its storage.
         self.retained_bytes = 0;
+        self.tainted_count = 0;
+        self.mlocked_count = 0;
+        self.next_expiry_ms = Millis::from(u64::MAX);
+        self.leak_index = None;
         self.dedup_index.clear();
         self.salt.burn();
         self.lifecycle = VaultLifecycle::Sealed;
@@ -276,20 +309,10 @@ impl Vault {
     /// Returns non-secret vault statistics.
     #[must_use]
     pub fn stats(&self) -> VaultStats {
-        let mut tainted_entries = 0usize;
-        let mut mlocked_entries = 0usize;
-        for entry in self.entries.values() {
-            if entry.handle.is_tainted() {
-                tainted_entries += 1;
-            }
-            if matches!(entry.buffer.lock_status(), LockStatus::Locked) {
-                mlocked_entries += 1;
-            }
-        }
         VaultStats {
             live_entries: self.entries.len(),
-            tainted_entries,
-            mlocked_entries,
+            tainted_entries: self.tainted_count,
+            mlocked_entries: self.mlocked_count,
             burned_total: self.burned_total,
             sealed: matches!(self.lifecycle, VaultLifecycle::Sealed),
         }
@@ -318,17 +341,4 @@ impl fmt::Debug for Vault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Vault").field("stats", &self.stats()).finish()
     }
-}
-fn fresh_session_salt() -> Result<SessionSalt, VaultError> {
-    let mut bytes = zeroize::Zeroizing::new([0; 32]);
-    getrandom::fill(bytes.as_mut())
-        .map_err(|err| VaultError::EntropyUnavailable(err.to_string()))?;
-    Ok(SessionSalt::from_bytes(*bytes))
-}
-fn compute_dedup_key(kind: RefKind, raw: &[u8]) -> [u8; 32] {
-    let mut hasher = Sha256::new();
-    hasher.update(kind.tag().as_bytes());
-    hasher.update(b":");
-    hasher.update(raw);
-    hasher.finalize().into()
 }

@@ -36,6 +36,7 @@ use crate::shell::ru_guard::RuGuardClient;
 
 mod capture;
 mod checks;
+mod deadlines;
 mod replies;
 mod risk;
 use replies::{
@@ -307,7 +308,8 @@ impl Drop for SessionDaemon {
 
 struct ActorState {
     idle_until: u64,
-    log_budget: sessions::LogBudget,
+    deadlines: deadlines::StateDeadlines,
+    log_budget: deadlines::LogBudget,
     vault: Vault,
     logs: LogStore,
     captures: capture::CaptureMap,
@@ -322,19 +324,12 @@ struct ActorState {
 /// One actor owns all namespaces. The scanner tables are immutable and shared.
 struct Sessions {
     last_namespace: u32,
+    next_sweep_ms: u64,
     states: HashMap<SessionScope, ActorState>,
     risk: crate::domain::session_risk::SessionRiskTable,
     check_tokens: HashMap<CheckToken, sessions::IssuedCheckToken>,
     attached_ru: Vec<ru_bridge::AttachedRuGuard>,
-    settings: SessionSettings,
-}
-
-struct SessionSettings {
-    vault_cfg: VaultConfig,
-    log_cfg: LogStoreConfig,
-    policy: ScanPolicy,
-    spin_cfg: AntiSpinConfig,
-    engine: Arc<ScannerEngine>,
+    settings: deadlines::SessionSettings,
 }
 
 const MAX_SCOPED_SESSIONS: usize = 256;

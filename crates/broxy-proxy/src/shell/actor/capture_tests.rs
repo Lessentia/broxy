@@ -286,3 +286,54 @@ fn legacy_log_grep_refuses_partial_logs_while_complete_logs_and_disclosed_grep_w
     assert!(hits.is_empty());
     assert!(notice.as_deref().is_some_and(|n| n.contains("omitted 1")));
 }
+
+#[test]
+fn sessions_sweep_exact_boundaries_for_logs_vault_idle_and_burn() {
+    let vault_cfg = VaultConfig {
+        ttl_ms: 100,
+        ..VaultConfig::default()
+    };
+    let log_cfg = LogStoreConfig {
+        ttl_ms: 50,
+        ..LogStoreConfig::default()
+    };
+    let mut sessions = Sessions::with_limits(
+        vault_cfg,
+        log_cfg,
+        ScanPolicy::default(),
+        AntiSpinConfig::default(),
+    )
+    .expect("sessions");
+    let scoped = super::tests::scope(1);
+
+    let _ = call(&mut sessions, 1, IpcRequest::Seal { tag: "sec".into(), value: "Secret-Sweep-Boundary-001".into() }, 10);
+    let _ = call(&mut sessions, 1, IpcRequest::LogIngest { raw: "log line\n".into() }, 10);
+    let IpcResponse::CheckToken { token } = call(&mut sessions, 1, IpcRequest::MintCheckToken, 10) else {
+        panic!("expected CheckToken");
+    };
+
+    // Log expires at 60: alive at 59, evicted at 60 while secret and scope remain live.
+    sessions.sweep(59);
+    assert_eq!(sessions.states[&scoped].logs.len(), 1);
+    assert_eq!(sessions.states[&scoped].vault.entry_count(), 1);
+    sessions.sweep(60);
+    assert_eq!(sessions.states[&scoped].logs.len(), 0);
+    assert_eq!(sessions.states[&scoped].vault.entry_count(), 1);
+
+    // Scoped idle + secret expire at 110: alive at 109, evicted together with check token at 110.
+    sessions.sweep(109);
+    assert!(sessions.states.contains_key(&scoped));
+    assert!(sessions.check_tokens.contains_key(&token));
+    sessions.sweep(110);
+    assert!(!sessions.states.contains_key(&scoped));
+    assert!(!sessions.check_tokens.contains_key(&token));
+
+    // Legacy scope burn + new entry still respects exact next_sweep_ms boundary.
+    let _ = call(&mut sessions, 0, IpcRequest::Seal { tag: "sec".into(), value: "Legacy-Secret-Before-Burn".into() }, 200);
+    let _ = call(&mut sessions, 0, IpcRequest::Burn, 220);
+    let _ = call(&mut sessions, 0, IpcRequest::Seal { tag: "sec".into(), value: "Legacy-Secret-After-Burn!".into() }, 230);
+    sessions.sweep(329);
+    assert_eq!(sessions.states[&SessionScope::DefaultLegacy].vault.entry_count(), 1);
+    sessions.sweep(330);
+    assert_eq!(sessions.states[&SessionScope::DefaultLegacy].vault.entry_count(), 0);
+}
