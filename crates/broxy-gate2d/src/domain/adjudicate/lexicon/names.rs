@@ -45,12 +45,6 @@ const SHORT_ASIAN_TITLE: &[&str] = &[
     "Ким", "Ли", "Пак", "Цой", "Хан", "Ан", "Юн", "Тен", "Хе", "Сат",
 ];
 
-const INN_DRUG_SUFFIXES: &[&str] = &[
-    "статин", "сетин", "мицин", "циллин", "каин", "тропин", "филлин", "клопин", "ферин",
-    "прессин", "кристин", "платин", "рубицин", "таксин", "зепин", "балин", "тидин", "золин",
-    "азин", "амин", "циклин", "мидин", "нидин", "филин", "ронин", "верин",
-];
-
 /// Returns `true` for short 2–3 letter Asian ALL-CAPS surnames that must not be treated as acronyms.
 pub(crate) fn is_short_asian_caps(word: &str) -> bool {
     SHORT_ASIAN_CAPS.contains(&word)
@@ -59,12 +53,6 @@ pub(crate) fn is_short_asian_caps(word: &str) -> bool {
 /// Returns `true` for short 2–3 letter Asian TitleCase surnames.
 pub(crate) fn is_short_asian_title(word: &str) -> bool {
     SHORT_ASIAN_TITLE.contains(&word)
-}
-
-/// Returns `true` for INN/МНН pharmacological substance suffixes (`Розувастатин`, `Пенициллин`)
-/// that must not collide with Russian `-ин` surname endings.
-pub(crate) fn is_inn_drug_word(low: &str) -> bool {
-    INN_DRUG_SUFFIXES.iter().any(|s| low.ends_with(s))
 }
 
 /// Returns `true` for Turkic/Caucasian/Tajik/Volga-Ural/Sakha space-separated patronymic particles.

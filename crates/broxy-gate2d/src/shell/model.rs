@@ -1,12 +1,14 @@
 mod preflight;
+mod structured;
 
 pub use preflight::preflight;
+use structured::build_chunk_window;
 
 use super::{Result, deadline::Deadline};
 use crate::domain::{
     canonview::{extend_postal_index_and_particles, normalize_p0_p1},
     tag::{Policy, tag},
-    window::{merge_with, prefer, project_canon_with, project_with},
+    window::{KindSpan, map_canon_spans, merge_dual_spans, prefer, project_with},
     wire::Hit,
 };
 use ort::{session::Session, value::Tensor};
@@ -124,18 +126,18 @@ impl Model {
         let budget = Deadline::new(std::time::Instant::now())?;
         self.timed(text, escalation, variant, &budget)
     }
-    pub(crate) fn raw_structured(
+    pub(crate) fn raw_structured_spans(
         &mut self,
         text: &str,
         limit: &Deadline,
-    ) -> Result<Option<Vec<Hit>>> {
+    ) -> Result<Option<Vec<KindSpan>>> {
         self.peak = 0.;
         self.conflict = None;
         limit.check()?;
         if text.len() > 65536 {
             return Err("oversized frame".into());
         }
-        self.encoded(text, Variant::Structured, limit)
+        self.encoded_structured_spans(text, limit)
     }
     pub fn timed(
         &mut self,
@@ -163,10 +165,12 @@ impl Model {
                 let canon = normalize_p0_p1(text, &locked)?;
                 if canon.text() != view.text() {
                     self.peak = 0.;
-                    if let Some(canon_hits) = self.encoded(canon.text(), variant, limit)? {
-                        let projected = project_canon_with(text, &canon, canon_hits, prefer)?;
+                    if let Some(canon_spans) =
+                        self.encoded_structured_spans(canon.text(), limit)?
+                    {
+                        let projected = map_canon_spans(&canon, canon_spans)?;
                         self.peak = peak0.max(self.peak);
-                        combined = merge_dual_hits(text, &locked, combined, projected)?;
+                        combined = merge_dual_spans(text, &locked, combined, projected, prefer)?;
                     } else {
                         self.peak = peak0.max(self.peak);
                     }
@@ -202,24 +206,9 @@ impl Model {
         }
         let chunks = crate::domain::window::chunks(ids.len(), capacity, 96)?;
         let mut hits = Vec::new();
-        let begin = i64::from(*ids.first().ok_or("no BOS")?);
-        let end = i64::from(*ids.last().ok_or("no EOS")?);
         for range in chunks {
             limit.check()?;
-            let mut input = Vec::with_capacity(range.len() + 2);
-            input.push(begin);
-            input.extend(
-                ids.get(range.clone())
-                    .ok_or("token window")?
-                    .iter()
-                    .copied()
-                    .map(i64::from),
-            );
-            input.push(end);
-            let mut pos = Vec::with_capacity(input.len());
-            pos.push((0, 0));
-            pos.extend_from_slice(offsets.get(range).ok_or("offset window")?);
-            pos.push((0, 0));
+            let (input, pos) = build_chunk_window(ids, &offsets, range)?;
             let Some(out) = self.forward(text, input, &pos, variant, limit)? else {
                 return Ok(None);
             };
@@ -299,25 +288,4 @@ impl Model {
         }
         Ok(Some(tag(text, pos, scores)?))
     }
-}
-
-fn merge_dual_hits(
-    text: &str,
-    locked: &[std::ops::Range<usize>],
-    first: Vec<Hit>,
-    second: Vec<Hit>,
-) -> std::result::Result<Vec<Hit>, &'static str> {
-    let mut spans = Vec::new();
-    for hit in first.into_iter().chain(second) {
-        if hit.substring.is_empty() {
-            continue;
-        }
-        for (start, slice) in text.match_indices(&hit.substring) {
-            let end = start + slice.len();
-            if !locked.iter().any(|r| r.start < end && start < r.end) {
-                spans.push((start..end, hit.kind));
-            }
-        }
-    }
-    merge_with(text, spans, prefer)
 }

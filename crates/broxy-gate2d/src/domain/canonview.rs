@@ -8,7 +8,9 @@ mod tables;
 
 pub use complete::extend_postal_index_and_particles;
 pub use p3::detect_p3_structured_hits;
-pub use p3_translit::{build_p3_translit_view, translit_latin_word_to_cyr};
+pub use p3_translit::{
+    build_p3_translit_view, select_translit_hits, translit_latin_word_to_cyr,
+};
 pub use tables::republic_p1_map;
 
 use broxy_ru_pii::{fold_confusable_to_cyrillic, is_invisible, normalize_space};
@@ -33,11 +35,13 @@ pub struct CanonView {
     orig_len: usize,
 }
 
-/// One Latin-to-Cyrillic Selective-P3 transliteration span pair.
+/// One Latin-to-Cyrillic Selective-P3 transliteration span pair with exact UTF-8 byte coordinates.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TranslitSpan {
     pub orig_sub: String,
     pub cyr_sub: String,
+    pub orig_range: Range<usize>,
+    pub cyr_range: Range<usize>,
 }
 
 /// Selective-P3 Cyrillic projection of non-code Latin proper-name pairs.

@@ -4,7 +4,7 @@ mod clinical_scanners;
 mod legal_scanners;
 
 use crate::domain::adjudicate::{
-    is_icd10_token, is_minzdrav_drug_table_row, is_minzdrav_nomenclature_token,
+    is_icd10_token, is_minzdrav_nomenclature_token, minzdrav_drug_table_numeric_range,
 };
 use std::ops::Range;
 
@@ -50,7 +50,6 @@ const PII_OR_PATIENT_CUES: &[&str] = &[
     "телефон",
     "cvv",
     "cvc",
-    "пин",
     "парол",
     "токен",
     "секрет",
@@ -92,9 +91,31 @@ fn has_word_bounded_marker(low: &str, marker: &str) -> bool {
     false
 }
 
+fn has_word_bounded_token(low: &str, token: &str) -> bool {
+    let mut cur = 0usize;
+    while let Some(rel) = low.get(cur..).and_then(|s| s.find(token)) {
+        let pos = cur + rel;
+        let left_ok = pos == 0
+            || low
+                .get(..pos)
+                .and_then(|s| s.chars().next_back())
+                .is_some_and(|c| !c.is_alphabetic());
+        let right_ok = low
+            .get(pos + token.len()..)
+            .and_then(|s| s.chars().next())
+            .is_none_or(|c| !c.is_alphabetic());
+        if left_ok && right_ok {
+            return true;
+        }
+        cur = low.ceil_char_boundary(pos + 1);
+    }
+    false
+}
+
 fn has_patient_or_pii_cue(text: &str) -> bool {
     let low = text.to_lowercase().replace('ё', "е");
     PII_OR_PATIENT_CUES.iter().any(|k| low.contains(k))
+        || has_word_bounded_token(&low, "пин")
         || has_word_bounded_marker(&low, "д.")
         || has_word_bounded_marker(&low, "кв.")
 }
@@ -160,10 +181,10 @@ pub fn safe_numeric_spans(text: &str) -> Vec<SafeNumericSpan> {
         legal_scanners::scan_template_and_form_rules(text, &mut out);
         legal_scanners::scan_leading_clause_number(text, &mut out);
         clinical_scanners::scan_years_epochs_and_clinical(text, &mut out);
-        if is_minzdrav_drug_table_row(text) {
+        if let Some(range) = minzdrav_drug_table_numeric_range(text) {
             out.push(SafeNumericSpan {
                 kind: SafeNumericKind::ClinicalReferenceValue,
-                range: 0..text.len(),
+                range,
             });
         }
     }

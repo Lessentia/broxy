@@ -1,65 +1,179 @@
-//! Selective-P3 dual-view transliteration probe and hit merging helpers for the Cascade arbiter.
+//! Selective-P3 dual-view transliteration probe and strict `F => Base never called` cascade flow.
 
-use super::super::{Deadline, Hit, Member, Result};
+#[cfg(test)]
+mod tests;
+
+use super::super::{Deadline, Hit, Member, Result, Variant};
 use crate::domain::{
-    adjudicate::Genre,
-    canonview::build_p3_translit_view,
-    window::{merge_with, prefer},
-    wire::Kind,
+    adjudicate::{Context, Genre, strictest},
+    calibration::Observation,
+    canonview::{build_p3_translit_view, detect_p3_structured_hits, select_translit_hits},
+    cascade::{CascadeConfig, CascadeDecision, SmallSummary, evaluate_fast_exit},
+    window::{KindSpan, merge_with, prefer},
 };
 use std::ops::Range;
 
-/// Probes non-code Latin proper-name pairs via Cyrillic transliteration on Small then Base.
-pub(super) fn probe_translit(
-    members: &mut [Member],
+/// Distinguishes whether `Base` was invoked during P3 probing (even if P3 yielded zero hits).
+pub(super) enum P3Outcome {
+    BaseUnused,
+    BaseCalled(Vec<Hit>),
+}
+
+/// Cascade control-flow result enforcing `FastSafe` (`b'F'`) ONLY when `Base` was never called.
+pub(super) enum CascadeStep {
+    FastSafe,
+    Evaluated {
+        observation: Observation,
+        hits: Vec<Hit>,
+    },
+}
+
+/// Narrow execution boundary for `Small` and `Base` encoders so cascade control flow is
+/// empirically verified with exact invocation counts without duplicating production logic.
+pub(super) trait CascadeModels {
+    fn run_small(&mut self, text: &str) -> Result<(Vec<Hit>, f32)>;
+    fn run_small_spans(&mut self, text: &str) -> Result<(Vec<KindSpan>, f32)>;
+    fn run_base(&mut self, text: &str) -> Result<(Vec<Hit>, f32)>;
+    fn run_base_spans(&mut self, text: &str) -> Result<(Vec<KindSpan>, f32)>;
+    fn check_deadline(&self) -> Result<()>;
+}
+
+impl CascadeModels for (&mut [Member], &Deadline) {
+    fn run_small(&mut self, text: &str) -> Result<(Vec<Hit>, f32)> {
+        let small = self.0.first_mut().ok_or("missing small model")?;
+        let hits = small
+            .model
+            .timed(text, None, Variant::Structured, self.1)?
+            .ok_or("missing model reply")?;
+        Ok((hits, small.model.peak))
+    }
+
+    fn run_small_spans(&mut self, text: &str) -> Result<(Vec<KindSpan>, f32)> {
+        let small = self.0.first_mut().ok_or("missing small model")?;
+        let spans = small
+            .model
+            .raw_structured_spans(text, self.1)?
+            .unwrap_or_default();
+        Ok((spans, small.model.peak))
+    }
+
+    fn run_base(&mut self, text: &str) -> Result<(Vec<Hit>, f32)> {
+        let base = self.0.get_mut(1).ok_or("missing base model")?;
+        let hits = base
+            .model
+            .timed(text, None, Variant::Structured, self.1)?
+            .ok_or("missing model reply")?;
+        Ok((hits, base.model.peak))
+    }
+
+    fn run_base_spans(&mut self, text: &str) -> Result<(Vec<KindSpan>, f32)> {
+        let base = self.0.get_mut(1).ok_or("missing base model")?;
+        let spans = base
+            .model
+            .raw_structured_spans(text, self.1)?
+            .unwrap_or_default();
+        Ok((spans, base.model.peak))
+    }
+
+    fn check_deadline(&self) -> Result<()> {
+        self.1.check()
+    }
+}
+
+/// Probes non-code Latin proper-name pairs via Cyrillic transliteration on `Small` then `Base`,
+/// never dropping the fact that `Base` was invoked when confirmation fails.
+fn probe_translit<M: CascadeModels + ?Sized>(
+    models: &mut M,
     text: &str,
     genre: Genre,
     locked: &[Range<usize>],
-    limit: &Deadline,
-) -> Result<Vec<Hit>> {
+) -> Result<P3Outcome> {
     let Some(view) = build_p3_translit_view(text, genre, locked) else {
-        return Ok(Vec::new());
+        return Ok(P3Outcome::BaseUnused);
     };
-    let small = members.first_mut().ok_or("missing small model")?;
-    let s_hits = small
-        .model
-        .raw_structured(&view.cyrillic_text, limit)?
-        .unwrap_or_default();
-    let p_small = small.model.peak;
-    limit.check()?;
-    if p_small < 0.25 && s_hits.is_empty() {
-        return Ok(Vec::new());
+    let (s_spans, p_small) = models.run_small_spans(&view.cyrillic_text)?;
+    models.check_deadline()?;
+    if p_small < 0.25 && s_spans.is_empty() {
+        return Ok(P3Outcome::BaseUnused);
     }
-    let base = members.get_mut(1).ok_or("missing base model")?;
-    let b_hits = base
-        .model
-        .raw_structured(&view.cyrillic_text, limit)?
-        .unwrap_or_default();
-    let p_base = base.model.peak;
-    limit.check()?;
-    let confirmed = (p_base >= 0.50 && (!s_hits.is_empty() || !b_hits.is_empty()))
-        || (!s_hits.is_empty() && !b_hits.is_empty());
+    let (b_spans, p_base) = models.run_base_spans(&view.cyrillic_text)?;
+    models.check_deadline()?;
+    let confirmed = (p_base >= 0.50 && (!s_spans.is_empty() || !b_spans.is_empty()))
+        || (!s_spans.is_empty() && !b_spans.is_empty());
     if !confirmed {
-        return Ok(Vec::new());
+        return Ok(P3Outcome::BaseCalled(Vec::new()));
     }
-    let mut out = Vec::new();
-    for sp in &view.spans {
-        let matched = s_hits.iter().chain(&b_hits).any(|h| {
-            !h.substring.is_empty()
-                && (sp.cyr_sub.contains(&h.substring) || h.substring.contains(&sp.cyr_sub))
-        });
-        if matched && !out.iter().any(|h: &Hit| h.substring == sp.orig_sub) {
-            out.push(Hit {
-                substring: sp.orig_sub.to_owned(),
-                kind: Kind::Person,
-            });
+    let hits = select_translit_hits(&view, locked, &s_spans, &b_spans)?;
+    Ok(P3Outcome::BaseCalled(hits))
+}
+
+/// Runs the production Cascade step enforcing the invariant `FastSafe => Base invoked 0 times`.
+pub(super) fn execute_cascade<M: CascadeModels + ?Sized>(
+    models: &mut M,
+    text: &str,
+    prior_view_text: &str,
+    ctx: Context,
+    cascade_cfg: &CascadeConfig,
+    locked: &[Range<usize>],
+) -> Result<CascadeStep> {
+    let mut p3_hits = detect_p3_structured_hits(text, locked);
+    let (mut small_hits, peak_small) = models.run_small(text)?;
+    models.check_deadline()?;
+    let p3_outcome = if p3_hits.is_empty() {
+        probe_translit(models, text, ctx.genre, locked)?
+    } else {
+        P3Outcome::BaseUnused
+    };
+    let base_already_called = match p3_outcome {
+        P3Outcome::BaseUnused => false,
+        P3Outcome::BaseCalled(hits) => {
+            p3_hits = hits;
+            true
         }
+    };
+    if !p3_hits.is_empty() {
+        small_hits = merge_hits_in_text(text, locked, small_hits, &p3_hits)?;
     }
-    Ok(out)
+    let fast_probe = SmallSummary {
+        ctx,
+        peak_small,
+        small_hits_empty: small_hits.is_empty(),
+        session_escalate: false,
+    };
+    if !base_already_called
+        && evaluate_fast_exit(prior_view_text, fast_probe, cascade_cfg) == CascadeDecision::FastSafe
+    {
+        models.check_deadline()?;
+        return Ok(CascadeStep::FastSafe);
+    }
+    let (base_hits, raw_peak_base) = models.run_base(text)?;
+    let peak_base = if p3_hits.is_empty() {
+        raw_peak_base
+    } else {
+        raw_peak_base.max(0.99)
+    };
+    models.check_deadline()?;
+    let small_kind = small_hits.iter().map(|x| x.kind).reduce(strictest);
+    let base_kind = base_hits
+        .iter()
+        .chain(&p3_hits)
+        .map(|x| x.kind)
+        .reduce(strictest);
+    let mut hits = small_hits;
+    hits.extend(base_hits);
+    hits.extend(p3_hits);
+    Ok(CascadeStep::Evaluated {
+        observation: Observation {
+            ctx,
+            peaks: [peak_small, peak_base],
+            kinds: [small_kind, base_kind],
+        },
+        hits,
+    })
 }
 
 /// Merges hit lists in `text` while excluding armored lock ranges.
-pub(super) fn merge_hits_in_text(
+fn merge_hits_in_text(
     text: &str,
     locked: &[Range<usize>],
     first: Vec<Hit>,

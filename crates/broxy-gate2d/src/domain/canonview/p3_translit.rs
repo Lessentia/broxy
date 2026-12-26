@@ -5,7 +5,10 @@ use super::{
     p3::{is_word_boundary_left, is_word_boundary_right, overlaps_locked},
     tables::{EN_STOPWORDS, LATIN_DIGRAPHS, TRANSLIT_PARTICLES, latin_single_to_cyr},
 };
-use crate::domain::adjudicate::Genre;
+use crate::domain::{
+    adjudicate::Genre,
+    wire::{Hit, Kind},
+};
 use std::ops::Range;
 
 /// Transliterates one Latin word to Cyrillic preserving title/upper case.
@@ -199,10 +202,14 @@ pub fn build_p3_translit_view(
         }
         if let Some(orig) = text.get(range.clone()) {
             let cyr = translit_latin_span(orig);
+            let cyr_start = cyrillic_text.len();
             cyrillic_text.push_str(&cyr);
+            let cyr_end = cyrillic_text.len();
             spans.push(TranslitSpan {
                 orig_sub: orig.to_owned(),
                 cyr_sub: cyr,
+                orig_range: range.clone(),
+                cyr_range: cyr_start..cyr_end,
             });
         }
         pos = range.end;
@@ -214,4 +221,36 @@ pub fn build_p3_translit_view(
         cyrillic_text,
         spans,
     })
+}
+
+/// Selects original Latin spans whose exact Cyrillic byte coordinates overlap a predicted span,
+/// failing closed if any matched original span intersects a protected byte range.
+pub fn select_translit_hits(
+    view: &P3TranslitView,
+    locked: &[Range<usize>],
+    s_spans: &[(Range<usize>, Kind)],
+    b_spans: &[(Range<usize>, Kind)],
+) -> Result<Vec<Hit>, &'static str> {
+    let mut out = Vec::new();
+    for sp in &view.spans {
+        let matched = s_spans.iter().chain(b_spans.iter()).any(|(r, _)| {
+            !r.is_empty() && r.start < sp.cyr_range.end && sp.cyr_range.start < r.end
+        });
+        if !matched {
+            continue;
+        }
+        if locked
+            .iter()
+            .any(|l| l.start < sp.orig_range.end && sp.orig_range.start < l.end)
+        {
+            return Err("armored lock violation in p3 translit span");
+        }
+        if !out.iter().any(|h: &Hit| h.substring == sp.orig_sub) {
+            out.push(Hit {
+                substring: sp.orig_sub.to_owned(),
+                kind: Kind::Person,
+            });
+        }
+    }
+    Ok(out)
 }

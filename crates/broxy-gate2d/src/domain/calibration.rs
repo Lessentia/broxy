@@ -272,13 +272,20 @@ pub fn decide_guarded_or_precision(
                             || super::adjudicate::is_non_person_cap(w)
                     })
         });
+    let has_person_or_secret_hit = hits.iter().any(|h| {
+        matches!(
+            h.kind,
+            Kind::Person | Kind::Employee | Kind::CommercialSecret
+        )
+    });
     if !concrete_address
         && !code_text_person
         && row.ctx.anchor == Anchor::Absent
         && !row.ctx.has_person_name
         && !row.ctx.has_multi_word_name
         && (super::adjudicate::is_standalone_public_eponym_doc(text, hits)
-            || (!super::adjudicate::has_ru_identity_document(text)
+            || (!has_person_or_secret_hit
+                && !super::adjudicate::has_ru_identity_document(text)
                 && super::adjudicate::is_public_medical_catalog_line(text)))
     {
         return Decision::Safe;

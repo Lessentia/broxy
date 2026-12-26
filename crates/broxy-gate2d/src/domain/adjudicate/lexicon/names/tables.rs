@@ -155,7 +155,6 @@ pub(super) const UNAMBIGUOUS_SURNAME_SUFFIXES: &[&str] = &[
     "лькут",
     "янто",
     "льды",
-    "джер",
 ];
 
 pub(super) const OSSETIAN_SUFFIXES: &[&str] = &[
@@ -249,11 +248,8 @@ pub(super) const NON_SURNAME_NEN: &[&str] = &[
 ];
 
 pub(super) const NON_SURNAME_OSSETIAN: &[&str] = &[
-    "вебсайты",
-    "мегабайты",
-    "гигабайты",
-    "терабайты",
-    "килобайты",
+    "вебсайты", "мегабайты", "гигабайты", "терабайты", "килобайты", "таймауты", "локауты",
+    "нокауты", "бэкауты", "дропауты",
 ];
 
 /// Unambiguous common Russian and pharmacological `-ин`/`-ина` nouns that are not surnames.

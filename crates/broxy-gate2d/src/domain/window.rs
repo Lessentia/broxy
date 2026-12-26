@@ -32,6 +32,7 @@ pub fn project(source: &str, view: &Normalized, hits: Vec<Hit>) -> Result<Vec<Hi
     project_with(source, view, hits, Kind::combine)
 }
 pub(crate) type Resolve = fn(Kind, Kind) -> Result<Kind, &'static str>;
+pub(crate) type KindSpan = (Range<usize>, Kind);
 pub(crate) fn prefer(a: Kind, b: Kind) -> Result<Kind, &'static str> {
     Ok(super::adjudicate::strictest(a, b))
 }
@@ -41,23 +42,7 @@ pub(crate) fn project_with(
     hits: Vec<Hit>,
     resolve: Resolve,
 ) -> Result<Vec<Hit>, &'static str> {
-    project_mapped(source, view.text(), |r| view.original(r), hits, resolve)
-}
-pub(crate) fn project_canon_with(
-    source: &str,
-    view: &CanonView,
-    hits: Vec<Hit>,
-    resolve: Resolve,
-) -> Result<Vec<Hit>, &'static str> {
-    project_mapped(source, view.text(), |r| view.original(r), hits, resolve)
-}
-fn project_mapped(
-    source: &str,
-    view_text: &str,
-    map_orig: impl Fn(Range<usize>) -> Result<Range<usize>, &'static str>,
-    hits: Vec<Hit>,
-    resolve: Resolve,
-) -> Result<Vec<Hit>, &'static str> {
+    let view_text = view.text();
     let mut spans = Vec::new();
     let mut seen = std::collections::BTreeMap::new();
     for hit in hits {
@@ -75,7 +60,8 @@ fn project_mapped(
         {
             found = true;
             let start = cursor + i;
-            let original = map_orig(start..start + value.len())
+            let original = view
+                .original(start..start + value.len())
                 .map_err(|_| "armored lock violation in gate2 span")?;
             spans.push((original, hit.kind));
             if spans.len() > 8192 {
@@ -86,6 +72,67 @@ fn project_mapped(
         if !found {
             return Err("unmatched model text");
         }
+    }
+    merge_with(source, spans, resolve)
+}
+
+/// Projects exact UTF-8 byte spans from a `CanonView` back to original `source` byte spans
+/// without substring search, disambiguating P1 script collisions (`Әлия` vs `Алия`) by position.
+pub fn project_canon_spans(
+    source: &str,
+    view: &CanonView,
+    spans: Vec<(Range<usize>, Kind)>,
+) -> Result<Vec<Hit>, &'static str> {
+    let mapped = map_canon_spans(view, spans)?;
+    merge_with(source, mapped, Kind::combine)
+}
+
+pub(crate) fn map_canon_spans(
+    view: &CanonView,
+    spans: Vec<(Range<usize>, Kind)>,
+) -> Result<Vec<(Range<usize>, Kind)>, &'static str> {
+    if spans.len() > 8192 {
+        return Err("too many spans");
+    }
+    let mut mapped = Vec::with_capacity(spans.len());
+    for (range, kind) in spans {
+        let original = view
+            .original(range)
+            .map_err(|_| "armored lock violation in gate2 span")?;
+        mapped.push((original, kind));
+    }
+    Ok(mapped)
+}
+
+/// Merges pass-1 normalized `Hit`s with pass-2 exact `CanonView`-projected byte spans,
+/// preserving exact pass-2 byte coordinates without re-searching by substring.
+pub(crate) fn merge_dual_spans(
+    source: &str,
+    locked: &[Range<usize>],
+    first: Vec<Hit>,
+    exact_second: Vec<(Range<usize>, Kind)>,
+    resolve: Resolve,
+) -> Result<Vec<Hit>, &'static str> {
+    let mut spans = Vec::with_capacity(first.len() + exact_second.len());
+    for hit in first {
+        if hit.substring.is_empty() {
+            continue;
+        }
+        for (start, slice) in source.match_indices(&hit.substring) {
+            let end = start + slice.len();
+            if !locked.iter().any(|r| r.start < end && start < r.end) {
+                spans.push((start..end, hit.kind));
+            }
+        }
+    }
+    for (range, kind) in exact_second {
+        if locked
+            .iter()
+            .any(|r| r.start < range.end && range.start < r.end)
+        {
+            return Err("armored lock violation in gate2 span");
+        }
+        spans.push((range, kind));
     }
     merge_with(source, spans, resolve)
 }

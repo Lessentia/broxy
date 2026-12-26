@@ -46,8 +46,8 @@ pub use eponym::{
     is_standalone_public_eponym_doc,
 };
 pub(crate) use eponym::{
-    is_icd10_token, is_minzdrav_drug_table_row, is_minzdrav_nomenclature_token,
-    is_public_medical_catalog_line, leading_medical_catalog_code_end,
+    is_icd10_token, is_minzdrav_nomenclature_token, is_public_medical_catalog_line,
+    leading_medical_catalog_code_end, minzdrav_drug_table_numeric_range,
 };
 pub(crate) use lexicon::{
     at_sentence_start, extend_trailing_name_suffix, is_init_surname_or_name, is_institutional_cap,
@@ -83,7 +83,7 @@ impl Priors {
             Vec::new()
         };
         let (has_person_name, has_multi_word_name) =
-            scan_names(text, &place_spans, empty_form, &locked, genre == Genre::Code);
+            scan_names(text, &place_spans, &locked, genre == Genre::Code);
         let (anchor, explicit_anchor) =
             resolve_anchor(text, &folded, votes, genre, evidence, &locked, has_person_name);
         Context {

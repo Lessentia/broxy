@@ -3,9 +3,9 @@
 use super::super::code::is_bsl_keyword;
 use super::super::eponym::is_admin_toponym_modifier;
 use super::super::lexicon::{
-    is_hyphen_name_suffix, is_init_surname_or_name, is_inn_drug_word,
-    is_non_name_sentence_starter, is_non_person_cap, is_patronymic_word,
-    is_postpositive_patronymic_particle, is_short_asian_caps, is_short_asian_title,
+    is_hyphen_name_suffix, is_init_surname_or_name, is_non_name_sentence_starter,
+    is_non_person_cap, is_patronymic_word, is_postpositive_patronymic_particle,
+    is_short_asian_caps, is_short_asian_title,
 };
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -89,7 +89,7 @@ impl NameScanState {
         let mut letters = word.chars();
         let title =
             letters.next().is_some_and(char::is_uppercase) && letters.all(char::is_lowercase);
-        let short_asian_caps = is_short_asian_caps(word);
+        let short_asian_caps = is_contextual_short_asian_caps(word, next_word);
         let all_caps_name = !title
             && (short_asian_caps
                 || (word.chars().count() >= 4 && word.chars().all(char::is_uppercase)));
@@ -130,13 +130,10 @@ impl NameScanState {
         self.run += 1;
         self.run_has_person_word |= !institutional;
         let patronymic = !institutional && is_patronymic_word(low);
-        let short_asian_caps = is_short_asian_caps(word);
+        let short_asian_caps = is_contextual_short_asian_caps(word, next_word);
         let surname_like = short_asian_caps
             || is_short_asian_title(word)
-            || (!institutional
-                && !starter
-                && !is_inn_drug_word(low)
-                && is_init_surname_or_name(low));
+            || (!institutional && !starter && is_init_surname_or_name(low));
         let init_surname = title && self.initial && surname_like;
         if (self.run >= 2 && self.run_has_person_word) || patronymic {
             self.outcome.promote_multi();
@@ -234,4 +231,18 @@ impl NameScanState {
             self.reset_run();
         }
     }
+}
+
+/// Suppresses 2-letter ALL-CAPS Russian particle/acronym collisions (`ЛИ`, `АН`) only when
+/// immediately followed by another multi-char ALL-CAPS word (`ЕСТЬ ЛИ ДОСТУП`, `АН РФ`).
+fn is_contextual_short_asian_caps(word: &str, next_word: Option<&str>) -> bool {
+    if !is_short_asian_caps(word) {
+        return false;
+    }
+    if matches!(word, "ЛИ" | "АН")
+        && next_word.is_some_and(|n| n.chars().count() >= 2 && n.chars().all(char::is_uppercase))
+    {
+        return false;
+    }
+    true
 }

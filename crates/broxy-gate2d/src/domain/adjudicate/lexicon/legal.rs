@@ -51,6 +51,10 @@ const EXACT_LEGAL_WORDS: &[&str] = &[
     "планы",
     "спецификаций",
     "приложений",
+    "данные",
+    "данных",
+    "данным",
+    "данными",
 ];
 
 /// Unambiguous plural WHO ATC pharmacological class headers (never personal names or surnames).

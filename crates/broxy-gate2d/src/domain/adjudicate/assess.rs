@@ -65,7 +65,6 @@ pub(super) fn classify_genre(text: &str, med: usize, law: usize, code_v: usize) 
 pub(super) fn scan_names(
     text: &str,
     place_spans: &[PublicPlaceSpan],
-    empty_form: bool,
     locked: &[Range<usize>],
     is_code: bool,
 ) -> (bool, bool) {
@@ -77,10 +76,6 @@ pub(super) fn scan_names(
             Vec::new()
         };
         named(&rem, &rem_locked, is_code)
-    } else if empty_form
-        || (is_minzdrav_drug_table_row(text) && is_public_medical_catalog_line(text))
-    {
-        (false, false)
     } else {
         named(text, locked, is_code)
     }

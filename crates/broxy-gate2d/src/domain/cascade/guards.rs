@@ -9,7 +9,7 @@ pub use safe_numbers::{SafeNumericKind, SafeNumericSpan, safe_numeric_spans};
 
 use super::super::adjudicate::{
     Genre, at_sentence_start, is_init_surname_or_name, is_non_name_sentence_starter,
-    is_non_person_cap, is_short_asian_caps,
+    is_non_person_cap, is_short_asian_caps, minzdrav_drug_table_numeric_range,
 };
 use std::ops::Range;
 
@@ -134,6 +134,7 @@ pub fn has_unvetted_initial_cap(text: &str, genre: Genre) -> bool {
         return false;
     }
     let locked = merged_excluded_ranges(text);
+    let inn_head_end = minzdrav_drug_table_numeric_range(text).map(|r| r.start);
     let mut start: Option<usize> = None;
     for (idx, ch) in text
         .char_indices()
@@ -163,6 +164,9 @@ pub fn has_unvetted_initial_cap(text: &str, genre: Genre) -> bool {
             continue;
         }
         if at_sentence_start(text, a) {
+            if inn_head_end.is_some_and(|end| idx <= end) {
+                continue;
+            }
             if !is_vetted_cascade_starter(word) {
                 return true;
             }
@@ -196,9 +200,6 @@ fn is_vetted_cascade_starter(word: &str) -> bool {
         .iter()
         .any(|suf| low.ends_with(suf))
     {
-        return true;
-    }
-    if chars >= 9 && low.ends_with("яция") {
         return true;
     }
     let surname_sky = ["овский", "евский", "инский", "овская", "евская", "инская"]

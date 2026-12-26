@@ -2,7 +2,7 @@
 
 mod scan;
 
-use super::eponym::is_public_medical_catalog_line;
+use super::eponym::{is_public_medical_catalog_line, minzdrav_drug_table_numeric_range};
 use super::leading_medical_catalog_code_end;
 use super::lexicon::{
     at_sentence_start, is_institutional_cap, is_non_name_sentence_starter, is_short_asian_caps,
@@ -63,6 +63,9 @@ fn initial_scan_skip(text: &str, is_code: bool) -> usize {
             return text.len() - trimmed.len() + 1;
         }
         return 0;
+    }
+    if let Some(num_range) = minzdrav_drug_table_numeric_range(text) {
+        return num_range.start;
     }
     if is_public_medical_catalog_line(text)
         && let Some(cat_end) = leading_medical_catalog_code_end(text)

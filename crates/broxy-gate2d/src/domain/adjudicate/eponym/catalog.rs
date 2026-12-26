@@ -2,6 +2,8 @@
 //! (strictly fail-closed against patient, person, or multi-line PII).
 
 use super::super::lexicon::{is_init_surname_or_name, is_short_asian_title};
+use super::inn::is_verified_inn_drug_head;
+use std::ops::Range;
 
 const MEDICAL_PATIENT_OR_SECRET_CUES: &[&str] = &[
     "пациент",
@@ -136,47 +138,85 @@ fn has_minzdrav_freq_tail(tail: &str) -> bool {
             .is_some_and(|&t| is_freq(t))
 }
 
-/// Checks a pure single-line Minzdrav drug dosage table row (`Инсулин лизпро 0,047 МЕ 70 25 550`).
+fn whitespace_word_spans(text: &str) -> Vec<(usize, usize, &str)> {
+    let mut out = Vec::new();
+    let mut start: Option<usize> = None;
+    for (i, ch) in text.char_indices().chain(std::iter::once((text.len(), ' '))) {
+        if ch.is_whitespace() {
+            if let Some(a) = start.take()
+                && let Some(slice) = text.get(a..i)
+            {
+                out.push((a, i, slice));
+            }
+        } else {
+            start.get_or_insert(i);
+        }
+    }
+    out
+}
+
+/// Returns the UTF-8 byte span of ONLY the numeric/unit dosage tail (`0,066 мг 300 54 000`)
+/// for a verified single-line Minzdrav WHO INN drug dosage row, failing closed on personal
+/// names, non-INN capitalized heads, or patient/secret cues.
 #[must_use]
-pub(crate) fn is_minzdrav_drug_table_row(text: &str) -> bool {
+pub(crate) fn minzdrav_drug_table_numeric_range(text: &str) -> Option<Range<usize>> {
     let trimmed = text.trim();
     if trimmed.is_empty() || trimmed.contains(['\n', '\r']) {
-        return false;
+        return None;
     }
-    let words: Vec<&str> = trimmed.split_whitespace().collect();
+    let low = trimmed.to_lowercase().replace('ё', "е");
+    if MEDICAL_PATIENT_OR_SECRET_CUES.iter().any(|k| low.contains(k)) {
+        return None;
+    }
+    let words = whitespace_word_spans(text);
     if words.len() < 4 {
-        return false;
+        return None;
     }
-    let Some(first) = words.first() else {
-        return false;
-    };
-    if !first.starts_with(|c: char| ('А'..='Я').contains(&c) || c == 'Ё') {
-        return false;
+    let &(_, _, first) = words.first()?;
+    if !first.starts_with(|c: char| ('А'..='Я').contains(&c) || c == 'Ё')
+        || is_short_asian_title(first)
+    {
+        return None;
     }
-    let Some(freq_pos) = words.iter().position(|w| {
+    let freq_pos = words.iter().position(|&(_, _, w)| {
         w.strip_prefix("0,")
             .is_some_and(|d| (1..=6).contains(&d.len()) && d.bytes().all(|b| b.is_ascii_digit()))
-    }) else {
-        return false;
-    };
+    })?;
     if freq_pos == 0 || freq_pos > 9 {
-        return false;
+        return None;
+    }
+    let second = (freq_pos >= 2).then(|| words.get(1).map(|&(_, _, w)| w)).flatten();
+    if !is_verified_inn_drug_head(first, second) {
+        return None;
     }
     // Additional capitalized words before the dose indicate a person name, not an INN drug row.
     if words
         .get(1..freq_pos)
-        .is_some_and(|mid| mid.iter().any(|w| w.starts_with(char::is_uppercase)))
+        .is_some_and(|mid| mid.iter().any(|&(_, _, w)| w.starts_with(char::is_uppercase)))
     {
-        return false;
+        return None;
     }
-    let Some(&unit) = words.get(freq_pos + 1) else {
-        return false;
-    };
+    let &(_, _, unit) = words.get(freq_pos + 1)?;
     if !DRUG_UNITS.contains(&unit) {
-        return false;
+        return None;
     }
-    let nums = words.get(freq_pos + 2..).unwrap_or(&[]);
-    !nums.is_empty() && nums.iter().all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    let nums = words.get(freq_pos + 2..)?;
+    if nums.is_empty()
+        || !nums
+            .iter()
+            .all(|&(_, _, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return None;
+    }
+    let &(freq_start, _, _) = words.get(freq_pos)?;
+    let &(_, last_end, _) = words.last()?;
+    (freq_start < last_end).then_some(freq_start..last_end)
+}
+
+/// Checks a verified single-line Minzdrav WHO INN drug dosage row (`Инсулин лизпро 0,047 МЕ 70 25 550`).
+#[must_use]
+pub(crate) fn is_minzdrav_drug_table_row(text: &str) -> bool {
+    minzdrav_drug_table_numeric_range(text).is_some()
 }
 
 fn is_clean_catalog_heading(heading: &str) -> bool {
@@ -245,13 +285,23 @@ pub(crate) fn is_public_medical_catalog_line(text: &str) -> bool {
             .split_whitespace()
             .take_while(|w| !w.starts_with(|c: char| c.is_ascii_digit()))
             .collect();
-        let Some(first) = heading_words.first() else {
+        let Some(&first) = heading_words.first() else {
             return false;
         };
         if !first.starts_with(|c: char| ('А'..='Я').contains(&c) || c == 'Ё') {
             return false;
         }
-        return heading_words.len() >= 2 || first.chars().count() >= 7;
+        let no_names = heading_words.iter().enumerate().all(|(idx, &w)| {
+            let core = w.trim_matches(|c: char| !c.is_alphabetic() && !matches!(c, '-' | '‑' | '–'));
+            if core.is_empty() || !core.starts_with(char::is_uppercase) {
+                return true;
+            }
+            let wl = core.to_lowercase().replace('ё', "е");
+            !is_init_surname_or_name(&wl)
+                && !is_short_asian_title(core)
+                && (idx == 0 || core.chars().all(char::is_uppercase))
+        });
+        return no_names && (heading_words.len() >= 2 || first.chars().count() >= 7);
     }
     false
 }

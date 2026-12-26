@@ -10,12 +10,14 @@ use broxy_gate2d::domain::{
     calibration::{Calibration, Decision, Observation, decide_guarded_or_precision},
     canonview::{
         build_p3_translit_view, detect_p3_structured_hits, extend_postal_index_and_particles,
-        normalize_p0_p1,
+        normalize_p0_p1, select_translit_hits,
     },
     cascade::{
         CascadeConfig, CascadeDecision, SafeNumericKind, SmallSummary, evaluate_fast_exit,
-        has_suspicious_code_text_token, has_unmasked_digit_sequence, safe_numeric_spans,
+        has_suspicious_code_text_token, has_unmasked_digit_sequence, has_unvetted_initial_cap,
+        safe_numeric_spans,
     },
+    window::project_canon_spans,
     wire::{Hit, Kind},
 };
 
@@ -532,37 +534,35 @@ fn canonview_boundary_and_inverse_projection_edge_cases() -> Result<(), &'static
             "rural settlement marker 'из с. Таёжное' + rare role must remain quasi-ID positive"
         );
 
-        // 9+-char -яция medical noun (`Фибрилляция`) is vetted for FastSafe without changing B_surgical tables,
-        // while `Кварция` (`-рция`, 7 chars) escalates.
+        // Strict B_surgical: unauthorized `-яция` (>=9) must NOT be admitted for FastSafe,
+        // while approved B_surgical `-ация` (>=9, `Информация`) stays admitted.
         let cfg = strict_cascade_cfg();
-        let fib = "Фибрилляция предсердий относится к нарушениям ритма сердца.";
-        assert_eq!(
-            evaluate_fast_exit(
-                fib,
-                SmallSummary {
-                    ctx: priors.assess(fib),
-                    peak_small: 0.0005,
-                    small_hits_empty: true,
-                    session_escalate: false,
-                },
-                &cfg,
-            ),
-            CascadeDecision::FastSafe
-        );
-        let kvar = "Кварция подала заявление вчера.";
-        assert_ne!(
-            evaluate_fast_exit(
-                kvar,
-                SmallSummary {
-                    ctx: priors.assess(kvar),
-                    peak_small: 0.0005,
-                    small_hits_empty: true,
-                    session_escalate: false,
-                },
-                &cfg,
-            ),
-            CascadeDecision::FastSafe
-        );
+        for rejected in [
+            "Фибрилляция предсердий относится к нарушениям ритма сердца.",
+            "Апелляция подана в установленный срок.",
+            "Кварция подала заявление вчера.",
+        ] {
+            assert!(
+                has_unvetted_initial_cap(rejected, Genre::Medical),
+                "-яция / short -ция must NOT pass strict B_surgical cascade starter guard: {rejected}"
+            );
+            assert_ne!(
+                evaluate_fast_exit(
+                    rejected,
+                    SmallSummary {
+                        ctx: priors.assess(rejected),
+                        peak_small: 0.0005,
+                        small_hits_empty: true,
+                        session_escalate: false,
+                    },
+                    &cfg,
+                ),
+                CascadeDecision::FastSafe,
+                "must not FastSafe outside approved B_surgical: {rejected}"
+            );
+        }
+        let approved_b = "Информация предоставляется в соответствии с федеральным законом.";
+        assert!(!has_unvetted_initial_cap(approved_b, Genre::Public));
     }
 
     // Latin transliterated patronymic particles must survive `prose::assess` narrowing intact!
@@ -596,10 +596,397 @@ fn canonview_boundary_and_inverse_projection_edge_cases() -> Result<(), &'static
         "Согласовал КИМ вчера.",
         "Передал документы ПАК в архив.",
         "Хан прислал акт сверки.",
+        "Согласовал ЛИ вчера.",
+        "1044;ЛИ;А.В.;Москва",
     ] {
         let ctx = priors.assess(asian);
         assert!(ctx.has_person_name, "missed short Asian surname in: {asian}");
     }
+    // ALL-CAPS Russian particle/acronym `ЛИ`/`АН` before ALL-CAPS Russian word must not false-trigger.
+    assert!(!priors.assess("ЕСТЬ ЛИ ОГРАНИЧЕНИЯ").has_person_name);
+    assert!(!priors.assess("АН РФ").has_person_name);
+    // Commented-out BSL with generic noun `Данные` vs real surname `Иванов`.
+    let bsl_data = "//Если НЕ ВыполнитьЗагрузку(Данные, пДатаС, пДатаПо) Тогда";
+    assert!(!priors.assess(bsl_data).has_person_name);
+    assert_eq!(priors.assess(bsl_data).anchor, Anchor::Absent);
+    let bsl_person = "//Если НЕ ВыполнитьЗагрузку(Иванов, пДатаС, пДатаПо) Тогда";
+    assert!(priors.assess(bsl_person).has_person_name);
+    assert_eq!(priors.assess(bsl_person).anchor, Anchor::Individual);
+    // Removed over-broad `-джер` and excluded IT `-ауты` words while keeping Ходжер.
+    assert!(!priors.assess("Мессенджер обновил протокол.").has_person_name);
+    assert!(!priors.assess("Таймауты увеличены до 30 секунд.").has_person_name);
+    assert!(priors.assess("Ходжер подписал акт.").has_person_name);
+    Ok(())
+}
+
+#[test]
+fn forms_reject_filled_headers_trailing_names_meta_values_and_never_suppress_person_hits()
+-> Result<(), &'static str> {
+    let priors = Priors::new()?;
+    let cal = fit_dummy_calibration(&priors)?;
+
+    // Genuine empty forms & null-value headers stay accepted.
+    for clean in [
+        "ФИО: не указано",
+        "Фамилия",
+        "Фамилия, имя, отчество",
+        "Фамилия, имя, отчество (при наличии)",
+        "Ф.И.О.",
+        "Номер контактного телефона",
+        "Адрес доставки: ____",
+        "Адрес доставки: ____ ______",
+        "Пациент: без особенностей",
+        "Сотрудник: вакансия",
+        "Поле анкеты: фамилия, имя, отчество",
+        "Поле «ФИО»: оставить пустым",
+        "Графа «Адрес»: ____",
+        "Заголовок таблицы: ФИО, адрес, телефон",
+    ] {
+        assert!(
+            is_empty_form_or_null_header(clean),
+            "expected valid empty form header: {clean}"
+        );
+        let ctx = priors.assess(clean);
+        assert!(!ctx.has_person_name, "empty form triggered person name: {clean}");
+        assert_eq!(ctx.anchor, Anchor::Absent, "empty form triggered anchor: {clean}");
+    }
+
+    // Filled headers, FIO, appended names after null placeholders, non-template surnames,
+    // unvetted parentheticals, and alternative markup MUST ALL fail closed and NEVER FastSafe!
+    let cfg = strict_cascade_cfg();
+    for filled in [
+        "Фамилия Иванов",
+        "Фамилия, имя, отчество Иванов Иван Иванович",
+        "Ф.И.О. Петров",
+        "Ф.И.О. Сидоров А.В.",
+        "Номер контактного телефона Иванов",
+        "ФИО: не указано Иванов",
+        "ФИО: отсутствует Петров",
+        "ФИО: ____ Сидоров",
+        "Пациент: без особенностей Иванова",
+        "Адрес доставки: самовывоз, Иван",
+        "ФИО (Иванов): не указано",
+        "Поле анкеты: Асланбек",
+        "Поле анкеты: Хайруллин",
+        "Поле «Асланбек»: не указано",
+        "Поле анкеты: фамилия, Иванов",
+        "ФИО — Иванов",
+        "ФИО - Петров",
+        "**Фамилия**: Иванов",
+        "| Фамилия | Иванов |",
+        "[ФИО] Петров",
+        "ФИО: не указано: Иванов",
+    ] {
+        assert!(
+            !is_empty_form_or_null_header(filled),
+            "filled form/meta-header MUST fail closed: {filled}"
+        );
+        let ctx = priors.assess(filled);
+        assert_ne!(
+            ctx.anchor,
+            Anchor::Absent,
+            "filled form MUST stay anchored: {filled}"
+        );
+        assert!(
+            !is_standalone_public_eponym_doc(filled, &[]),
+            "filled form MUST NOT be cleared as standalone eponym: {filled}"
+        );
+        assert_ne!(
+            evaluate_fast_exit(
+                filled,
+                SmallSummary {
+                    ctx,
+                    peak_small: 0.0005,
+                    small_hits_empty: true,
+                    session_escalate: false,
+                },
+                &cfg,
+            ),
+            CascadeDecision::FastSafe,
+            "filled form MUST NEVER FastSafe: {filled}"
+        );
+    }
+
+    // Non-template given names after colon and filled phone digits must also fail closed & escalate!
+    for filled_escalate in [
+        "Номер контактного телефона +79991234567",
+        "Поле «Клиент»: Зульфие",
+        "Форма заявления: Сания",
+        "Образец заполнения: Кварция",
+    ] {
+        assert!(
+            !is_empty_form_or_null_header(filled_escalate),
+            "filled form/meta-header MUST fail closed: {filled_escalate}"
+        );
+        assert!(
+            !is_standalone_public_eponym_doc(filled_escalate, &[]),
+            "filled form MUST NOT be cleared as standalone eponym: {filled_escalate}"
+        );
+        let ctx = priors.assess(filled_escalate);
+        assert_ne!(
+            evaluate_fast_exit(
+                filled_escalate,
+                SmallSummary {
+                    ctx,
+                    peak_small: 0.0005,
+                    small_hits_empty: true,
+                    session_escalate: false,
+                },
+                &cfg,
+            ),
+            CascadeDecision::FastSafe,
+            "filled form MUST escalate out of FastSafe: {filled_escalate}"
+        );
+    }
+
+    // Never suppress Person/Employee hits even on an otherwise empty form header!
+    let person_hit = vec![Hit {
+        substring: "ФИО".to_owned(),
+        kind: Kind::Person,
+    }];
+    assert!(
+        !is_standalone_public_eponym_doc("ФИО: не указано", &person_hit),
+        "empty form header must NEVER suppress Person hits in eponym check"
+    );
+    let emp_hit = vec![Hit {
+        substring: "Фамилия".to_owned(),
+        kind: Kind::Employee,
+    }];
+    assert!(
+        !is_standalone_public_eponym_doc("Фамилия", &emp_hit),
+        "empty form header must NEVER suppress Employee hits in eponym check"
+    );
+    let filled_fio = "Фамилия Иванов";
+    let filled_hits = vec![Hit {
+        substring: "Иванов".to_owned(),
+        kind: Kind::Person,
+    }];
+    let obs = Observation {
+        ctx: priors.assess(filled_fio),
+        peaks: [0.85, 0.85],
+        kinds: [Some(Kind::Person), Some(Kind::Person)],
+    };
+    assert_ne!(
+        decide_guarded_or_precision(filled_fio, obs, &filled_hits, &cal),
+        Decision::Safe
+    );
+    Ok(())
+}
+
+#[test]
+fn drug_table_rows_distinguish_inn_from_surnames_keep_byte_scoped_numbers_and_protect_severin()
+-> Result<(), &'static str> {
+    let priors = Priors::new()?;
+    let cfg = strict_cascade_cfg();
+    let cal = fit_dummy_calibration(&priors)?;
+
+    // Verified WHO INN Minzdrav rows stay clean AND numeric spans cover ONLY numeric/unit bytes.
+    for (clean_drug, expected_head) in [
+        ("Прегабалин 0,066 мг 300 54 000", "Прегабалин "),
+        ("Карбамазепин 0,00088 мг 400 72 000", "Карбамазепин "),
+        ("Инсулин лизпро 0,25 МЕ 48 17 520", "Инсулин лизпро "),
+        ("Амитриптилин 0,00055 мг 100 36 500", "Амитриптилин "),
+    ] {
+        let ctx = priors.assess(clean_drug);
+        assert_eq!(ctx.genre, Genre::Medical, "expected Medical: {clean_drug}");
+        assert!(!ctx.has_person_name, "clean INN row set person name: {clean_drug}");
+        assert_eq!(ctx.anchor, Anchor::Absent, "clean INN row anchored: {clean_drug}");
+        assert!(!has_unmasked_digit_sequence(clean_drug));
+        let spans = safe_numeric_spans(clean_drug);
+        assert!(!spans.is_empty());
+        assert!(
+            spans.iter().all(|s| s.range.start >= expected_head.len()),
+            "numeric safe span MUST NOT cover leading drug word in {clean_drug}: {spans:?}"
+        );
+        assert_eq!(
+            evaluate_fast_exit(
+                clean_drug,
+                SmallSummary {
+                    ctx,
+                    peak_small: 0.0005,
+                    small_hits_empty: true,
+                    session_escalate: false,
+                },
+                &cfg,
+            ),
+            CascadeDecision::FastSafe,
+            "verified INN drug row should FastSafe: {clean_drug}"
+        );
+        // Never suppress Person/Employee/CommercialSecret hits via medical catalog shortcut!
+        let person_hit = vec![Hit {
+            substring: expected_head.trim().to_owned(),
+            kind: Kind::Person,
+        }];
+        let obs = Observation {
+            ctx,
+            peaks: [0.90, 0.90],
+            kinds: [Some(Kind::Person), Some(Kind::Person)],
+        };
+        assert_ne!(
+            decide_guarded_or_precision(clean_drug, obs, &person_hit, &cal),
+            Decision::Safe,
+            "medical catalog shortcut must NEVER suppress Person hit: {clean_drug}"
+        );
+    }
+
+    // Personal names / surnames on drug-table-like numeric lines MUST fail closed!
+    for person_row in [
+        "Иванов 0,066 мг 300 54 000",
+        "Петров 0,25 МЕ 48 17 520",
+        "Северин 0,066 мг 300 54 000",
+        "Прегабалин Иванов 0,066 мг 300 54 000",
+        "A05.10.008 Иванов 0,00036 1",
+    ] {
+        let ctx = priors.assess(person_row);
+        assert!(ctx.has_person_name, "missed person name in numeric row: {person_row}");
+        assert_ne!(ctx.anchor, Anchor::Absent, "person numeric row must stay anchored: {person_row}");
+        assert_ne!(
+            evaluate_fast_exit(
+                person_row,
+                SmallSummary {
+                    ctx,
+                    peak_small: 0.0005,
+                    small_hits_empty: true,
+                    session_escalate: false,
+                },
+                &cfg,
+            ),
+            CascadeDecision::FastSafe,
+            "person numeric row MUST NEVER FastSafe: {person_row}"
+        );
+    }
+    assert!(
+        has_unmasked_digit_sequence("Иванов 0,066 мг 300 54 000"),
+        "non-INN surname row must NOT whitelist trailing dosage integers"
+    );
+    assert!(has_unmasked_digit_sequence("Пин-код 1234 записан отдельно."));
+    assert!(has_unmasked_digit_sequence("пин 0,066 мг 300 54 000"));
+
+    // Global INN suffix exemptions (like `-верин`, `-филин`, `-ронин`, `-амин`, `-азин`) are gone:
+    // real surnames MUST trigger `has_person_name` and `Anchor::Individual` globally!
+    for surname_sent in [
+        "Северин подписал договор.",
+        "Аверин передал акт.",
+        "Каверин прислал смету.",
+        "Воронин согласовал заявку.",
+        "Филин отправил отчёт.",
+        "Шамин подтвердил встречу.",
+        "Разин подписал протокол.",
+    ] {
+        let ctx = priors.assess(surname_sent);
+        assert!(
+            ctx.has_person_name,
+            "surname was wrongly suppressed by global INN rule: {surname_sent}"
+        );
+        assert_eq!(ctx.anchor, Anchor::Individual);
+    }
+    Ok(())
+}
+
+#[test]
+fn canonview_p1_and_p3_exact_byte_projection_disambiguates_collisions_and_enforces_locks()
+-> Result<(), &'static str> {
+    fn hit_pairs(hits: &[Hit]) -> Vec<(&str, Kind)> {
+        hits.iter().map(|h| (h.substring.as_str(), h.kind)).collect()
+    }
+
+    // 1. P1 collision: `Әлия` and `Алия` both normalize to `Алия` in `CanonView`.
+    let raw = "Әлия встретила Алия";
+    let canon = normalize_p0_p1(raw, &[])?;
+    assert_eq!(canon.text(), "Алия встретила Алия");
+    let first_end = "Алия".len();
+    let second_start = canon.text().rfind("Алия").ok_or("second Aliya")?;
+    let second_end = second_start + "Алия".len();
+
+    let only_first = project_canon_spans(raw, &canon, vec![(0..first_end, Kind::Person)])?;
+    assert_eq!(
+        hit_pairs(&only_first),
+        vec![("Әлия", Kind::Person)],
+        "selecting occurrence 1 must map ONLY to Әлия, never Алия"
+    );
+
+    let only_second =
+        project_canon_spans(raw, &canon, vec![(second_start..second_end, Kind::Person)])?;
+    assert_eq!(
+        hit_pairs(&only_second),
+        vec![("Алия", Kind::Person)],
+        "selecting occurrence 2 must map ONLY to Алия, never Әлия"
+    );
+
+    let both = project_canon_spans(
+        raw,
+        &canon,
+        vec![
+            (0..first_end, Kind::Person),
+            (second_start..second_end, Kind::Person),
+        ],
+    )?;
+    assert_eq!(both.len(), 2);
+
+    // 2. Armored lock enforcement alongside P1 collision.
+    let with_lock = "Әлия @P1 Алия";
+    let locks = broxy_proxy::domain::gate2_proto::armored_ranges(with_lock);
+    let canon_lock = normalize_p0_p1(with_lock, &locks)?;
+    let lock_pos = canon_lock.text().find("@P1").ok_or("lock pos")?;
+    let second_l = canon_lock.text().rfind("Алия").ok_or("second pos")?;
+    let lock_first =
+        project_canon_spans(with_lock, &canon_lock, vec![(0..first_end, Kind::Person)])?;
+    assert_eq!(hit_pairs(&lock_first), vec![("Әлия", Kind::Person)]);
+    let lock_second = project_canon_spans(
+        with_lock,
+        &canon_lock,
+        vec![(second_l..second_l + "Алия".len(), Kind::Person)],
+    )?;
+    assert_eq!(hit_pairs(&lock_second), vec![("Алия", Kind::Person)]);
+    assert!(
+        project_canon_spans(
+            with_lock,
+            &canon_lock,
+            vec![(lock_pos..lock_pos + 3, Kind::Person)]
+        )
+        .is_err(),
+        "span touching armored lock must fail closed"
+    );
+
+    // 3. P3 translit exact byte-range disambiguation (`Ali Khan` vs `Ali Khanov`) + lock rejection.
+    let p3_text = "Please call Ali Khan and Ali Khanov today.";
+    let p3_view =
+        build_p3_translit_view(p3_text, Genre::Business, &[]).ok_or("expected p3 view")?;
+    assert_eq!(p3_view.spans.len(), 2);
+    let sp0 = p3_view.spans.first().ok_or("sp0")?;
+    let sp1 = p3_view.spans.get(1).ok_or("sp1")?;
+    assert_eq!(sp0.orig_sub, "Ali Khan");
+    assert_eq!(sp1.orig_sub, "Ali Khanov");
+    assert!(sp1.cyr_sub.contains(&sp0.cyr_sub));
+
+    let hit_only_sp0 =
+        select_translit_hits(&p3_view, &[], &[(sp0.cyr_range.clone(), Kind::Person)], &[])?;
+    assert_eq!(hit_pairs(&hit_only_sp0), vec![("Ali Khan", Kind::Person)]);
+    let hit_only_sp1 =
+        select_translit_hits(&p3_view, &[], &[], &[(sp1.cyr_range.clone(), Kind::Person)])?;
+    assert_eq!(hit_pairs(&hit_only_sp1), vec![("Ali Khanov", Kind::Person)]);
+    // Partial prefix overlap (`Али`) inside span 0 must NOT spill onto span 1!
+    let partial_sp0 = sp0.cyr_range.start..sp0.cyr_range.start + "Али".len();
+    let hit_partial = select_translit_hits(&p3_view, &[], &[(partial_sp0, Kind::Person)], &[])?;
+    assert_eq!(hit_pairs(&hit_partial), vec![("Ali Khan", Kind::Person)]);
+    // Lock overlapping matched original span fails closed, while unlocked span succeeds!
+    let fake_lock_on_sp1 = vec![sp1.orig_range.clone()];
+    assert!(
+        select_translit_hits(
+            &p3_view,
+            &fake_lock_on_sp1,
+            &[(sp1.cyr_range.clone(), Kind::Person)],
+            &[]
+        )
+        .is_err()
+    );
+    let unlocked_sp0 = select_translit_hits(
+        &p3_view,
+        &fake_lock_on_sp1,
+        &[(sp0.cyr_range.clone(), Kind::Person)],
+        &[],
+    )?;
+    assert_eq!(hit_pairs(&unlocked_sp0), vec![("Ali Khan", Kind::Person)]);
     Ok(())
 }
 

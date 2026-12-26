@@ -6,7 +6,7 @@ mod starters;
 use legal::is_legal_non_person;
 pub(crate) use legal::is_statutory_public_law_conf;
 pub(crate) use names::{
-    extend_trailing_name_suffix, is_hyphen_name_suffix, is_init_surname_or_name, is_inn_drug_word,
+    extend_trailing_name_suffix, is_hyphen_name_suffix, is_init_surname_or_name,
     is_patronymic_word, is_postpositive_patronymic_particle, is_short_asian_caps,
     is_short_asian_title,
 };

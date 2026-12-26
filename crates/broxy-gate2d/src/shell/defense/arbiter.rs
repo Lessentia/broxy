@@ -6,9 +6,9 @@ use super::{Chain, Deadline, Hit, Result, Variant, reverify};
 use crate::domain::{
     adjudicate::{Anchor, Genre, is_clean_1c_query_snippet, strictest},
     calibration::{Calibration, Decision, Observation},
-    canonview::{detect_p3_structured_hits, normalize_p0_p1},
-    cascade::{CascadeConfig, CascadeDecision, SmallSummary, evaluate_fast_exit},
+    canonview::normalize_p0_p1,
 };
+use p3::{CascadeStep, execute_cascade};
 #[derive(Default, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Stage {
@@ -53,11 +53,7 @@ impl Chain {
         limit.check()?;
         Ok((evidence, hits))
     }
-    fn collect_cascade(
-        &mut self,
-        text: &str,
-        limit: &Deadline,
-    ) -> Result<Option<(Observation, Vec<Hit>)>> {
+    fn collect_cascade(&mut self, text: &str, limit: &Deadline) -> Result<CascadeStep> {
         let locked = if text.contains(['@', '{', '<']) {
             broxy_proxy::domain::gate2_proto::armored_ranges(text)
         } else {
@@ -66,59 +62,15 @@ impl Chain {
         let prior_view = normalize_p0_p1(text, &locked)?;
         let ctx = self.priors.assess(prior_view.text());
         let cascade_cfg = self.cascade.ok_or("unfitted cascade")?;
-        let mut p3_hits = detect_p3_structured_hits(text, &locked);
-        let small = self.members.first_mut().ok_or("missing small model")?;
-        let mut small_hits = small
-            .model
-            .timed(text, None, Variant::Structured, limit)?
-            .ok_or("missing model reply")?;
-        let peak_small = small.model.peak;
-        limit.check()?;
-        if p3_hits.is_empty() {
-            p3_hits = p3::probe_translit(&mut self.members, text, ctx.genre, &locked, limit)?;
-        }
-        if !p3_hits.is_empty() {
-            small_hits = p3::merge_hits_in_text(text, &locked, small_hits, &p3_hits)?;
-        }
-        let fast_probe = SmallSummary {
+        let mut backend = (self.members.as_mut_slice(), limit);
+        execute_cascade(
+            &mut backend,
+            text,
+            prior_view.text(),
             ctx,
-            peak_small,
-            small_hits_empty: small_hits.is_empty(),
-            session_escalate: false,
-        };
-        if check_fast_safe_deadline(prior_view.text(), fast_probe, &cascade_cfg, || {
-            limit.check()
-        })? {
-            return Ok(None);
-        }
-        let base = self.members.get_mut(1).ok_or("missing base model")?;
-        let base_hits = base
-            .model
-            .timed(text, None, Variant::Structured, limit)?
-            .ok_or("missing model reply")?;
-        let peak_base = if p3_hits.is_empty() {
-            base.model.peak
-        } else {
-            base.model.peak.max(0.99)
-        };
-        limit.check()?;
-        let small_kind = small_hits.iter().map(|x| x.kind).reduce(strictest);
-        let base_kind = base_hits
-            .iter()
-            .chain(&p3_hits)
-            .map(|x| x.kind)
-            .reduce(strictest);
-        let mut hits = small_hits;
-        hits.extend(base_hits);
-        hits.extend(p3_hits);
-        Ok(Some((
-            Observation {
-                ctx,
-                peaks: [peak_small, peak_base],
-                kinds: [small_kind, base_kind],
-            },
-            hits,
-        )))
+            &cascade_cfg,
+            &locked,
+        )
     }
     fn decision(&self, text: &str, row: Observation, hits: &[Hit]) -> Result<Decision> {
         if matches!(
@@ -159,8 +111,8 @@ impl Chain {
     ) -> Result<(Option<Vec<Hit>>, u8)> {
         let (observed, mut hits) = if self.stage == Stage::Cascade {
             match self.collect_cascade(text, limit)? {
-                None => return Ok((Some(Vec::new()), b'F')),
-                Some(pair) => pair,
+                CascadeStep::FastSafe => return Ok((Some(Vec::new()), b'F')),
+                CascadeStep::Evaluated { observation, hits } => (observation, hits),
             }
         } else {
             self.collect_votes(text, limit)?
@@ -288,54 +240,4 @@ pub(super) fn fit(mut chain: Chain, data: &std::path::Path) -> Result<Calibratio
         rows.push((row, y));
     }
     Ok(Calibration::fit(&rows)?)
-}
-
-fn check_fast_safe_deadline(
-    text: &str,
-    probe: SmallSummary,
-    cfg: &CascadeConfig,
-    check_deadline: impl FnOnce() -> Result<()>,
-) -> Result<bool> {
-    if evaluate_fast_exit(text, probe, cfg) == CascadeDecision::FastSafe {
-        check_deadline()?;
-        Ok(true)
-    } else {
-        Ok(false)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::domain::adjudicate::Priors;
-
-    #[test]
-    fn expired_deadline_after_cascade_guards_fails_closed_never_fast_safe()
-    -> std::result::Result<(), &'static str> {
-        let priors = Priors::new()?;
-        let text = "По условиям публичной оферты возврат товара допускается в течение 14 дней.";
-        let probe = SmallSummary {
-            ctx: priors.assess(text),
-            peak_small: 0.0005,
-            small_hits_empty: true,
-            session_escalate: false,
-        };
-        let cfg = CascadeConfig {
-            t_safe_low: 0.002,
-            confidence: 0.95,
-            crc_alpha_upper: 0.0408,
-            crc_expected_risk: 0.0137,
-            cal_positives: 72,
-            cal_clean: 356,
-        };
-        let live = check_fast_safe_deadline(text, probe, &cfg, || Ok(()));
-        assert!(matches!(live, Ok(true)));
-        let expired =
-            check_fast_safe_deadline(text, probe, &cfg, || Err("request deadline".into()));
-        assert!(
-            expired.is_err(),
-            "expired deadline must fail closed, never FastSafe"
-        );
-        Ok(())
-    }
 }
