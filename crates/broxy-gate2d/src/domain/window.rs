@@ -1,5 +1,8 @@
 //! Sliding inference uses global offsets from a single untruncated encoding.
-use super::wire::{Hit, Kind};
+use super::{
+    canonview::CanonView,
+    wire::{Hit, Kind},
+};
 use broxy_ru_pii::domain::orthography::Normalized;
 use std::ops::Range;
 
@@ -38,6 +41,23 @@ pub(crate) fn project_with(
     hits: Vec<Hit>,
     resolve: Resolve,
 ) -> Result<Vec<Hit>, &'static str> {
+    project_mapped(source, view.text(), |r| view.original(r), hits, resolve)
+}
+pub(crate) fn project_canon_with(
+    source: &str,
+    view: &CanonView,
+    hits: Vec<Hit>,
+    resolve: Resolve,
+) -> Result<Vec<Hit>, &'static str> {
+    project_mapped(source, view.text(), |r| view.original(r), hits, resolve)
+}
+fn project_mapped(
+    source: &str,
+    view_text: &str,
+    map_orig: impl Fn(Range<usize>) -> Result<Range<usize>, &'static str>,
+    hits: Vec<Hit>,
+    resolve: Resolve,
+) -> Result<Vec<Hit>, &'static str> {
     let mut spans = Vec::new();
     let mut seen = std::collections::BTreeMap::new();
     for hit in hits {
@@ -50,19 +70,18 @@ pub(crate) fn project_with(
         }
         let mut cursor = 0;
         let mut found = false;
-        while let Some(tail) = view.text().get(cursor..)
+        while let Some(tail) = view_text.get(cursor..)
             && let Some(i) = tail.find(value)
         {
             found = true;
             let start = cursor + i;
-            let original = view
-                .original(start..start + value.len())
+            let original = map_orig(start..start + value.len())
                 .map_err(|_| "armored lock violation in gate2 span")?;
             spans.push((original, hit.kind));
             if spans.len() > 8192 {
                 return Err("too many spans");
             }
-            cursor = view.text().ceil_char_boundary(start + 1);
+            cursor = view_text.ceil_char_boundary(start + 1);
         }
         if !found {
             return Err("unmatched model text");

@@ -4,12 +4,16 @@ mod regions;
 mod starters;
 
 use legal::is_legal_non_person;
+pub(crate) use legal::is_statutory_public_law_conf;
 pub(crate) use names::{
-    extend_trailing_name_suffix, is_hyphen_name_suffix, is_init_surname_or_name,
-    is_patronymic_word, is_postpositive_patronymic_particle,
+    extend_trailing_name_suffix, is_hyphen_name_suffix, is_init_surname_or_name, is_inn_drug_word,
+    is_patronymic_word, is_postpositive_patronymic_particle, is_short_asian_caps,
+    is_short_asian_title,
 };
-use regions::is_geo_non_person;
-use starters::{NON_NAME_SUFFIXES, SENTENCE_STARTERS};
+pub(crate) use regions::is_geo_non_person;
+use starters::{
+    LONG_ABSTRACT_SUFFIXES_9, LONG_ADJ_SUFFIXES_8, SAFE_NON_NAME_SUFFIXES, SENTENCE_STARTERS,
+};
 
 pub(super) const ORDINARY_CONFIDENTIAL: &[&str] = &[
     "внутренний диаметр",
@@ -257,7 +261,10 @@ pub(super) const NON_PERSON_CAPS: &[&str] = &[
 ];
 
 pub(crate) fn is_non_name_morphology(low: &str) -> bool {
-    low.chars().count() >= 5 && NON_NAME_SUFFIXES.iter().any(|s| low.ends_with(s))
+    let chars = low.chars().count();
+    (chars >= 6 && SAFE_NON_NAME_SUFFIXES.iter().any(|s| low.ends_with(s)))
+        || (chars >= 9 && LONG_ABSTRACT_SUFFIXES_9.iter().any(|s| low.ends_with(s)))
+        || (chars >= 8 && LONG_ADJ_SUFFIXES_8.iter().any(|s| low.ends_with(s)))
 }
 
 /// Generic institutional or morphological non-name words safe to leave unredacted

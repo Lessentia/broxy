@@ -5,8 +5,10 @@
 
 mod guards;
 
+pub(crate) use guards::has_high_entropy_ascii_token;
 pub use guards::{
-    has_suspicious_code_text_token, has_unmasked_digit_sequence, has_unvetted_initial_cap,
+    SafeNumericKind, SafeNumericSpan, has_suspicious_code_text_token, has_unmasked_digit_sequence,
+    has_unvetted_initial_cap, safe_numeric_spans,
 };
 
 use super::{

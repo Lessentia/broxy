@@ -2,6 +2,7 @@ pub mod adjudicate;
 pub mod advice;
 pub mod audit;
 pub mod calibration;
+pub mod canonview;
 pub mod cascade;
 pub mod corpus;
 pub mod defense;
