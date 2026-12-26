@@ -1,16 +1,24 @@
 #!/usr/bin/env python3
-"""Offline unit, invariant & negative self-test suite for Track 6C (`tools/gate2_lab/wave6_ml/`).
+"""Fully standalone offline unit, invariant & negative self-test suite for Track 6C.
 
-Zero AST `assert` statements (safe under `python3 -OB`).
-Zero DeepSeek API calls, zero Colab calls, ZERO reads of `ood_audit*` or `.broxy/ood-exam-v3/`.
+Guarantees:
+- Zero AST `assert` statements (safe under `python3 -OB`).
+- Zero dependencies on the root clone (`/srv/agents/agent-home/.t3-vint/projects/broxy`),
+  external datasets, already-paid ledger/records, API keys, paid transport, or network.
+- Actively isolates `BROXY_DATA_ROOT` and canonical/external default paths to a guaranteed-
+  nonexistent directory during execution to prove self-containment.
+- Zero reads of `ood_audit*` or `.broxy/ood-exam-v3/`.
 """
 from __future__ import annotations
 
 import ast
 import datetime as dt
+import hashlib
 import json
+import shutil
 import sys
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 THIS_DIR = Path(__file__).resolve().parent
@@ -41,6 +49,38 @@ def _syn_ref(body: str) -> str:
     return "{{" + "ref:" + body + "}}"
 
 
+@contextmanager
+def _isolated_no_external_clone_env(missing_root: Path):
+    """Temporarily point all root-clone/paid-ledger module defaults to a nonexistent dir."""
+    saved: list[tuple[object, str, object]] = []
+    targets = (
+        (gen, "BROXY_DATA_ROOT", missing_root / "broxy_clone"),
+        (gen, "TRAIN_SEEDS_PATH", missing_root / "broxy_clone/train_seeds.jsonl"),
+        (gen, "MINIMIZED_FAILURES_PATH", missing_root / "broxy_clone/minimized_failures.jsonl"),
+        (gen, "CANONICAL_CAMPAIGN_DIR", missing_root / "paid_campaign_disabled"),
+        (gen, "CANONICAL_ACCEPTED_TRIPLETS_PATH", missing_root / "paid_campaign_disabled/triplets_accepted.jsonl"),
+        (gen, "SMALL_CFG_DIR", missing_root / "broxy_clone/small-input"),
+        (gen, "V3_TEACHER_ONNX", missing_root / "broxy_clone/v3/model.onnx"),
+        (ev, "BROXY_DATA_ROOT", missing_root / "broxy_clone"),
+        (ev, "RUNTIME_SO", missing_root / "broxy_clone/libonnxruntime.so"),
+        (ev, "FROZEN_R4_STUDENT_DIR", missing_root / "broxy_clone/student"),
+        (ev, "FROZEN_R4_TEACHER_DIR", missing_root / "broxy_clone/teacher"),
+        (ev, "REF_EVAL_V2_JSON", missing_root / "broxy_clone/ref_eval.json"),
+        (corp, "BROXY_DATA_ROOT", missing_root / "broxy_clone"),
+        (corp, "OOD_DIR", missing_root / "broxy_clone/ood"),
+        (exp, "BROXY_DATA_ROOT", missing_root / "broxy_clone"),
+        (exp, "SMALL_CFG_DIR", missing_root / "broxy_clone/small-input"),
+    )
+    for mod, attr, val in targets:
+        saved.append((mod, attr, getattr(mod, attr)))
+        setattr(mod, attr, val)
+    try:
+        yield
+    finally:
+        for mod, attr, old_val in saved:
+            setattr(mod, attr, old_val)
+
+
 def test_1_ast_prompt_and_open_allowlist_purity() -> dict:
     py_files = sorted(THIS_DIR.glob("*.py"))
     require(len(py_files) >= 6, f"expected >=6 python modules in wave6_ml, got {len(py_files)}")
@@ -52,13 +92,15 @@ def test_1_ast_prompt_and_open_allowlist_purity() -> dict:
     sha = gen.sha256_file(gen.PROMPT_PATH)
     require(sha == gen.APPROVED_PROMPT_6C_SHA256, f"prompt sha mismatch: {sha}")
 
-    # Verify gen_triplets_6c has ZERO dependency on check_invariants_r7 / default_protected_specs!
+    # Verify gen_triplets_6c has ZERO dependency on check_invariants_r7 / default_protected_specs
+    # and ZERO subprocess paid transport execution!
     gen_src = (THIS_DIR / "gen_triplets_6c.py").read_text(encoding="utf-8")
     require("check_invariants_r7" not in gen_src, "gen_triplets_6c must not import check_invariants_r7")
     require("default_protected_specs" not in gen_src, "gen_triplets_6c must not use default_protected_specs")
+    require("subprocess.run" not in gen_src, "closed paid campaign must not execute transport subprocesses")
 
-    # Verify explicit open allowlist excludes closed/audit paths & obsolete public4/bench-v2 paths!
-    specs = gen.build_open_decontamination_allowlist()
+    # Explicit open allowlist construction is pure path assembly (zero disk reads) and excludes closed paths
+    specs = gen.build_open_decontamination_allowlist(broxy_root=Path("/synthetic_open_root"))
     spec_paths = [str(sp.path) for sp in specs]
     for sp_s in spec_paths:
         require(not gen.FORBIDDEN_CLOSED_PATH_RE.search(sp_s), f"forbidden closed path in open allowlist: {sp_s}")
@@ -72,10 +114,40 @@ def test_1_ast_prompt_and_open_allowlist_purity() -> dict:
         "prompt_sha_verified": True,
         "open_allowlist_count": len(specs),
         "zero_closed_in_allowlist": True,
+        "zero_transport_subprocess": True,
     }
 
 
-def test_2_exact_nusd_budget_markers_and_incomplete_usage() -> dict:
+def _write_marker_v1(cdir: Path, jid: int, digest: str) -> None:
+    mdir = cdir / "markers"
+    mdir.mkdir(parents=True, exist_ok=True)
+    (mdir / f"{jid:04d}.sent").write_text(digest + "\n", encoding="utf-8")
+
+
+def _write_marker_v2(cdir: Path, jid: int, digest: str, reserved_peak_nusd: int) -> None:
+    mdir = cdir / "markers"
+    mdir.mkdir(parents=True, exist_ok=True)
+    (mdir / f"{jid:04d}.sent").write_text(
+        json.dumps({
+            "schema": "sent_marker.v2",
+            "job_id": jid,
+            "request_sha256": digest,
+            "reserved_peak_nusd": reserved_peak_nusd,
+            "max_tokens": gen.MAX_TOKENS_PER_CALL,
+        }) + "\n",
+        encoding="utf-8",
+    )
+
+
+def _write_ledger(cdir: Path, rows: list[dict]) -> None:
+    cdir.mkdir(parents=True, exist_ok=True)
+    (cdir / "ledger.jsonl").write_text(
+        "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows),
+        encoding="utf-8",
+    )
+
+
+def test_2_closed_campaign_exact_nusd_and_ledger_integrity() -> dict:
     sat = dt.datetime(2026, 12, 26, 7, 30, tzinfo=dt.timezone.utc)
     tue_peak = dt.datetime(2026, 12, 29, 7, 30, tzinfo=dt.timezone.utc)
     tue_off = dt.datetime(2026, 12, 29, 12, 30, tzinfo=dt.timezone.utc)
@@ -89,142 +161,362 @@ def test_2_exact_nusd_budget_markers_and_incomplete_usage() -> dict:
     require(c_off_n == 1000 * 3 + 200 * 150 + 1000 * 600, f"bad offpeak nUSD: {c_off_n}")
     require(c_pk_n == 2 * c_off_n, f"peak nUSD must be exact 2x offpeak: {c_pk_n} vs {c_off_n}")
 
-    sys_prompt = gen.PROMPT_PATH.read_text(encoding="utf-8")
-    jobs = gen.build_jobs()
-    allowlist = gen.build_allowlist(jobs[:6])
+    # 2a. Closed paid campaign refuses generate/pilot/execute_job/reserve without touching transport!
+    require(gen.PAID_CAMPAIGN_CLOSED is True, "paid campaign must be closed")
+    _expect_error(lambda: gen.enforce_mode_policy("generate"), "CLOSED", "close_mode_generate")
+    _expect_error(lambda: gen.enforce_mode_policy("pilot"), "CLOSED", "close_mode_pilot")
+    _expect_error(
+        lambda: gen.reserve_upper_bound_peak_nusd(b"{}", gen.MAX_TOKENS_PER_CALL),
+        "CLOSED",
+        "refuse_unprovable_reserve_for_paid_send",
+    )
 
     with tempfile.TemporaryDirectory(prefix="w6c_test_budget_") as td:
-        out = Path(td)
+        root = Path(td)
+        d0 = hashlib.sha256(b"payload-0").hexdigest()
+        d1 = hashlib.sha256(b"payload-1").hexdigest()
+        d2 = hashlib.sha256(b"payload-2").hexdigest()
+        d3 = hashlib.sha256(b"payload-3").hexdigest()
 
-        # 2a. Exact integer nano-USD pre-rounding $1.00 ceiling enforcement!
+        # 2b. Exact integer nano-USD pre-rounding $1.00 ceiling enforcement!
         _expect_error(
-            lambda: gen.DurableBudgetRunner(out / "over1", hard_cap_nusd=gen.HARD_CEILING_NUSD + 1),
+            lambda: gen.DurableBudgetRunner(root / "o1", campaign_dir=root / "c1", hard_cap_nusd=gen.HARD_CEILING_NUSD + 1),
             "exceeds $1.00",
             "hard_cap_nusd_over_1usd_by_1_nusd",
         )
-        ok_exact_1usd = gen.DurableBudgetRunner(out / "exact1", hard_cap_nusd=gen.HARD_CEILING_NUSD)
+        ok_exact_1usd = gen.DurableBudgetRunner(root / "o1", campaign_dir=root / "c1", hard_cap_nusd=gen.HARD_CEILING_NUSD)
         require(ok_exact_1usd.hard_cap_nusd == 1_000_000_000, "exact $1.00 nUSD must be allowed")
-
-        pl0 = gen.make_payload(jobs[0], sys_prompt, allowlist)
-        r0_n = gen.reserve_upper_bound_peak_nusd(pl0, gen.MAX_TOKENS_PER_CALL)
-        require(r0_n > 3_000_000, f"conservative reserve must exceed old $0.0030: {r0_n}")
-
-        # 2b. HTTP error -> pre-send sent_marker.v2 written with exact digest & reserved_peak_nusd, full reserve held, ZERO retry!
-        run_dir = out / "run_main"
-        runner = gen.DurableBudgetRunner(run_dir, hard_cap_nusd=r0_n * 3 + 500_000, target_accepted=100)
-        fail_tr = out / "fail_transport.sh"
-        fail_tr.write_text("exit 22\n", encoding="utf-8")
-        st1 = runner.execute_job(jobs[0], sys_prompt, allowlist, fail_tr)
-        require(st1 == "http_err_22", f"expected http_err_22, got {st1}")
-        require(runner.committed_failed_peak_nusd == r0_n, f"expected full reserve {r0_n}, got {runner.committed_failed_peak_nusd}")
-
-        m0_doc = json.loads((run_dir / "markers/0000.sent").read_text(encoding="utf-8"))
-        require(m0_doc["schema"] == "sent_marker.v2", f"bad marker schema: {m0_doc}")
-        require(m0_doc["reserved_peak_nusd"] == r0_n and len(m0_doc["request_sha256"]) == 64, f"bad marker content: {m0_doc}")
-
-        st1_retry = runner.execute_job(jobs[0], sys_prompt, allowlist, fail_tr)
-        require(st1_retry == "already_done_or_marked", f"failed job retried: {st1_retry}")
-
-        # 2c. Incomplete usage block -> MUST hold FULL reserve_nusd, accept 0 triplets, NEVER retry!
-        inc_resp = {
-            "id": "chatcmpl-incomplete",
-            "model": "deepseek-flash",
-            "usage": {"prompt_tokens": 500},  # Missing completion_tokens!
-            "choices": [{
-                "index": 0,
-                "finish_reason": "stop",
-                "message": {"role": "assistant", "content": '{"triplets":[]}'},
-            }],
-        }
-        inc_tr = out / "inc_transport.sh"
-        inc_tr.write_text(f"cat <<'JSON'\n{json.dumps(inc_resp)}\nJSON\n", encoding="utf-8")
-        pl1 = gen.make_payload(jobs[1], sys_prompt, allowlist)
-        r1_n = gen.reserve_upper_bound_peak_nusd(pl1, gen.MAX_TOKENS_PER_CALL)
-        st_inc = runner.execute_job(jobs[1], sys_prompt, allowlist, inc_tr)
-        require(st_inc == "incomplete_usage_reserved", f"expected incomplete_usage_reserved, got {st_inc}")
-        require(runner.committed_failed_peak_nusd == r0_n + r1_n, "incomplete usage did not hold full reserve")
-        require(runner.execute_job(jobs[1], sys_prompt, allowlist, inc_tr) == "already_done_or_marked", "incomplete job retried")
-
-        # 2d. Valid OK response with reasoning_content -> strips reasoning, 0 raw saved, settles exact nUSD!
-        ok_triplets = [
-            {
-                "p": f"Доставка по заказу № {10 + i}: [X], свяжитесь через 15 минут.",
-                "c1": f"В Республике Татарстан маршрут № {10 + i} следует по расписанию каждые 15 минут.",
-                "c2": f"Показатель складского учёта № {10 + i} по ГОСТ 7.0.97 обновлён в 14:00.",
-            }
-            for i in range(8)
-        ]
-        ok_resp = {
-            "id": "chatcmpl-test",
-            "model": "deepseek-flash",
-            "usage": {"prompt_tokens": 700, "prompt_cache_hit_tokens": 500, "prompt_cache_miss_tokens": 200, "completion_tokens": 600},
-            "choices": [{
-                "index": 0,
-                "finish_reason": "stop",
-                "message": {
-                    "role": "assistant",
-                    "reasoning_content": "SHOULD_NEVER_BE_PERSISTED_TO_DISK",
-                    "content": json.dumps({"triplets": ok_triplets}, ensure_ascii=False),
-                },
-            }],
-        }
-        ok_tr = out / "ok_transport.sh"
-        ok_tr.write_text(f"cat <<'JSON'\n{json.dumps(ok_resp, ensure_ascii=False)}\nJSON\n", encoding="utf-8")
-        st2 = runner.execute_job(jobs[2], sys_prompt, allowlist, ok_tr)
-        require(st2 == "ok" and runner.accepted_total == 8, f"expected ok + 8 accepted, got {st2}/{runner.accepted_total}")
-        for p in run_dir.rglob("*"):
-            if p.is_file():
-                txt = p.read_text(encoding="utf-8", errors="ignore")
-                require("SHOULD_NEVER_BE_PERSISTED_TO_DISK" not in txt, f"reasoning leaked in {p.name}")
-                require("chatcmpl-test" not in txt, f"raw API envelope leaked in {p.name}")
-
-        # 2e. Next job exceeds integer cap -> refused BEFORE touching transport!
-        st3 = runner.execute_job(jobs[3], sys_prompt, allowlist, ok_tr)
-        require(st3 == "budget_cap_reached", f"expected budget_cap_reached, got {st3}")
-
-        # 2f. Crash recovery: valid orphan sent_marker.v2 reserves exact nUSD; ambiguous legacy marker FAILS CLOSED!
-        rec_dir = out / "recover_v2"
-        (rec_dir / "markers").mkdir(parents=True)
-        (rec_dir / "markers/0004.sent").write_text(
-            json.dumps({
-                "schema": "sent_marker.v2",
-                "job_id": 4,
-                "request_sha256": "a" * 64,
-                "reserved_peak_nusd": 3_456_789,
-                "max_tokens": 2000,
-            }),
-            encoding="utf-8",
-        )
-        r_v2 = gen.DurableBudgetRunner(rec_dir, hard_cap_nusd=10_000_000)
-        require(r_v2.committed_failed_peak_nusd == 3_456_789 and 4 in r_v2.completed_jobs, "orphan v2 exact reserve failed")
-
-        amb_dir = out / "recover_legacy_ambiguous"
-        (amb_dir / "markers").mkdir(parents=True)
-        (amb_dir / "markers/0005.sent").write_text("b" * 64, encoding="utf-8")
         _expect_error(
-            lambda: gen.DurableBudgetRunner(amb_dir, hard_cap_nusd=10_000_000, strict_markers=True),
+            lambda: ok_exact_1usd.execute_job({}, "", {}, root / "nonexistent_transport.sh"),
+            "CLOSED",
+            "execute_job_closed_no_transport",
+        )
+
+        # 2c. Legacy float rounding inaccuracy -> MUST recompute exact integer nUSD from verified usage!
+        # Construct synthetic 2-row campaign whose total tokens equal (305280 hit, 256511 miss, 383803 comp)
+        # while deliberately injecting drifted legacy `actual_peak_usd` / `actual_tier_usd` floats!
+        c_leg = root / "camp_legacy_rounding"
+        _write_marker_v1(c_leg, 0, d0)
+        _write_marker_v1(c_leg, 1, d1)
+        _write_ledger(
+            c_leg,
+            [
+                {
+                    "job_id": 0,
+                    "request_sha256": d0,
+                    "status": "ok",
+                    "tier_at_call": "offpeak",
+                    "reserved_peak_usd": 0.300000,
+                    "actual_peak_usd": 0.250001,  # Deliberately drifted float!
+                    "actual_tier_usd": 0.125005,  # Deliberately drifted float!
+                    "accepted_count": 8,
+                    "stratum": "regional_clean",
+                    "usage": {
+                        "prompt_tokens": 250000,
+                        "prompt_cache_hit_tokens": 150000,
+                        "prompt_cache_miss_tokens": 100000,
+                        "completion_tokens": 180000,
+                    },
+                },
+                {
+                    "job_id": 1,
+                    "request_sha256": d1,
+                    "status": "ok",
+                    "tier_at_call": "offpeak",
+                    "reserved_peak_usd": 0.400000,
+                    "actual_peak_usd": 0.289350,  # Sum = 0.539351 (+2420 nUSD drift vs exact!)
+                    "actual_tier_usd": 0.144677,  # Sum = 0.269682 (+7710 nUSD drift vs exact!)
+                    "accepted_count": 8,
+                    "stratum": "icd10_plus_ref",
+                    "usage": {
+                        "prompt_tokens": 311791,
+                        "prompt_cache_hit_tokens": 155280,
+                        "prompt_cache_miss_tokens": 156511,
+                        "completion_tokens": 203803,
+                    },
+                },
+            ],
+        )
+        aud = gen.audit_campaign_ledger_readonly(c_leg)
+        require(aud["settled_peak_nusd"] == 539_348_580, f"bad exact peak nUSD: {aud['settled_peak_nusd']}")
+        require(aud["settled_offpeak_nusd"] == 269_674_290, f"bad exact offpeak nUSD: {aud['settled_offpeak_nusd']}")
+        require(aud["settled_tier_nusd"] == 269_674_290, f"bad exact tier nUSD: {aud['settled_tier_nusd']}")
+        require(aud["legacy_float_peak_sum_drift_nusd"] == 2420, f"expected +2420 drift: {aud}")
+        require(not (c_leg / "budget_summary.json").exists(), "read-only audit must not write budget_summary.json")
+
+        # 2d. Different --out-dir sharing the SAME canonical campaign_dir cannot bypass spend or job/digest registry!
+        r_out_a = gen.DurableBudgetRunner(root / "derived_dir_a", campaign_dir=c_leg, require_ledger=True)
+        r_out_b = gen.DurableBudgetRunner(root / "derived_dir_b", campaign_dir=c_leg, require_ledger=True)
+        require(
+            r_out_a.total_committed_peak_nusd() == r_out_b.total_committed_peak_nusd() == 539_348_580,
+            "different out_dir must share identical canonical campaign totals",
+        )
+        require(r_out_a.completed_jobs == r_out_b.completed_jobs == {0, 1}, "completed_jobs diverged across out_dir")
+        # Same job_id + same digest -> already_done_or_marked
+        require(r_out_b.check_job_identity_and_budget(0, d0, 3_500_000) == "already_done_or_marked", "expected already_done")
+        # Same job_id + DIFFERENT digest -> FAIL CLOSED!
+        _expect_error(
+            lambda: r_out_b.check_job_identity_and_budget(0, d2, 3_500_000),
+            "payload digest mismatch for existing job_id=0",
+            "same_job_id_different_digest_rejected",
+        )
+        # NEW job_id + SAME digest -> FAIL CLOSED!
+        _expect_error(
+            lambda: r_out_b.check_job_identity_and_budget(99, d0, 3_500_000),
+            "duplicate request_sha256",
+            "new_job_id_same_digest_rejected",
+        )
+        # Budget cap hit under shared registry -> budget_cap_reached!
+        r_tight = gen.DurableBudgetRunner(root / "derived_tight", campaign_dir=c_leg, hard_cap_nusd=540_000_000, require_ledger=True)
+        require(r_tight.check_job_identity_and_budget(2, d2, 1_000_000) == "budget_cap_reached", "cap check failed")
+
+        # 2e. Concurrent launch lock (`fcntl.flock`) refuses second holder!
+        def _acquire_second_lock() -> None:
+            with r_out_b.exclusive_campaign_lock():
+                pass
+
+        with r_out_a.exclusive_campaign_lock():
+            _expect_error(
+                _acquire_second_lock,
+                "concurrent campaign launch refused",
+                "concurrent_launch_flock_rejected",
+            )
+
+        # 2f. Missing or empty ledger.jsonl -> FAIL CLOSED (cannot reset spend via deleted/empty ledger or default dir)!
+        _expect_error(
+            lambda: gen.DurableBudgetRunner(root / "o_default_canon"),
+            "missing or empty ledger.jsonl",
+            "default_canonical_dir_missing_ledger_rejected",
+        )
+        c_empty_req = root / "camp_empty_req"
+        c_empty_req.mkdir()
+        _expect_error(
+            lambda: gen.DurableBudgetRunner(root / "o_req", campaign_dir=c_empty_req, require_ledger=True),
+            "missing or empty ledger.jsonl",
+            "require_ledger_empty_dir_rejected",
+        )
+        c_missing = root / "camp_missing_ledger"
+        _write_marker_v1(c_missing, 0, d0)
+        _expect_error(
+            lambda: gen.DurableBudgetRunner(root / "o_miss", campaign_dir=c_missing),
+            "missing or empty ledger.jsonl",
+            "missing_ledger_with_markers_rejected",
+        )
+        (c_missing / "ledger.jsonl").write_text("", encoding="utf-8")
+        _expect_error(
+            lambda: gen.DurableBudgetRunner(root / "o_empty", campaign_dir=c_missing),
+            "missing or empty ledger.jsonl",
+            "empty_ledger_with_markers_rejected",
+        )
+        c_sibling = root / "camp_sibling_only"
+        c_sibling.mkdir()
+        (c_sibling / "triplets_accepted.jsonl").write_text("{}\n", encoding="utf-8")
+        _expect_error(
+            lambda: gen.DurableBudgetRunner(root / "o_sib", campaign_dir=c_sibling),
+            "missing or empty ledger.jsonl",
+            "missing_ledger_with_accepted_triplets_rejected",
+        )
+
+        # 2g. Marker-vs-ledger digest mismatch, duplicate job_id, duplicate digest in ledger -> ALL FAIL CLOSED!
+        c_mm = root / "camp_marker_mismatch"
+        _write_marker_v1(c_mm, 0, d1)
+        _write_ledger(c_mm, [{
+            "job_id": 0, "request_sha256": d0, "status": "ok", "tier_at_call": "offpeak",
+            "reserved_peak_nusd": 3_500_000, "accepted_count": 1,
+            "usage": {"prompt_tokens": 100, "prompt_cache_hit_tokens": 0, "prompt_cache_miss_tokens": 100, "completion_tokens": 50},
+        }])
+        _expect_error(
+            lambda: gen.audit_campaign_ledger_readonly(c_mm),
+            "marker/ledger request_sha256 mismatch",
+            "marker_vs_ledger_digest_mismatch",
+        )
+
+        c_dup_d = root / "camp_dup_digest"
+        _write_marker_v1(c_dup_d, 0, d0)
+        _write_marker_v1(c_dup_d, 1, d0)
+        _write_ledger(c_dup_d, [
+            {"job_id": 0, "request_sha256": d0, "status": "http_err_500", "tier_at_call": "offpeak", "reserved_peak_nusd": 3_500_000},
+            {"job_id": 1, "request_sha256": d0, "status": "http_err_500", "tier_at_call": "offpeak", "reserved_peak_nusd": 3_500_000},
+        ])
+        _expect_error(
+            lambda: gen.audit_campaign_ledger_readonly(c_dup_d),
+            "duplicate request_sha256",
+            "ledger_duplicate_digest_rejected",
+        )
+
+        # 2h. Incomplete usage (EVEN WITH legacy status=="ok"!) AND overrun above original reserve retained after restart!
+        c_inc_over = root / "camp_incomplete_and_overrun"
+        d4 = hashlib.sha256(b"payload-4").hexdigest()
+        # Job 0: legacy status=="ok" but INCOMPLETE usage (missing completion_tokens) -> MUST hold full reserve 3_500_000!
+        # Job 1: status=="incomplete_usage_reserved", reserve=3_000_000, partial usage -> 5_100_000 > known_actual 4_200_000 > reserve!
+        # Job 2: status=="ok" with verified complete usage exceeding initial reserve (reserve=3_000_000, actual exact=4_950_000)!
+        # Job 3: status=="incomplete_usage_reserved", reserve=3_000_000, empty usage={}, actual_peak_nusd=4_400_000 > reserve!
+        # Job 4: orphan sent_marker.v2 with reserve=3_456_789!
+        _write_marker_v2(c_inc_over, 0, d0, 3_500_000)
+        _write_marker_v2(c_inc_over, 1, d1, 3_000_000)
+        _write_marker_v2(c_inc_over, 2, d2, 3_000_000)
+        _write_marker_v2(c_inc_over, 3, d3, 3_000_000)
+        _write_marker_v2(c_inc_over, 4, d4, 3_456_789)
+        _write_ledger(c_inc_over, [
+            {
+                "job_id": 0,
+                "request_sha256": d0,
+                "status": "ok",  # Legacy "ok" with incomplete usage!
+                "tier_at_call": "offpeak",
+                "reserved_peak_nusd": 3_500_000,
+                "accepted_count": 8,
+                "usage": {"prompt_tokens": 500},  # Missing completion_tokens!
+            },
+            {
+                "job_id": 1,
+                "request_sha256": d1,
+                "status": "incomplete_usage_reserved",
+                "usage_complete": False,
+                "tier_at_call": "peak",
+                "reserved_peak_nusd": 3_000_000,
+                "actual_peak_nusd": 4_200_000,
+                "usage": {"prompt_tokens": 1000, "prompt_cache_hit_tokens": 0, "completion_tokens": 4000},  # partial = 1000*300 + 4000*1200 = 5_100_000!
+            },
+            {
+                "job_id": 2,
+                "request_sha256": d2,
+                "status": "ok",
+                "tier_at_call": "peak",
+                "reserved_peak_nusd": 3_000_000,
+                "accepted_count": 8,
+                "usage": {"prompt_tokens": 500, "prompt_cache_hit_tokens": 0, "prompt_cache_miss_tokens": 500, "completion_tokens": 4000},  # exact = 500*300 + 4000*1200 = 4_950_000 > reserve!
+            },
+            {
+                "job_id": 3,
+                "request_sha256": d3,
+                "status": "incomplete_usage_reserved",
+                "usage_complete": False,
+                "tier_at_call": "offpeak",
+                "reserved_peak_nusd": 3_000_000,
+                "actual_peak_nusd": 4_400_000,
+                "usage": {},
+            },
+        ])
+        r_load1 = gen.DurableBudgetRunner(root / "o_r1", campaign_dir=c_inc_over, require_ledger=True)
+        r_load2 = gen.DurableBudgetRunner(root / "o_r2", campaign_dir=c_inc_over, require_ledger=True)
+        aud_io = gen.audit_campaign_ledger_readonly(c_inc_over)
+
+        exp_settled_peak = 4_950_000
+        exp_failed_peak = 3_500_000 + 5_100_000 + 4_400_000 + 3_456_789  # Job0 + Job1 overrun + Job3 known_actual overrun + Job4 orphan v2!
+        exp_total_peak = exp_settled_peak + exp_failed_peak
+        require(aud_io["incomplete_ok_records"] == 1, f"expected 1 incomplete_ok_record: {aud_io}")
+        require(aud_io["overrun_above_reserve_records"] == 3, f"expected 3 overrun records: {aud_io}")
+        require(r_load1.settled_peak_nusd == exp_settled_peak, f"settled mismatch: {r_load1.settled_peak_nusd} != {exp_settled_peak}")
+        require(r_load1.committed_failed_peak_nusd == exp_failed_peak, f"failed mismatch: {r_load1.committed_failed_peak_nusd} != {exp_failed_peak}")
+        require(r_load1.total_committed_peak_nusd() == exp_total_peak, f"total mismatch: {r_load1.total_committed_peak_nusd()} != {exp_total_peak}")
+        # Reload idempotency: accounting unchanged across restarts!
+        require(
+            (r_load1.settled_peak_nusd, r_load1.settled_tier_nusd, r_load1.committed_failed_peak_nusd, r_load1.completed_jobs, r_load1.job_to_digest)
+            == (r_load2.settled_peak_nusd, r_load2.settled_tier_nusd, r_load2.committed_failed_peak_nusd, r_load2.completed_jobs, r_load2.job_to_digest),
+            "accounting drifted across restart/reload",
+        )
+        require(r_load1.total_committed_peak_nusd() == aud_io["total_worst_case_peak_nusd"], "runner vs readonly audit mismatch")
+
+        # Legacy "ok" with incomplete usage AND missing reserve -> FAIL CLOSED!
+        c_amb_ok = root / "camp_amb_ok"
+        _write_marker_v1(c_amb_ok, 0, d0)
+        _write_ledger(c_amb_ok, [{
+            "job_id": 0, "request_sha256": d0, "status": "ok", "tier_at_call": "offpeak",
+            "usage": {"prompt_tokens": 500},
+        }])
+        _expect_error(
+            lambda: gen.audit_campaign_ledger_readonly(c_amb_ok),
+            "ambiguous ledger record",
+            "incomplete_ok_missing_reserve_fails_closed",
+        )
+
+        # Ambiguous legacy orphan marker fails closed under strict_markers=True!
+        c_amb_m = root / "camp_amb_marker"
+        _write_marker_v1(c_amb_m, 0, d0)
+        _write_marker_v1(c_amb_m, 1, d1)
+        _write_ledger(c_amb_m, [{
+            "job_id": 0, "request_sha256": d0, "status": "http_err_500", "tier_at_call": "offpeak",
+            "reserved_peak_nusd": 3_500_000,
+        }])
+        _expect_error(
+            lambda: gen.DurableBudgetRunner(root / "o_amb", campaign_dir=c_amb_m, strict_markers=True),
             "ambiguous/legacy orphan marker",
             "reject_ambiguous_legacy_marker",
         )
-        r_leg = gen.DurableBudgetRunner(amb_dir, hard_cap_nusd=10_000_000, strict_markers=False)
+        r_leg_fb = gen.DurableBudgetRunner(root / "o_amb2", campaign_dir=c_amb_m, strict_markers=False)
         require(
-            r_leg.committed_failed_peak_nusd == gen.LEGACY_AMBIGUOUS_ORPHAN_UPPER_NUSD and 5 in r_leg.completed_jobs,
-            f"legacy fallback must hold conservative upper bound: {r_leg.committed_failed_peak_nusd}",
+            r_leg_fb.committed_failed_peak_nusd == 3_500_000 + gen.LEGACY_AMBIGUOUS_ORPHAN_UPPER_NUSD and 1 in r_leg_fb.completed_jobs,
+            f"legacy fallback must hold conservative upper bound: {r_leg_fb.committed_failed_peak_nusd}",
         )
 
+    # 2i. Pure in-memory parser test (ZERO transport/network): strips reasoning & flags incomplete usage!
+    jobs = gen.build_jobs()
+    ok_triplets = [
+        {
+            "p": f"Доставка по заказу № {10 + i}: [X], свяжитесь через 15 минут.",
+            "c1": f"В Республике Татарстан маршрут № {10 + i} следует по расписанию каждые 15 минут.",
+            "c2": f"Показатель складского учёта № {10 + i} по ГОСТ 7.0.97 обновлён в 14:00.",
+        }
+        for i in range(8)
+    ]
+    raw_ok = json.dumps({
+        "id": "chatcmpl-inmem",
+        "usage": {"prompt_tokens": 700, "prompt_cache_hit_tokens": 500, "prompt_cache_miss_tokens": 200, "completion_tokens": 600},
+        "choices": [{"finish_reason": "stop", "message": {
+            "reasoning_content": "NEVER_PERSIST",
+            "content": json.dumps({"triplets": ok_triplets}, ensure_ascii=False),
+        }}],
+    }, ensure_ascii=False).encode("utf-8")
+    acc, _rej, u_ok, comp_ok, _fr, rc_chars = gen.parse_api_response_in_memory(raw_ok, jobs[0])
+    require(len(acc) == 8 and comp_ok is True and rc_chars == len("NEVER_PERSIST"), "in-memory parser ok case failed")
+    require("NEVER_PERSIST" not in json.dumps(acc, ensure_ascii=False), "reasoning leaked into rendered triplets")
+    require(u_ok["prompt_cache_hit_tokens"] == 500 and u_ok["completion_tokens"] == 600, "usage parse mismatch")
+
+    raw_inc = json.dumps({
+        "id": "chatcmpl-inc",
+        "usage": {"prompt_tokens": 500},
+        "choices": [{"finish_reason": "stop", "message": {"content": '{"triplets":[]}'}}],
+    }).encode("utf-8")
+    _acc2, _rej2, _u2, comp_inc, _fr2, _rc2 = gen.parse_api_response_in_memory(raw_inc, jobs[0])
+    require(comp_inc is False, "incomplete usage must return usage_complete=False")
+
     return {
-        "exact_nusd_ok": True,
-        "incomplete_usage_holds_full_reserve": True,
-        "sent_marker_v2_and_ambiguous_reject_ok": True,
-        "zero_raw_response_or_reasoning_saved": True,
+        "paid_campaign_closed_enforced": True,
+        "exact_nusd_recomputed_from_usage": True,
+        "shared_canonical_registry_across_out_dir": True,
+        "missing_ledger_and_concurrent_lock_rejected": True,
+        "job_id_and_digest_mismatch_rejected": True,
+        "incomplete_ok_and_overrun_retained_across_reload": True,
     }
 
 
 def test_3_outbound_zero_pii_and_honest_provenance() -> dict:
     sys_prompt = gen.PROMPT_PATH.read_text(encoding="utf-8")
     jobs = gen.build_jobs()
-    fgrams, fneedles = gen.load_forbidden_reference_grams()
     lvals = gen.all_local_slot_values()
+
+    # Strictly synthetic fixtures in $TMPDIR — ZERO reads from root clone!
+    with tempfile.TemporaryDirectory(prefix="w6c_test_outbound_") as td:
+        tdir = Path(td)
+        syn_seeds = tdir / "train_seeds.jsonl"
+        syn_min = tdir / "minimized_failures.jsonl"
+        syn_seeds.write_text(
+            json.dumps({"domain": "medical", "doc_id": "syn-d1", "id": "syn-s1", "text": "Синтетическая запрещённая фраза обучающего корпуса номер семь"}, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        syn_min.write_text(
+            json.dumps({
+                "original_text": f"Повторный прием {_syn_ref('pii_deadbeef')}: I48.0 фибрилляция предсердий",
+                "minimized_text": f"{_syn_ref('pii_deadbeef')} I48.0 фибрилляция предсердий",
+                "needle": "фибрилляция предсердий",
+            }, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        fgrams, fneedles = gen.load_forbidden_reference_grams(
+            train_seeds_path=syn_seeds,
+            minimized_failures_path=syn_min,
+        )
+
     allowlist = gen.build_allowlist(
         jobs,
         forbidden_grams=fgrams,
@@ -263,15 +555,25 @@ def test_3_outbound_zero_pii_and_honest_provenance() -> dict:
     )
     _expect_error(
         lambda: gen.validate_outbound_text(
+            "Тест [X] Синтетическая запрещённая фраза обучающего корпуса номер семь",
+            label="test",
+            forbidden_grams=fgrams,
+            forbidden_needles=fneedles,
+        ),
+        "overlaps forbidden local corpus",
+        "outbound_synthetic_seed_copy",
+    )
+    _expect_error(
+        lambda: gen.validate_outbound_text(
             f"Тест [X] Повторный прием {_syn_ref('pii_deadbeef')}: I48.0 фибрилляция предсердий",
             label="test",
             forbidden_grams=fgrams,
             forbidden_needles=fneedles,
         ),
         "violation",
-        "outbound_minimized_copy",
+        "outbound_synthetic_minimized_copy",
     )
-    return {"allowlisted_frames": len(allowlist), "honest_provenance_ok": True, "outbound_guards_ok": True}
+    return {"allowlisted_frames": len(allowlist), "honest_provenance_ok": True, "synthetic_outbound_guards_ok": True}
 
 
 def test_4_open_only_decontaminate_negative_full_test() -> dict:
@@ -281,7 +583,6 @@ def test_4_open_only_decontaminate_negative_full_test() -> dict:
         out_dir = root / "out"
         in_dir.mkdir()
 
-        # Synthetic open corpus + forbidden closed files (NEVER allowed to be opened!)
         open_corp = in_dir / "open_holdout.jsonl"
         open_corp.write_text(
             json.dumps({"text": "Уникальная фраза открытого набора номер один для проверки пересечения"}, ensure_ascii=False) + "\n",
@@ -302,7 +603,6 @@ def test_4_open_only_decontaminate_negative_full_test() -> dict:
                 f"before_input_check_{bad_name}",
             )
 
-        # Create synthetic accepted triplets input (1 clean, 1 open 5-gram overlap, 1 duplicate)
         def _mk_tr(tid: str, p_txt: str, c1_txt: str, c2_txt: str) -> dict:
             return {
                 "triplet_id": tid,
@@ -324,7 +624,6 @@ def test_4_open_only_decontaminate_negative_full_test() -> dict:
         ]
         src_tr.write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in tr_list), encoding="utf-8")
 
-        # 4a. Negative: FULL decontaminate MUST refuse closed/audit paths & symlinks BEFORE load!
         for bad_path in (
             in_dir / "ood_audit.jsonl",
             in_dir / "ood_audit-pairs.jsonl",
@@ -353,7 +652,6 @@ def test_4_open_only_decontaminate_negative_full_test() -> dict:
             "full_decon_reject_symlink_to_audit",
         )
 
-        # 4b. Negative: wrong SHA-256 on open corpus fails closed!
         bad_sha_spec = gen.OpenCorpusSpec("open_bad_sha", open_corp, "jsonl_text", "f" * 64, 1)
         _expect_error(
             lambda: gen.decontaminate_and_audit_triplets(
@@ -364,7 +662,6 @@ def test_4_open_only_decontaminate_negative_full_test() -> dict:
             "full_decon_reject_sha_mismatch",
         )
 
-        # 4c. Negative: nested verify_open_only_zero_leakage refuses unlisted/closed path directly!
         _expect_error(
             lambda: gen.verify_open_only_zero_leakage(
                 [tr_list[0]["p"]],
@@ -375,7 +672,6 @@ def test_4_open_only_decontaminate_negative_full_test() -> dict:
             "nested_verify_reject_closed",
         )
 
-        # 4d. Positive: FULL end-to-end open-only decontaminate succeeds cleanly!
         good_spec = gen.OpenCorpusSpec("open_holdout", open_corp, "jsonl_text", open_sha, 1)
         rep = gen.decontaminate_and_audit_triplets(
             out_dir,
@@ -388,9 +684,9 @@ def test_4_open_only_decontaminate_negative_full_test() -> dict:
         require(rep["drop_counts"] == {"holdout_overlap": 1, "duplicate_text": 1}, f"bad drops: {rep['drop_counts']}")
         require(rep["zero_leakage_verified"]["total_5gram_overlaps"] == 0, "expected 0 post-decon overlaps")
 
-        # Verify legacy cyclic provenance was demoted and real job_id/template_family attached!
         cleaned = json.loads((out_dir / "triplets_clean.jsonl").read_text(encoding="utf-8").strip())
         require("doc_id" not in cleaned and "source_family_id" not in cleaned, "legacy cyclic doc_id not demoted")
+        require("frame_id" not in cleaned, "legacy retag must not fabricate missing frame_id")
         require(cleaned["job_id"] == 1 and cleaned["template_family"] == "regional_clean:regional_addr_vs_geo_norm", f"bad retagged provenance: {cleaned}")
 
     return {"full_decontaminate_negative_tests_ok": True, "nested_verify_negative_ok": True, "retag_provenance_ok": True}
@@ -420,7 +716,6 @@ def test_5_vmhwm_kib_failclosed_registry_and_cache_contract() -> dict:
     ok_vm = ev.enforce_vmhwm_passes_kib([490000, 512 * 1024], label="exact_512mib")
     require(ok_vm["vmhwm_kib"] == 524288 and ok_vm["pass_vmhwm_kib"] == [490000, 524288] and ok_vm["vmhwm_within_limit"], f"bad ok_vm: {ok_vm}")
 
-    # Cached phase VmHWM enforcement MUST require EXACTLY 2 passes & consistent max <= 524288 KiB!
     def _mk_lat_entry(passes_list: list[int], rec_max: int | None = None, limit_kib: int = ev.MAX_VMHWM_KIB, within: bool = True) -> dict:
         return {
             "pass_vmhwm_kib": passes_list,
@@ -471,7 +766,6 @@ def test_5_vmhwm_kib_failclosed_registry_and_cache_contract() -> dict:
     diff = ev.compute_row_diffs(base_r, cand_r, expected_registry=exp_reg)["s1"]
     require(diff["fixed_pos_count"] == 1 and diff["regressed_clean_count"] == 1, f"bad row diff: {diff}")
 
-    # Missing suite / truncated suite / duplicate ID / permuted ID / non-bool pos (1 instead of True)!
     _expect_error(lambda: ev.compute_row_diffs(base_r, {}, expected_registry=exp_reg), "suite registry mismatch", "reg_missing_suite")
     _expect_error(lambda: ev.compute_row_diffs(base_r, {"s1": [cand_r["s1"][0]]}, expected_registry=exp_reg), "row count mismatch", "reg_truncated")
     _expect_error(lambda: ev.compute_row_diffs(base_r, {"s1": [cand_r["s1"][1], cand_r["s1"][0]]}, expected_registry=exp_reg), "registry mismatch", "reg_permuted")
@@ -490,87 +784,148 @@ def test_5_vmhwm_kib_failclosed_registry_and_cache_contract() -> dict:
         "diff_duplicate_id",
     )
 
-    # 5c. Phase contract key MUST change when policy, tokenizer, or corpora SHA changes!
-    k1 = ev.build_phase_contract_key(
-        phase_name="p", code_sha="c", runtime_sha="r", gate2d_sha="g",
-        student_hashes={"model_sha256": "m", "policy_sha256": "p1", "tokenizer_sha256": "t"},
-        teacher_hashes={"model_sha256": "tm", "policy_sha256": "tp", "tokenizer_sha256": "tt"},
-        cal_cfg_sha="cal", corpora_manifest_sha="corp1", stage="cascade", no_e2_sealed=False, ort_threads=2,
-    )
-    k2 = ev.build_phase_contract_key(
-        phase_name="p", code_sha="c", runtime_sha="r", gate2d_sha="g",
-        student_hashes={"model_sha256": "m", "policy_sha256": "p2", "tokenizer_sha256": "t"},
-        teacher_hashes={"model_sha256": "tm", "policy_sha256": "tp", "tokenizer_sha256": "tt"},
-        cal_cfg_sha="cal", corpora_manifest_sha="corp1", stage="cascade", no_e2_sealed=False, ort_threads=2,
-    )
-    require(k1 != k2, "phase contract key must reflect policy SHA change")
+    # 5c. `_code_manifest_sha256` MUST include imported `r7/viterbi_r7.py` and change when it changes!
+    manifest_labels = [lbl for lbl, _ in ev.CODE_MANIFEST_PATHS]
+    require("r7/viterbi_r7.py" in manifest_labels, f"viterbi_r7.py missing from CODE_MANIFEST_PATHS: {manifest_labels}")
 
-    # 5d. Loaded content SHA MUST change on text OR gold span edits even when (suite, id, pos) stays identical!
-    s_orig = corp.Sample(id="r1", text="Текст один", gold=[(0, 5)])
-    s_text = corp.Sample(id="r1", text="Текст два", gold=[(0, 5)])
-    s_gold = corp.Sample(id="r1", text="Текст один", gold=[(0, 6)])
+    with tempfile.TemporaryDirectory(prefix="w6c_test_eval_synth_") as td:
+        sdir = Path(td)
+        vit_copy = sdir / "viterbi_r7.py"
+        shutil.copy2(ev.R7_DIR / "viterbi_r7.py", vit_copy)
+        patched_entries = tuple((lbl, vit_copy if lbl == "r7/viterbi_r7.py" else p) for lbl, p in ev.CODE_MANIFEST_PATHS)
+        cm_orig = ev._code_manifest_sha256(patched_entries)
+        require(cm_orig == ev._code_manifest_sha256(), "identical copy of viterbi_r7.py must match live code manifest")
+        vit_copy.write_text(vit_copy.read_text(encoding="utf-8") + "\n# synthetic viterbi change\n", encoding="utf-8")
+        cm_mut = ev._code_manifest_sha256(patched_entries)
+        require(cm_mut != cm_orig, "_code_manifest_sha256 must change when viterbi_r7.py changes")
 
-    def _mk_loaded(sample_e3: corp.Sample) -> dict:
-        empty: list[corp.Sample] = []
-        return {
-            "ood_cal": [],
-            "ood_cal_pairs": [],
-            "e2": {"nerel": empty, "bsl": empty, "sql": empty, "selection_sha256": "0" * 64},
-            "bsl_sql_clean": empty,
-            "e3": [sample_e3],
-            "med": empty,
-            "off": empty,
-            "public4": empty,
-            "e4": empty,
-            "e5": empty,
-            "e6": empty,
-            "e7": empty,
-            "diagonal": {"samples": empty},
-            "canary_r7_v2": empty,
-            "canary_dev": empty,
-            "canary_audit": empty,
-            "local_synthetic": {"local_synthetic_lowercase_chat_30": empty, "local_synthetic_rf_signs_16": empty},
-        }
+        # Phase contract key MUST change when policy or viterbi_r7 code manifest SHA changes!
+        k1 = ev.build_phase_contract_key(
+            phase_name="p", code_sha=cm_orig, runtime_sha="r", gate2d_sha="g",
+            student_hashes={"model_sha256": "m", "policy_sha256": "p1", "tokenizer_sha256": "t"},
+            teacher_hashes={"model_sha256": "tm", "policy_sha256": "tp", "tokenizer_sha256": "tt"},
+            cal_cfg_sha="cal", corpora_manifest_sha="corp1", stage="cascade", no_e2_sealed=False, ort_threads=2,
+        )
+        k2 = ev.build_phase_contract_key(
+            phase_name="p", code_sha=cm_orig, runtime_sha="r", gate2d_sha="g",
+            student_hashes={"model_sha256": "m", "policy_sha256": "p2", "tokenizer_sha256": "t"},
+            teacher_hashes={"model_sha256": "tm", "policy_sha256": "tp", "tokenizer_sha256": "tt"},
+            cal_cfg_sha="cal", corpora_manifest_sha="corp1", stage="cascade", no_e2_sealed=False, ort_threads=2,
+        )
+        k3 = ev.build_phase_contract_key(
+            phase_name="p", code_sha=cm_mut, runtime_sha="r", gate2d_sha="g",
+            student_hashes={"model_sha256": "m", "policy_sha256": "p1", "tokenizer_sha256": "t"},
+            teacher_hashes={"model_sha256": "tm", "policy_sha256": "tp", "tokenizer_sha256": "tt"},
+            cal_cfg_sha="cal", corpora_manifest_sha="corp1", stage="cascade", no_e2_sealed=False, ort_threads=2,
+        )
+        require(len({ev.pack(k1), ev.pack(k2), ev.pack(k3)}) == 3, "phase contract key must reflect policy and viterbi_r7 changes")
 
-    h_orig = ev.compute_loaded_content_sha256(_mk_loaded(s_orig))
-    h_text = ev.compute_loaded_content_sha256(_mk_loaded(s_text))
-    h_gold = ev.compute_loaded_content_sha256(_mk_loaded(s_gold))
-    require(len({h_orig, h_text, h_gold}) == 3, "loaded_content_sha256 must detect text and gold changes")
+        # 5d. Loaded content SHA MUST change on text OR gold span edits even when (suite, id, pos) stays identical!
+        s_orig = corp.Sample(id="r1", text="Текст один", gold=((0, 5),))
+        s_text = corp.Sample(id="r1", text="Текст два", gold=((0, 5),))
+        s_gold = corp.Sample(id="r1", text="Текст один", gold=((0, 6),))
 
-    # 5e. Refit inputs manifest MUST include BOTH cal rows.tsv AND cascade val.jsonl + calibration-clean-r4.tsv;
-    # and teacher_cal_cache_key MUST change on policy/threads/rows changes!
-    refit_m = ev._refit_cal_and_cascade_inputs_manifest()
-    refit_names = [f["name"] for f in refit_m["manifest"]["files_ordered"]]
-    require(
-        refit_names == ["cal_rows_tsv", "cascade_cal_val_jsonl", "cascade_cal_clean_r4_tsv"],
-        f"incomplete refit inputs manifest: {refit_names}",
-    )
-    tk1 = ev.build_teacher_cal_cache_key(
-        teacher_dir=ev.FROZEN_R4_TEACHER_DIR,
-        cal_tsv_path=ev.BROXY_DATA_ROOT / ".broxy/gate2-round45/cal/rows.tsv",
-        cal_rows=[(False, "clean")],
-        ort_threads=2,
-    )
-    tk2 = ev.build_teacher_cal_cache_key(
-        teacher_dir=ev.FROZEN_R4_TEACHER_DIR,
-        cal_tsv_path=ev.BROXY_DATA_ROOT / ".broxy/gate2-round45/cal/rows.tsv",
-        cal_rows=[(False, "clean")],
-        ort_threads=4,
-    )
-    tk3 = ev.build_teacher_cal_cache_key(
-        teacher_dir=ev.FROZEN_R4_TEACHER_DIR,
-        cal_tsv_path=ev.BROXY_DATA_ROOT / ".broxy/gate2-round45/cal/rows.tsv",
-        cal_rows=[(True, "clean")],
-        ort_threads=2,
-    )
-    require(tk1 != tk2 and tk1 != tk3 and "policy_sha256" in tk1["teacher"] and "code_manifest_sha256" in tk1, "weak teacher cache key")
+        def _mk_loaded(sample_e3: corp.Sample) -> dict:
+            empty: list[corp.Sample] = []
+            return {
+                "ood_cal": [],
+                "ood_cal_pairs": [],
+                "e2": {"nerel": empty, "bsl": empty, "sql": empty, "selection_sha256": "0" * 64},
+                "bsl_sql_clean": empty,
+                "e3": [sample_e3],
+                "med": empty,
+                "off": empty,
+                "public4": empty,
+                "e4": empty,
+                "e5": empty,
+                "e6": empty,
+                "e7": empty,
+                "diagonal": {"samples": empty},
+                "canary_r7_v2": empty,
+                "canary_dev": empty,
+                "canary_audit": empty,
+                "local_synthetic": {"local_synthetic_lowercase_chat_30": empty, "local_synthetic_rf_signs_16": empty},
+            }
+
+        h_orig = ev.compute_loaded_content_sha256(_mk_loaded(s_orig))
+        h_text = ev.compute_loaded_content_sha256(_mk_loaded(s_text))
+        h_gold = ev.compute_loaded_content_sha256(_mk_loaded(s_gold))
+        require(len({h_orig, h_text, h_gold}) == 3, "loaded_content_sha256 must detect text and gold changes")
+
+        # 5e. 100% synthetic $TMPDIR fixtures for refit manifest & teacher_cal_cache_key (ZERO root-clone reads!)
+        cal_tsv = sdir / "rows.tsv"
+        val_jsonl = sdir / "val.jsonl"
+        clean_r4 = sdir / "calibration-clean-r4.tsv"
+        cal_tsv.write_text("0\tЧистая синтетическая строка калибровки\n1\tЛичная синтетическая запись\n", encoding="utf-8")
+        val_jsonl.write_text(
+            json.dumps({"id": "v1", "text": "Чистая валидация каскада", "gold_spans": []}, ensure_ascii=False) + "\n"
+            + json.dumps({"id": "v2", "text": "Чувствительная запись каскада", "gold_spans": [{"kind": "person", "substring": "запись"}]}, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        clean_r4.write_text("0\tЧистый пример каскада для порога\n", encoding="utf-8")
+
+        refit_m1 = ev._refit_cal_and_cascade_inputs_manifest(
+            cal_rows_tsv=cal_tsv,
+            cascade_val_jsonl=val_jsonl,
+            cascade_clean_r4_tsv=clean_r4,
+        )
+        refit_names = [f["name"] for f in refit_m1["manifest"]["files_ordered"]]
+        require(
+            refit_names == ["cal_rows_tsv", "cascade_cal_val_jsonl", "cascade_cal_clean_r4_tsv"],
+            f"incomplete refit inputs manifest: {refit_names}",
+        )
+        # Mutating cascade clean tsv MUST change refit inputs manifest hash!
+        clean_r4.write_text("0\tИзменённый чистый пример каскада\n", encoding="utf-8")
+        refit_m2 = ev._refit_cal_and_cascade_inputs_manifest(
+            cal_rows_tsv=cal_tsv,
+            cascade_val_jsonl=val_jsonl,
+            cascade_clean_r4_tsv=clean_r4,
+        )
+        require(refit_m1["sha256"] != refit_m2["sha256"], "refit manifest must change when cascade clean tsv changes")
+        _expect_error(
+            lambda: ev._refit_cal_and_cascade_inputs_manifest(
+                cal_rows_tsv=sdir / "ood_audit.jsonl",
+                cascade_val_jsonl=val_jsonl,
+                cascade_clean_r4_tsv=clean_r4,
+            ),
+            "FORBIDDEN BLIND AUDIT PATH",
+            "refit_manifest_reject_ood_audit",
+        )
+
+        # Synthetic teacher dir in $TMPDIR
+        tdir = sdir / "synth_teacher"
+        tdir.mkdir()
+        (tdir / "model.onnx").write_bytes(b"SYNTH_TEACHER_ONNX_V1")
+        (tdir / "policy.json").write_text('{"conformal":{"safe_below":0.01}}\n', encoding="utf-8")
+        (tdir / "tokenizer.json").write_text('{"version":"1.0"}\n', encoding="utf-8")
+
+        tk1 = ev.build_teacher_cal_cache_key(
+            teacher_dir=tdir, cal_tsv_path=cal_tsv, cal_rows=[(False, "clean")], ort_threads=2, code_manifest_sha=cm_orig,
+        )
+        tk2 = ev.build_teacher_cal_cache_key(
+            teacher_dir=tdir, cal_tsv_path=cal_tsv, cal_rows=[(False, "clean")], ort_threads=4, code_manifest_sha=cm_orig,
+        )
+        tk3 = ev.build_teacher_cal_cache_key(
+            teacher_dir=tdir, cal_tsv_path=cal_tsv, cal_rows=[(True, "clean")], ort_threads=2, code_manifest_sha=cm_orig,
+        )
+        tk4 = ev.build_teacher_cal_cache_key(
+            teacher_dir=tdir, cal_tsv_path=cal_tsv, cal_rows=[(False, "clean")], ort_threads=2, code_manifest_sha=cm_mut,
+        )
+        (tdir / "policy.json").write_text('{"conformal":{"safe_below":0.02}}\n', encoding="utf-8")
+        tk5 = ev.build_teacher_cal_cache_key(
+            teacher_dir=tdir, cal_tsv_path=cal_tsv, cal_rows=[(False, "clean")], ort_threads=2, code_manifest_sha=cm_orig,
+        )
+        require(
+            len({ev.pack(tk1), ev.pack(tk2), ev.pack(tk3), ev.pack(tk4), ev.pack(tk5)}) == 5,
+            "teacher_cal_cache_key must react to threads, rows, viterbi_r7 code manifest, and teacher policy",
+        )
 
     return {
         "vmhwm_failclosed_kib_ok": True,
         "cached_latency_2pass_and_max_consistency_ok": True,
         "registry_negative_tests_ok": True,
-        "phase_contract_and_loaded_content_hash_ok": True,
-        "refit_manifest_and_teacher_key_ok": True,
+        "viterbi_r7_in_code_manifest_and_sensitive": True,
+        "synthetic_refit_manifest_and_teacher_key_ok": True,
     }
 
 
@@ -578,7 +933,6 @@ def test_6_export_stratified_cal_and_isolation() -> dict:
     require(exp.KEEP_FP32_WO_LAYERS == (5, 7), f"unexpected KEEP_FP32_WO_LAYERS: {exp.KEEP_FP32_WO_LAYERS}")
     require("/bio/MatMul" in exp.HEAD_EXCL and "/risk/Gemm_MatMul" in exp.HEAD_EXCL, f"head exclusions missing: {exp.HEAD_EXCL}")
 
-    # Prove stratified sampler fixes old stride-342 bug (32 pos / 0 clean on 10,959 interleaved [p,c1,c2] rows)!
     strata = sorted(gen.APPROVED_STRATA)
     fake_rows = []
     for i in range(3653):
@@ -610,15 +964,19 @@ def test_6_export_stratified_cal_and_isolation() -> dict:
 
 def main() -> None:
     require(not __debug__, "test_wave6_ml.py MUST be executed under `python3 -OB`!")
-    res = {
-        "test_1_ast_prompt_open_allowlist": test_1_ast_prompt_and_open_allowlist_purity(),
-        "test_2_exact_nusd_budget_and_markers": test_2_exact_nusd_budget_markers_and_incomplete_usage(),
-        "test_3_outbound_and_honest_provenance": test_3_outbound_zero_pii_and_honest_provenance(),
-        "test_4_open_decontaminate_negative": test_4_open_only_decontaminate_negative_full_test(),
-        "test_5_vmhwm_registry_contract": test_5_vmhwm_kib_failclosed_registry_and_cache_contract(),
-        "test_6_export_stratified_and_isolation": test_6_export_stratified_cal_and_isolation(),
-        "all_passed": True,
-    }
+    with tempfile.TemporaryDirectory(prefix="w6c_isolated_missing_root_") as td:
+        missing_root = Path(td) / "guaranteed_nonexistent"
+        with _isolated_no_external_clone_env(missing_root):
+            res = {
+                "standalone_without_root_clone_verified": True,
+                "test_1_ast_prompt_open_allowlist": test_1_ast_prompt_and_open_allowlist_purity(),
+                "test_2_closed_campaign_exact_nusd_and_ledger": test_2_closed_campaign_exact_nusd_and_ledger_integrity(),
+                "test_3_outbound_and_honest_provenance": test_3_outbound_zero_pii_and_honest_provenance(),
+                "test_4_open_decontaminate_negative": test_4_open_only_decontaminate_negative_full_test(),
+                "test_5_vmhwm_registry_contract": test_5_vmhwm_kib_failclosed_registry_and_cache_contract(),
+                "test_6_export_stratified_and_isolation": test_6_export_stratified_cal_and_isolation(),
+                "all_passed": True,
+            }
     print(json.dumps(res, indent=2, ensure_ascii=False))
 
 

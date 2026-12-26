@@ -31,22 +31,21 @@ from __future__ import annotations
 import argparse
 import csv
 import datetime as dt
+import fcntl
 import hashlib
 import json
 import math
 import os
 import re
-import subprocess
 import sys
 import tarfile
-import tempfile
 import threading
-import time
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass
+from decimal import Decimal, ROUND_CEILING
 from pathlib import Path
-from typing import Iterable, Mapping
+from typing import Any, Iterable, Mapping
 
 WORKTREE_ROOT = Path(__file__).resolve().parents[3]
 BROXY_DATA_ROOT = Path("/srv/agents/agent-home/.t3-vint/projects/broxy")
@@ -63,7 +62,19 @@ MINIMIZED_FAILURES_PATH = (
     BROXY_DATA_ROOT
     / ".broxy/ambitious-tests-20261225/test3_oracles_zerocot/test3a/minimized_failures.jsonl"
 )
-DEFAULT_OUT_DIR = WORKTREE_ROOT / ".broxy/wave6-ml/open-only-v2/triplets"
+# Canonical immutable paid-campaign registry (479/479 completed calls; NEVER bypassed by --out-dir!)
+CANONICAL_CAMPAIGN_DIR = WORKTREE_ROOT / ".broxy/wave6-ml/triplets"
+CANONICAL_ACCEPTED_TRIPLETS_PATH = CANONICAL_CAMPAIGN_DIR / "triplets_accepted.jsonl"
+# Separate directory strictly for derived offline outputs (decontamination reports/clean rows)
+DEFAULT_DERIVED_OUT_DIR = WORKTREE_ROOT / ".broxy/wave6-ml/open-only-v2/triplets"
+DEFAULT_OUT_DIR = DEFAULT_DERIVED_OUT_DIR
+PAID_CAMPAIGN_CLOSED = True
+PAID_CAMPAIGN_CLOSED_REASON = (
+    "FAIL-CLOSED: Wave 6C paid DeepSeek API campaign is permanently CLOSED "
+    "(479/479 calls completed in canonical registry .broxy/wave6-ml/triplets). "
+    "New paid --mode generate/--mode pilot calls and transport sends are disabled; "
+    "use --mode dry-run, --mode audit-ledger (read-only), or --mode decontaminate."
+)
 SMALL_CFG_DIR = BROXY_DATA_ROOT / ".broxy/gate2-round4/small-input"
 V3_TEACHER_ONNX = (
     BROXY_DATA_ROOT
@@ -540,15 +551,81 @@ def compute_cost_usd(usage: Mapping[str, int], *, peak: bool) -> float:
     return compute_cost_nusd(usage, peak=peak) / NUSD_PER_USD
 
 
-def reserve_upper_bound_peak_nusd(payload_bytes: bytes, max_tokens: int = MAX_TOKENS_PER_CALL) -> int:
-    """Conservative exact integer nano-USD PEAK upper bound before sending an API call."""
+def estimate_dry_run_peak_nusd(payload_bytes: bytes, max_tokens: int = MAX_TOKENS_PER_CALL) -> int:
+    """Non-binding dry-run cost estimate in exact integer nUSD (NOT a provable tokenization upper bound!).
+
+    Because DeepSeek server-side chat-template framing and exact tokenizer expansion are not
+    provably bounded by a byte heuristic (`ceil(bytes/2)` is an estimate, not an upper bound),
+    paid sending is closed rather than relying on an unprovable pre-send reserve.
+    """
     require(type(max_tokens) is int and max_tokens > 0, f"invalid max_tokens: {max_tokens!r}")
     est_in_tokens = math.ceil(len(payload_bytes) / 2.0)
     return est_in_tokens * PRICE_PEAK_MISS_NUSD_PER_TOK + max_tokens * PRICE_PEAK_OUT_NUSD_PER_TOK
 
 
-def reserve_upper_bound_peak_usd(payload_bytes: bytes, max_tokens: int = MAX_TOKENS_PER_CALL) -> float:
-    return reserve_upper_bound_peak_nusd(payload_bytes, max_tokens) / NUSD_PER_USD
+def estimate_dry_run_peak_usd(payload_bytes: bytes, max_tokens: int = MAX_TOKENS_PER_CALL) -> float:
+    return estimate_dry_run_peak_nusd(payload_bytes, max_tokens) / NUSD_PER_USD
+
+
+def reserve_upper_bound_peak_nusd(payload_bytes: bytes, max_tokens: int = MAX_TOKENS_PER_CALL) -> int:
+    """Refuse paid pre-send reservation: campaign is closed and byte heuristics are not provable bounds."""
+    _ = (payload_bytes, max_tokens)
+    raise RuntimeError(
+        PAID_CAMPAIGN_CLOSED_REASON
+        + " (No provable DeepSeek server-side input token upper bound is configured.)"
+    )
+
+
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _is_valid_sha256_hex(val: object) -> bool:
+    return isinstance(val, str) and bool(_SHA256_HEX_RE.match(val.lower()))
+
+
+def _parse_optional_nusd_field(rec: Mapping[str, Any], nusd_key: str, usd_key: str) -> int | None:
+    if nusd_key in rec and rec[nusd_key] is not None:
+        val_n = rec[nusd_key]
+        require(
+            type(val_n) is int and val_n >= 0,
+            f"corrupt integer monetary field {nusd_key}: {val_n!r}",
+        )
+        return val_n
+    if usd_key in rec and rec[usd_key] is not None:
+        val_u = rec[usd_key]
+        require(
+            isinstance(val_u, (int, float))
+            and not isinstance(val_u, bool)
+            and math.isfinite(float(val_u))
+            and float(val_u) >= 0.0,
+            f"corrupt float monetary field {usd_key}: {val_u!r}",
+        )
+        dec = Decimal(str(val_u)) * Decimal(NUSD_PER_USD)
+        return int(dec.to_integral_value(rounding=ROUND_CEILING))
+    return None
+
+
+def compute_partial_usage_lower_bound_nusd(usage_raw: object, *, peak: bool) -> int:
+    """Conservative integer nUSD lower bound from any non-negative integer fields present in usage."""
+    if not isinstance(usage_raw, dict):
+        return 0
+
+    def _nonneg(key: str) -> int:
+        val = usage_raw.get(key)
+        return val if (type(val) is int and val >= 0) else 0
+
+    pt = _nonneg("prompt_tokens")
+    hit = _nonneg("prompt_cache_hit_tokens")
+    miss = _nonneg("prompt_cache_miss_tokens")
+    comp = _nonneg("completion_tokens")
+
+    p_hit = PRICE_PEAK_HIT_NUSD_PER_TOK if peak else PRICE_OFFPEAK_HIT_NUSD_PER_TOK
+    p_miss = PRICE_PEAK_MISS_NUSD_PER_TOK if peak else PRICE_OFFPEAK_MISS_NUSD_PER_TOK
+    p_out = PRICE_PEAK_OUT_NUSD_PER_TOK if peak else PRICE_OFFPEAK_OUT_NUSD_PER_TOK
+
+    unaccounted_miss = max(0, pt - (hit + miss))
+    eff_miss = miss + unaccounted_miss
+    return hit * p_hit + eff_miss * p_miss + comp * p_out
 
 
 def validate_usage_completeness(usage_raw: object, *, content_nonempty: bool) -> tuple[dict[str, int], bool]:
@@ -1541,18 +1618,352 @@ def parse_api_response_in_memory(
     return accepted, rejects, usage, usage_complete, finish_reason, rc_chars
 
 
+def audit_campaign_ledger_readonly(
+    campaign_dir: Path = CANONICAL_CAMPAIGN_DIR,
+    *,
+    strict_markers: bool = True,
+    legacy_orphan_upper_nusd: int | None = None,
+    require_ledger: bool = True,
+    require_markers_for_ledger: bool = True,
+    allow_orphan_only_recovery: bool = False,
+) -> dict[str, Any]:
+    """Strictly READ-ONLY exact integer nUSD & digest/marker audit of a paid campaign registry.
+
+    - Writes ZERO files, creates ZERO directories, NEVER modifies `budget_summary.json` or `ledger.jsonl`.
+    - Recomputes exact integer nUSD strictly from verified `usage` token counts * tariff,
+      WITHOUT trusting legacy rounded `actual_peak_usd`/`actual_tier_usd` floats.
+    - For ANY incomplete/unverified `usage` (even with legacy `status == "ok"`) or failure /
+      `incomplete_usage_reserved`, conservatively charges `max(reserve, known_actual, partial_usage)`
+      so overruns above the original reserve are NEVER lost across restarts.
+    - Fails closed on duplicate `job_id`, duplicate `request_sha256`, marker-vs-ledger digest or
+      reserve mismatch, corrupt/ambiguous markers, or missing/empty `ledger.jsonl`.
+    """
+    cdir = Path(campaign_dir).resolve()
+    ledger_path = cdir / "ledger.jsonl"
+    markers_dir = cdir / "markers"
+    orphan_upper = (
+        LEGACY_AMBIGUOUS_ORPHAN_UPPER_NUSD
+        if legacy_orphan_upper_nusd is None
+        else int(legacy_orphan_upper_nusd)
+    )
+    require(
+        orphan_upper >= LEGACY_AMBIGUOUS_ORPHAN_UPPER_NUSD,
+        f"legacy_orphan_upper_nusd={orphan_upper} below safe upper bound {LEGACY_AMBIGUOUS_ORPHAN_UPPER_NUSD}",
+    )
+
+    settled_peak_nusd = 0
+    settled_offpeak_nusd = 0
+    settled_tier_nusd = 0
+    committed_failed_peak_nusd = 0
+    committed_failed_tier_nusd = 0
+    accepted_total = 0
+    reasoning_chars_observed = 0
+    incomplete_ok_records = 0
+    overrun_above_reserve_records = 0
+    legacy_peak_usd_sum_dec = Decimal("0")
+    legacy_tier_usd_sum_dec = Decimal("0")
+
+    completed_jobs: set[int] = set()
+    ledger_job_ids: set[int] = set()
+    job_to_digest: dict[int, str] = {}
+    digest_to_job: dict[str, int] = {}
+    job_to_reserved_nusd: dict[int, int] = {}
+    usage_totals: Counter = Counter()
+    status_counts: Counter = Counter()
+    stratum_accepted: Counter = Counter()
+    tier_counts: Counter = Counter()
+
+    has_ledger = ledger_path.is_file() and ledger_path.stat().st_size > 0
+    has_sibling_state = (
+        (cdir / "triplets_accepted.jsonl").is_file()
+        or (cdir / "budget_summary.json").is_file()
+    )
+
+    ledger_rows_count = 0
+    if has_ledger:
+        raw_lines = [ln for ln in ledger_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        if not raw_lines:
+            has_ledger = False
+        for line_no, ln in enumerate(raw_lines, start=1):
+            rec = json.loads(ln)
+            require(isinstance(rec, dict), f"corrupt non-dict ledger row at line {line_no}")
+            jid = rec.get("job_id")
+            require(type(jid) is int and jid >= 0, f"invalid job_id at ledger line {line_no}: {jid!r}")
+            raw_dig = rec.get("request_sha256")
+            require(
+                _is_valid_sha256_hex(raw_dig),
+                f"invalid request_sha256 for job_id={jid} at ledger line {line_no}: {raw_dig!r}",
+            )
+            digest = str(raw_dig).lower()
+            require(jid not in job_to_digest, f"FAIL-CLOSED duplicate job_id={jid} in ledger.jsonl")
+            require(
+                digest not in digest_to_job,
+                f"FAIL-CLOSED duplicate request_sha256={digest} in ledger.jsonl "
+                f"(jobs {digest_to_job.get(digest)} and {jid})",
+            )
+            job_to_digest[jid] = digest
+            digest_to_job[digest] = jid
+            completed_jobs.add(jid)
+            ledger_job_ids.add(jid)
+            ledger_rows_count += 1
+
+            st = rec.get("status")
+            require(isinstance(st, str) and bool(st), f"missing status for job_id={jid}")
+            tier_s = rec.get("tier_at_call")
+            require(tier_s in ("peak", "offpeak"), f"invalid tier_at_call={tier_s!r} for job_id={jid}")
+            tier_is_peak = tier_s == "peak"
+            tier_counts[tier_s] += 1
+
+            if isinstance(rec.get("actual_peak_usd"), (int, float)) and not isinstance(rec.get("actual_peak_usd"), bool):
+                legacy_peak_usd_sum_dec += Decimal(str(rec["actual_peak_usd"]))
+            if isinstance(rec.get("actual_tier_usd"), (int, float)) and not isinstance(rec.get("actual_tier_usd"), bool):
+                legacy_tier_usd_sum_dec += Decimal(str(rec["actual_tier_usd"]))
+
+            known_res_peak = _parse_optional_nusd_field(rec, "reserved_peak_nusd", "reserved_peak_usd")
+            if known_res_peak is not None:
+                job_to_reserved_nusd[jid] = known_res_peak
+            known_act_peak = _parse_optional_nusd_field(rec, "actual_peak_nusd", "actual_peak_usd")
+            known_act_tier = _parse_optional_nusd_field(rec, "actual_tier_nusd", "actual_tier_usd")
+
+            raw_usage = rec.get("usage")
+            usage_norm, usage_complete = validate_usage_completeness(
+                raw_usage,
+                content_nonempty=bool(st == "ok" or int(rec.get("accepted_count", 0) or 0) > 0),
+            )
+            explicit_usage_flag = rec.get("usage_complete")
+            if explicit_usage_flag is False:
+                usage_complete = False
+
+            if st == "ok" and usage_complete:
+                # Recompute EXACT integer nUSD strictly from verified usage * tariff (ignore legacy float drift!)
+                exact_peak = compute_cost_nusd(usage_norm, peak=True)
+                exact_offpeak = compute_cost_nusd(usage_norm, peak=False)
+                exact_tier = exact_peak if tier_is_peak else exact_offpeak
+                if "actual_peak_nusd" in rec and rec["actual_peak_nusd"] is not None:
+                    require(
+                        rec["actual_peak_nusd"] == exact_peak,
+                        f"FAIL-CLOSED job_id={jid} stored actual_peak_nusd={rec['actual_peak_nusd']} "
+                        f"!= exact usage*tariff {exact_peak}",
+                    )
+                if "actual_tier_nusd" in rec and rec["actual_tier_nusd"] is not None:
+                    require(
+                        rec["actual_tier_nusd"] == exact_tier,
+                        f"FAIL-CLOSED job_id={jid} stored actual_tier_nusd={rec['actual_tier_nusd']} "
+                        f"!= exact usage*tariff {exact_tier}",
+                    )
+                if known_res_peak is not None and exact_peak > known_res_peak:
+                    overrun_above_reserve_records += 1
+                settled_peak_nusd += exact_peak
+                settled_offpeak_nusd += exact_offpeak
+                settled_tier_nusd += exact_tier
+                status_counts["ok"] += 1
+                acc = int(rec.get("accepted_count", 0))
+                require(acc >= 0, f"negative accepted_count for job_id={jid}")
+                accepted_total += acc
+                stratum_accepted[str(rec.get("stratum", "unknown"))] += acc
+                reasoning_chars_observed += int(rec.get("reasoning_chars_discarded", 0))
+                for k in ("prompt_tokens", "prompt_cache_hit_tokens", "prompt_cache_miss_tokens", "completion_tokens"):
+                    usage_totals[k] += int(usage_norm[k])
+            else:
+                # Failed, incomplete_usage_reserved, OR legacy `status=="ok"` with incomplete/unverified usage!
+                # Conservatively retain max(reserve, known_actual, partial_usage) so overruns are NEVER lost!
+                require(
+                    known_res_peak is not None and known_res_peak > 0,
+                    f"FAIL-CLOSED ambiguous ledger record job_id={jid} status={st!r}: "
+                    "incomplete/failed record lacks reserved_peak_nusd",
+                )
+                partial_peak = compute_partial_usage_lower_bound_nusd(raw_usage, peak=True)
+                partial_tier = compute_partial_usage_lower_bound_nusd(raw_usage, peak=tier_is_peak)
+                peak_candidates = [known_res_peak, partial_peak]
+                if known_act_peak is not None:
+                    peak_candidates.append(known_act_peak)
+                if known_act_tier is not None:
+                    peak_candidates.append(known_act_tier)
+                charged_peak = max(peak_candidates)
+                tier_candidates = [known_res_peak, partial_tier]
+                if known_act_tier is not None:
+                    tier_candidates.append(known_act_tier)
+                charged_tier = max(tier_candidates)
+                if charged_peak > known_res_peak:
+                    overrun_above_reserve_records += 1
+                committed_failed_peak_nusd += charged_peak
+                committed_failed_tier_nusd += charged_tier
+                if st == "ok":
+                    incomplete_ok_records += 1
+                    status_counts["ok_incomplete_usage_reserved"] += 1
+                else:
+                    status_counts[st] += 1
+
+    # Inspect all `.sent` markers and cross-check digests & reserves against ledger
+    marker_files = sorted(markers_dir.glob("*.sent")) if markers_dir.is_dir() else []
+    marker_job_ids: set[int] = set()
+    orphan_markers: list[tuple[int, str, str, int | None]] = []
+    for mp in marker_files:
+        require(mp.stem.isdigit(), f"FAIL-CLOSED non-numeric marker filename: {mp.name}")
+        jid = int(mp.stem)
+        require(jid not in marker_job_ids, f"FAIL-CLOSED duplicate marker job_id={jid}: {mp.name}")
+        marker_job_ids.add(jid)
+        raw_txt = mp.read_text(encoding="utf-8", errors="replace").strip()
+        marker_digest: str | None = None
+        marker_reserve: int | None = None
+        if raw_txt.startswith("{"):
+            try:
+                mobj = json.loads(raw_txt)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"FAIL-CLOSED corrupt JSON marker {mp.name}") from exc
+            require(
+                isinstance(mobj, dict)
+                and mobj.get("schema") == "sent_marker.v2"
+                and type(mobj.get("job_id")) is int
+                and mobj["job_id"] == jid
+                and _is_valid_sha256_hex(mobj.get("request_sha256"))
+                and type(mobj.get("reserved_peak_nusd")) is int
+                and mobj["reserved_peak_nusd"] > 0,
+                f"FAIL-CLOSED invalid sent_marker.v2 fields in {mp.name}",
+            )
+            marker_digest = str(mobj["request_sha256"]).lower()
+            marker_reserve = int(mobj["reserved_peak_nusd"])
+        elif _is_valid_sha256_hex(raw_txt):
+            marker_digest = raw_txt.lower()
+            marker_reserve = None
+        else:
+            raise ValueError(f"FAIL-CLOSED corrupt/unrecognized marker {mp.name}")
+
+        if jid in job_to_digest:
+            require(
+                marker_digest == job_to_digest[jid],
+                f"FAIL-CLOSED marker/ledger request_sha256 mismatch for job_id={jid}: "
+                f"marker={marker_digest} != ledger={job_to_digest[jid]}",
+            )
+            if marker_reserve is not None and jid in job_to_reserved_nusd:
+                require(
+                    marker_reserve == job_to_reserved_nusd[jid],
+                    f"FAIL-CLOSED marker/ledger reserved_peak_nusd mismatch for job_id={jid}: "
+                    f"marker={marker_reserve} != ledger={job_to_reserved_nusd[jid]}",
+                )
+        else:
+            require(
+                marker_digest not in digest_to_job,
+                f"FAIL-CLOSED orphan marker {mp.name} duplicates request_sha256 of job_id={digest_to_job.get(marker_digest)}",
+            )
+            orphan_markers.append((jid, mp.name, marker_digest, marker_reserve))
+
+    # Block ledger-deletion/truncation budget reset attacks!
+    if not has_ledger:
+        if require_ledger:
+            raise ValueError(f"FAIL-CLOSED missing or empty ledger.jsonl in {cdir}")
+        if has_sibling_state:
+            raise ValueError(
+                f"FAIL-CLOSED missing or empty ledger.jsonl while campaign outputs exist in {cdir} "
+                "(refusing budget reset)"
+            )
+        if orphan_markers and not allow_orphan_only_recovery:
+            raise ValueError(
+                f"FAIL-CLOSED missing or empty ledger.jsonl while {len(orphan_markers)} markers exist in {cdir} "
+                "(refusing budget reset)"
+            )
+
+    for jid, mname, mdigest, mres in orphan_markers:
+        require(
+            mdigest not in digest_to_job,
+            f"FAIL-CLOSED duplicate orphan marker digest in {mname} (already job_id={digest_to_job.get(mdigest)})",
+        )
+        if mres is not None:
+            completed_jobs.add(jid)
+            job_to_digest[jid] = mdigest
+            digest_to_job[mdigest] = jid
+            status_counts["orphan_sent_reserved_no_retry"] += 1
+            committed_failed_peak_nusd += mres
+            committed_failed_tier_nusd += mres
+        elif strict_markers:
+            raise ValueError(
+                f"FAIL-CLOSED ambiguous/legacy orphan marker {mname} lacks exact reserved_peak_nusd; "
+                "refusing to guess or retry"
+            )
+        else:
+            completed_jobs.add(jid)
+            job_to_digest[jid] = mdigest
+            digest_to_job[mdigest] = jid
+            status_counts["orphan_legacy_upper_bound_no_retry"] += 1
+            committed_failed_peak_nusd += orphan_upper
+            committed_failed_tier_nusd += orphan_upper
+
+    if require_markers_for_ledger and ledger_job_ids:
+        missing_markers = sorted(ledger_job_ids - marker_job_ids)
+        require(
+            not missing_markers,
+            f"FAIL-CLOSED ledger jobs missing corresponding .sent markers: {missing_markers[:10]}",
+        )
+
+    total_worst_peak_nusd = settled_peak_nusd + committed_failed_peak_nusd
+    require(
+        total_worst_peak_nusd <= HARD_CEILING_NUSD,
+        f"FAIL-CLOSED loaded spend {total_worst_peak_nusd} nUSD exceeds $1.00 ({HARD_CEILING_NUSD} nUSD) ceiling!",
+    )
+
+    legacy_peak_nusd_rounded = int((legacy_peak_usd_sum_dec * Decimal(NUSD_PER_USD)).to_integral_value())
+    legacy_tier_nusd_rounded = int((legacy_tier_usd_sum_dec * Decimal(NUSD_PER_USD)).to_integral_value())
+
+    return {
+        "read_only": True,
+        "paid_campaign_closed": PAID_CAMPAIGN_CLOSED,
+        "campaign_dir": str(cdir),
+        "ledger_rows": ledger_rows_count,
+        "markers_count": len(marker_files),
+        "orphan_markers_count": len(orphan_markers),
+        "unique_jobs": len(completed_jobs),
+        "unique_request_digests": len(digest_to_job),
+        "marker_digest_mismatches": 0,
+        "incomplete_ok_records": incomplete_ok_records,
+        "overrun_above_reserve_records": overrun_above_reserve_records,
+        "settled_peak_nusd": settled_peak_nusd,
+        "settled_offpeak_nusd": settled_offpeak_nusd,
+        "settled_tier_nusd": settled_tier_nusd,
+        "committed_failed_peak_nusd": committed_failed_peak_nusd,
+        "committed_failed_tier_nusd": committed_failed_tier_nusd,
+        "total_worst_case_peak_nusd": total_worst_peak_nusd,
+        "settled_peak_usd_exact": f"{Decimal(settled_peak_nusd) / Decimal(NUSD_PER_USD):.9f}",
+        "settled_offpeak_usd_exact": f"{Decimal(settled_offpeak_nusd) / Decimal(NUSD_PER_USD):.9f}",
+        "settled_tier_usd_exact": f"{Decimal(settled_tier_nusd) / Decimal(NUSD_PER_USD):.9f}",
+        "total_worst_case_peak_usd_exact": f"{Decimal(total_worst_peak_nusd) / Decimal(NUSD_PER_USD):.9f}",
+        "legacy_float_peak_sum_drift_nusd": legacy_peak_nusd_rounded - settled_peak_nusd,
+        "legacy_float_tier_sum_drift_nusd": legacy_tier_nusd_rounded - settled_tier_nusd,
+        "accepted_triplets": accepted_total,
+        "accepted_by_stratum": dict(sorted(stratum_accepted.items())),
+        "status_counts": dict(sorted(status_counts.items())),
+        "tier_counts": dict(sorted(tier_counts.items())),
+        "usage_totals": dict(sorted(usage_totals.items())),
+        "reasoning_chars_observed_and_discarded": reasoning_chars_observed,
+        "_internal": {
+            "completed_jobs": completed_jobs,
+            "job_to_digest": job_to_digest,
+            "digest_to_job": digest_to_job,
+        },
+    }
+
+
 class DurableBudgetRunner:
-    """Thread-safe exact integer nano-USD pre-request reservation & zero-retry durable ledger."""
+    """Exact integer nano-USD canonical campaign ledger verifier & closed-campaign guard.
+
+    Decouples derived output directory (`out_dir`) from the single canonical immutable
+    campaign registry (`campaign_dir`, default `.broxy/wave6-ml/triplets`), tracks ALL
+    `(job_id, request_sha256)` pairs, locks against concurrent launches via `fcntl.flock`,
+    and permanently refuses new paid API transport calls (`PAID_CAMPAIGN_CLOSED = True`).
+    """
 
     def __init__(
         self,
-        out_dir: Path,
+        out_dir: Path | None = None,
         *,
+        campaign_dir: Path | None = None,
         hard_cap_usd: float | None = None,
         hard_cap_nusd: int | None = None,
         target_accepted: int = 3600,
         strict_markers: bool = True,
         legacy_orphan_upper_nusd: int | None = None,
+        require_ledger: bool = False,
+        require_markers_for_ledger: bool = True,
+        allow_orphan_only_recovery: bool = False,
     ) -> None:
         if hard_cap_nusd is not None:
             require(
@@ -1572,15 +1983,22 @@ class DurableBudgetRunner:
                 f"hard_cap_nusd={cap_nusd} exceeds $1.00 ({HARD_CEILING_NUSD} nUSD) hard cap!",
             )
 
-        self.out_dir = out_dir
-        self.markers_dir = out_dir / "markers"
-        self.ledger_path = out_dir / "ledger.jsonl"
-        self.triplets_path = out_dir / "triplets_accepted.jsonl"
-        self.summary_path = out_dir / "budget_summary.json"
+        # Canonical campaign registry is ALWAYS separate from derived --out-dir unless explicitly equal!
+        self.campaign_dir = (
+            CANONICAL_CAMPAIGN_DIR if campaign_dir is None else Path(campaign_dir)
+        ).resolve()
+        self.out_dir = (self.campaign_dir if out_dir is None else Path(out_dir)).resolve()
+        self.markers_dir = self.campaign_dir / "markers"
+        self.ledger_path = self.campaign_dir / "ledger.jsonl"
+        self.triplets_path = self.out_dir / "triplets_accepted.jsonl"
+        self.summary_path = self.out_dir / "budget_summary.json"
         self.hard_cap_nusd = cap_nusd
         self.hard_cap_usd = cap_nusd / NUSD_PER_USD
         self.target_accepted = int(target_accepted)
         self.strict_markers = bool(strict_markers)
+        self.require_ledger = bool(require_ledger or (self.campaign_dir == CANONICAL_CAMPAIGN_DIR.resolve()))
+        self.require_markers_for_ledger = bool(require_markers_for_ledger)
+        self.allow_orphan_only_recovery = bool(allow_orphan_only_recovery)
         self.legacy_orphan_upper_nusd = (
             LEGACY_AMBIGUOUS_ORPHAN_UPPER_NUSD if legacy_orphan_upper_nusd is None else int(legacy_orphan_upper_nusd)
         )
@@ -1590,15 +2008,15 @@ class DurableBudgetRunner:
         )
         self.lock = threading.Lock()
 
-        self.out_dir.mkdir(parents=True, exist_ok=True)
-        self.markers_dir.mkdir(parents=True, exist_ok=True)
-
         self.settled_peak_nusd = 0
+        self.settled_offpeak_nusd = 0
         self.settled_tier_nusd = 0
         self.committed_failed_peak_nusd = 0
         self.in_flight_peak_nusd = 0
         self.accepted_total = 0
         self.completed_jobs: set[int] = set()
+        self.job_to_digest: dict[int, str] = {}
+        self.digest_to_job: dict[str, int] = {}
         self.usage_totals: Counter = Counter()
         self.reasoning_chars_observed = 0
         self.status_counts: Counter = Counter()
@@ -1617,85 +2035,51 @@ class DurableBudgetRunner:
     def settled_tier_usd(self) -> float:
         return self.settled_tier_nusd / NUSD_PER_USD
 
-    def _parse_ledger_nusd(self, rec: dict, nusd_key: str, usd_key: str) -> int:
-        val_n = rec.get(nusd_key)
-        if type(val_n) is int and val_n >= 0:
-            return val_n
-        val_u = rec.get(usd_key)
-        require(
-            isinstance(val_u, (int, float)) and not isinstance(val_u, bool) and val_u >= 0.0,
-            f"corrupt ledger monetary field {nusd_key}/{usd_key}: {rec!r}",
-        )
-        return math.ceil(float(val_u) * NUSD_PER_USD)
+    @contextmanager
+    def exclusive_campaign_lock(self):
+        """Non-blocking `fcntl.flock` lock on `campaign_dir/.campaign.lock` to forbid concurrent runs."""
+        self.campaign_dir.mkdir(parents=True, exist_ok=True)
+        lock_path = self.campaign_dir / ".campaign.lock"
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        locked = False
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked = True
+            except BlockingIOError as exc:
+                raise RuntimeError(
+                    f"FAIL-CLOSED concurrent campaign launch refused on {self.campaign_dir}"
+                ) from exc
+            yield lock_path
+        finally:
+            try:
+                if locked:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                os.close(fd)
 
     def _load_existing(self) -> None:
-        if self.ledger_path.is_file():
-            for ln in self.ledger_path.read_text(encoding="utf-8").splitlines():
-                if not ln.strip():
-                    continue
-                rec = json.loads(ln)
-                jid = int(rec["job_id"])
-                self.completed_jobs.add(jid)
-                st = str(rec["status"])
-                self.status_counts[st] += 1
-                if st == "ok":
-                    self.settled_peak_nusd += self._parse_ledger_nusd(rec, "actual_peak_nusd", "actual_peak_usd")
-                    self.settled_tier_nusd += self._parse_ledger_nusd(rec, "actual_tier_nusd", "actual_tier_usd")
-                    acc = int(rec.get("accepted_count", 0))
-                    self.accepted_total += acc
-                    self.stratum_accepted[str(rec.get("stratum", "unknown"))] += acc
-                    self.reasoning_chars_observed += int(rec.get("reasoning_chars_discarded", 0))
-                    u = rec.get("usage", {})
-                    for k in ("prompt_tokens", "prompt_cache_hit_tokens", "prompt_cache_miss_tokens", "completion_tokens"):
-                        self.usage_totals[k] += int(u.get(k, 0))
-                else:
-                    # Failed, incomplete-usage, or unknown-outcome call permanently retains full upper-bound reservation!
-                    self.committed_failed_peak_nusd += self._parse_ledger_nusd(
-                        rec, "reserved_peak_nusd", "reserved_peak_usd"
-                    )
-
-        # Recover any orphan `.sent` markers not yet in ledger (crash recovery: NEVER retry!)
-        for mp in sorted(self.markers_dir.glob("[0-9]*.sent")):
-            try:
-                jid = int(mp.stem)
-            except ValueError:
-                continue
-            if jid in self.completed_jobs:
-                continue
-            raw_txt = mp.read_text(encoding="utf-8", errors="replace").strip()
-            parsed_nusd: int | None = None
-            try:
-                mobj = json.loads(raw_txt)
-                if (
-                    isinstance(mobj, dict)
-                    and mobj.get("schema") == "sent_marker.v2"
-                    and type(mobj.get("reserved_peak_nusd")) is int
-                    and mobj["reserved_peak_nusd"] > 0
-                    and isinstance(mobj.get("request_sha256"), str)
-                    and len(mobj["request_sha256"]) == 64
-                ):
-                    parsed_nusd = mobj["reserved_peak_nusd"]
-            except json.JSONDecodeError:
-                parsed_nusd = None
-
-            if parsed_nusd is not None:
-                self.completed_jobs.add(jid)
-                self.status_counts["orphan_sent_reserved_no_retry"] += 1
-                self.committed_failed_peak_nusd += parsed_nusd
-            elif self.strict_markers:
-                raise ValueError(
-                    f"FAIL-CLOSED ambiguous/legacy orphan marker {mp.name} lacks exact reserved_peak_nusd; "
-                    "refusing to guess or retry"
-                )
-            else:
-                self.completed_jobs.add(jid)
-                self.status_counts["orphan_legacy_upper_bound_no_retry"] += 1
-                self.committed_failed_peak_nusd += self.legacy_orphan_upper_nusd
-
-        require(
-            self.total_committed_peak_nusd() <= HARD_CEILING_NUSD,
-            f"FAIL-CLOSED loaded spend {self.total_committed_peak_nusd()} nUSD exceeds $1.00 ({HARD_CEILING_NUSD} nUSD) ceiling!",
+        audit = audit_campaign_ledger_readonly(
+            self.campaign_dir,
+            strict_markers=self.strict_markers,
+            legacy_orphan_upper_nusd=self.legacy_orphan_upper_nusd,
+            require_ledger=self.require_ledger,
+            require_markers_for_ledger=self.require_markers_for_ledger,
+            allow_orphan_only_recovery=self.allow_orphan_only_recovery,
         )
+        self.settled_peak_nusd = int(audit["settled_peak_nusd"])
+        self.settled_offpeak_nusd = int(audit["settled_offpeak_nusd"])
+        self.settled_tier_nusd = int(audit["settled_tier_nusd"])
+        self.committed_failed_peak_nusd = int(audit["committed_failed_peak_nusd"])
+        self.accepted_total = int(audit["accepted_triplets"])
+        self.reasoning_chars_observed = int(audit["reasoning_chars_observed_and_discarded"])
+        self.usage_totals = Counter(audit["usage_totals"])
+        self.status_counts = Counter(audit["status_counts"])
+        self.stratum_accepted = Counter(audit["accepted_by_stratum"])
+        internal = audit["_internal"]
+        self.completed_jobs = set(internal["completed_jobs"])
+        self.job_to_digest = dict(internal["job_to_digest"])
+        self.digest_to_job = dict(internal["digest_to_job"])
 
     def total_committed_peak_nusd(self) -> int:
         return self.settled_peak_nusd + self.committed_failed_peak_nusd + self.in_flight_peak_nusd
@@ -1703,67 +2087,40 @@ class DurableBudgetRunner:
     def total_committed_peak_usd(self) -> float:
         return self.total_committed_peak_nusd() / NUSD_PER_USD
 
-    def _append_jsonl_fsync(self, path: Path, rows: list[dict]) -> None:
-        if not rows:
-            return
-        data = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows).encode("utf-8")
-        with path.open("ab") as f:
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
-
-    def write_summary_atomic(self) -> dict:
-        worst_peak_nusd = self.settled_peak_nusd + self.committed_failed_peak_nusd
-        rem_nusd = max(0, self.hard_cap_nusd - worst_peak_nusd)
-        summary = {
-            "timestamp_utc": dt.datetime.now(dt.timezone.utc).isoformat(),
-            "model": MODEL_NAME,
-            "thinking": {"type": "disabled"},
-            "triplets_per_call_B": TRIPLETS_PER_CALL,
-            "max_tokens_per_call": MAX_TOKENS_PER_CALL,
-            "hard_cap_nusd": self.hard_cap_nusd,
-            "hard_cap_usd": round(self.hard_cap_nusd / NUSD_PER_USD, 6),
-            "pricing_nusd_per_token": {
-                "offpeak": {
-                    "hit": PRICE_OFFPEAK_HIT_NUSD_PER_TOK,
-                    "miss": PRICE_OFFPEAK_MISS_NUSD_PER_TOK,
-                    "output": PRICE_OFFPEAK_OUT_NUSD_PER_TOK,
-                },
-                "peak": {
-                    "hit": PRICE_PEAK_HIT_NUSD_PER_TOK,
-                    "miss": PRICE_PEAK_MISS_NUSD_PER_TOK,
-                    "output": PRICE_PEAK_OUT_NUSD_PER_TOK,
-                },
-            },
-            "settled_tier_nusd": self.settled_tier_nusd,
-            "settled_peak_upper_nusd": self.settled_peak_nusd,
-            "committed_failed_peak_nusd": self.committed_failed_peak_nusd,
-            "total_worst_case_peak_nusd": worst_peak_nusd,
-            "remaining_peak_cap_nusd": rem_nusd,
-            "settled_tier_usd": round(self.settled_tier_nusd / NUSD_PER_USD, 6),
-            "settled_peak_upper_usd": round(self.settled_peak_nusd / NUSD_PER_USD, 6),
-            "committed_failed_peak_usd": round(self.committed_failed_peak_nusd / NUSD_PER_USD, 6),
-            "total_worst_case_peak_usd": round(worst_peak_nusd / NUSD_PER_USD, 6),
-            "remaining_peak_cap_usd": round(rem_nusd / NUSD_PER_USD, 6),
-            "accepted_triplets": self.accepted_total,
-            "accepted_by_stratum": dict(sorted(self.stratum_accepted.items())),
-            "usd_tier_per_1k_accepted": round(
-                1000.0 * (self.settled_tier_nusd / NUSD_PER_USD) / max(1, self.accepted_total), 6
-            ),
-            "usd_peak_per_1k_accepted": round(
-                1000.0 * (self.settled_peak_nusd / NUSD_PER_USD) / max(1, self.accepted_total), 6
-            ),
-            "jobs_completed_or_marked": len(self.completed_jobs),
-            "status_counts": dict(self.status_counts),
-            "usage_totals": dict(self.usage_totals),
-            "reasoning_chars_observed_and_discarded": self.reasoning_chars_observed,
-            "raw_api_responses_saved": 0,
-            "raw_reasoning_saved": 0,
-        }
-        tmp = self.out_dir / f".budget_summary.{os.getpid()}.tmp"
-        tmp.write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        os.replace(tmp, self.summary_path)
-        return summary
+    def check_job_identity_and_budget(
+        self,
+        job_id: int,
+        request_sha256: str,
+        reserve_peak_nusd: int,
+    ) -> str:
+        """Offline invariant gate checking `(job_id, request_sha256)` uniqueness & integer cap (ZERO sends)."""
+        require(type(job_id) is int and job_id >= 0, f"invalid job_id: {job_id!r}")
+        require(_is_valid_sha256_hex(request_sha256), f"invalid request_sha256: {request_sha256!r}")
+        require(
+            type(reserve_peak_nusd) is int and reserve_peak_nusd > 0,
+            f"invalid reserve_peak_nusd: {reserve_peak_nusd!r}",
+        )
+        digest = request_sha256.lower()
+        with self.lock:
+            if job_id in self.job_to_digest:
+                if self.job_to_digest[job_id] != digest:
+                    raise ValueError(
+                        f"FAIL-CLOSED payload digest mismatch for existing job_id={job_id}: "
+                        f"attempted={digest} != recorded={self.job_to_digest[job_id]}"
+                    )
+                return "already_done_or_marked"
+            if digest in self.digest_to_job:
+                raise ValueError(
+                    f"FAIL-CLOSED duplicate request_sha256={digest} already recorded under "
+                    f"job_id={self.digest_to_job[digest]} (attempted new job_id={job_id})"
+                )
+            if job_id in self.completed_jobs or (self.markers_dir / f"{job_id:04d}.sent").exists():
+                return "already_done_or_marked"
+            if self.accepted_total >= self.target_accepted:
+                return "target_reached"
+            if self.total_committed_peak_nusd() + reserve_peak_nusd > min(self.hard_cap_nusd, HARD_CEILING_NUSD):
+                return "budget_cap_reached"
+            return "eligible_if_campaign_open"
 
     def execute_job(
         self,
@@ -1776,199 +2133,9 @@ class DurableBudgetRunner:
         forbidden_needles: set[str] | None = None,
         forbidden_local_values: Iterable[str] | None = None,
     ) -> str:
-        jid = int(job["id"])
-        sent_marker = self.markers_dir / f"{jid:04d}.sent"
-        payload = make_payload(
-            job,
-            system_prompt,
-            allowlist,
-            forbidden_grams=forbidden_grams,
-            forbidden_needles=forbidden_needles,
-            forbidden_local_values=forbidden_local_values,
-        )
-        digest = sha256_bytes(payload)
-        reserve_nusd = reserve_upper_bound_peak_nusd(payload, MAX_TOKENS_PER_CALL)
-        pre_ts = dt.datetime.now(dt.timezone.utc).isoformat()
-        marker_doc = {
-            "schema": "sent_marker.v2",
-            "job_id": jid,
-            "frame_id": str(job.get("frame_id", "")),
-            "request_sha256": digest,
-            "reserved_peak_nusd": reserve_nusd,
-            "max_tokens": MAX_TOKENS_PER_CALL,
-            "timestamp_utc": pre_ts,
-        }
-
-        # Atomic check-and-reserve in exact integer nano-USD BEFORE touching network!
-        with self.lock:
-            if jid in self.completed_jobs or sent_marker.exists():
-                return "already_done_or_marked"
-            if self.accepted_total >= self.target_accepted:
-                return "target_reached"
-            if self.total_committed_peak_nusd() + reserve_nusd > self.hard_cap_nusd:
-                return "budget_cap_reached"
-            if self.total_committed_peak_nusd() + reserve_nusd > HARD_CEILING_NUSD:
-                return "budget_cap_reached"
-            try:
-                with sent_marker.open("xb") as f:
-                    f.write((json.dumps(marker_doc, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8"))
-                    f.flush()
-                    os.fsync(f.fileno())
-            except FileExistsError:
-                return "already_marked"
-            fd = os.open(self.markers_dir, os.O_DIRECTORY)
-            try:
-                os.fsync(fd)
-            finally:
-                os.close(fd)
-            self.in_flight_peak_nusd += reserve_nusd
-            self.completed_jobs.add(jid)
-
-        # Execute project transport without exposing credentials; NEVER persist raw stdout/stderr!
-        call_ts = dt.datetime.now(dt.timezone.utc)
-        peak_now = is_peak_utc(call_ts)
-        env = dict(os.environ)
-        env.pop("BASH_ENV", None)
-        t0 = time.monotonic()
-        try:
-            proc = subprocess.run(
-                ["bash", "--noprofile", "--norc", "-c", transport.read_text(encoding="utf-8")],
-                input=payload,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                env=env,
-                timeout=170,
-                check=False,
-            )
-            elapsed = round(time.monotonic() - t0, 3)
-            rc = proc.returncode
-            stdout_bytes = proc.stdout
-        except subprocess.TimeoutExpired:
-            elapsed = round(time.monotonic() - t0, 3)
-            rc = 124
-            stdout_bytes = b""
-
-        if rc != 0:
-            status = f"http_err_{rc}"
-            rec = {
-                "job_id": jid,
-                "frame_id": str(job.get("frame_id", "")),
-                "stratum": job["stratum"],
-                "sub_family": job["sub_family"],
-                "request_sha256": digest,
-                "timestamp_utc": call_ts.isoformat(),
-                "tier_at_call": "peak" if peak_now else "offpeak",
-                "status": status,
-                "reserved_peak_nusd": reserve_nusd,
-                "actual_peak_nusd": reserve_nusd,
-                "actual_tier_nusd": reserve_nusd,
-                "reserved_peak_usd": round(reserve_nusd / NUSD_PER_USD, 6),
-                "actual_peak_usd": round(reserve_nusd / NUSD_PER_USD, 6),
-                "actual_tier_usd": round(reserve_nusd / NUSD_PER_USD, 6),
-                "accepted_count": 0,
-                "elapsed_secs": elapsed,
-            }
-            with self.lock:
-                self.in_flight_peak_nusd = max(0, self.in_flight_peak_nusd - reserve_nusd)
-                self.committed_failed_peak_nusd += reserve_nusd
-                self.status_counts[status] += 1
-                self._append_jsonl_fsync(self.ledger_path, [rec])
-                self.write_summary_atomic()
-            return status
-
-        try:
-            accepted, rejects, usage, usage_complete, finish_reason, rc_chars = parse_api_response_in_memory(
-                stdout_bytes,
-                job,
-                forbidden_grams=forbidden_grams,
-                forbidden_needles=forbidden_needles,
-            )
-        except (ValueError, KeyError, TypeError) as exc:
-            # Drop stdout_bytes immediately; keep FULL reserve_nusd committed (no retry!)
-            status = f"parse_err_{str(exc)[:32]}"
-            rec = {
-                "job_id": jid,
-                "frame_id": str(job.get("frame_id", "")),
-                "stratum": job["stratum"],
-                "sub_family": job["sub_family"],
-                "request_sha256": digest,
-                "timestamp_utc": call_ts.isoformat(),
-                "tier_at_call": "peak" if peak_now else "offpeak",
-                "status": status,
-                "reserved_peak_nusd": reserve_nusd,
-                "actual_peak_nusd": reserve_nusd,
-                "actual_tier_nusd": reserve_nusd,
-                "reserved_peak_usd": round(reserve_nusd / NUSD_PER_USD, 6),
-                "actual_peak_usd": round(reserve_nusd / NUSD_PER_USD, 6),
-                "actual_tier_usd": round(reserve_nusd / NUSD_PER_USD, 6),
-                "accepted_count": 0,
-                "elapsed_secs": elapsed,
-            }
-            with self.lock:
-                self.in_flight_peak_nusd = max(0, self.in_flight_peak_nusd - reserve_nusd)
-                self.committed_failed_peak_nusd += reserve_nusd
-                self.status_counts[status] += 1
-                self._append_jsonl_fsync(self.ledger_path, [rec])
-                self.write_summary_atomic()
-            return status
-        finally:
-            # Explicitly release raw API response buffer from local scope
-            stdout_bytes = b""
-
-        if usage_complete:
-            actual_peak_nusd = compute_cost_nusd(usage, peak=True)
-            actual_tier_nusd = compute_cost_nusd(usage, peak=peak_now)
-            # Never under-charge if actual somehow exceeds reserve; charge exact max on anomaly
-            charged_peak_nusd = actual_peak_nusd
-            charged_tier_nusd = actual_tier_nusd
-            status_out = "ok"
-        else:
-            # Incomplete or untrustworthy usage block -> hold FULL conservative pre-request reserve!
-            charged_peak_nusd = max(reserve_nusd, compute_cost_nusd(usage, peak=True))
-            charged_tier_nusd = max(reserve_nusd, compute_cost_nusd(usage, peak=peak_now))
-            status_out = "incomplete_usage_reserved"
-
-        rec = {
-            "job_id": jid,
-            "frame_id": str(job.get("frame_id", "")),
-            "stratum": job["stratum"],
-            "sub_family": job["sub_family"],
-            "request_sha256": digest,
-            "timestamp_utc": call_ts.isoformat(),
-            "tier_at_call": "peak" if peak_now else "offpeak",
-            "status": status_out,
-            "usage_complete": usage_complete,
-            "finish_reason": finish_reason,
-            "reserved_peak_nusd": reserve_nusd,
-            "actual_peak_nusd": charged_peak_nusd,
-            "actual_tier_nusd": charged_tier_nusd,
-            "reserved_peak_usd": round(reserve_nusd / NUSD_PER_USD, 6),
-            "actual_peak_usd": round(charged_peak_nusd / NUSD_PER_USD, 6),
-            "actual_tier_usd": round(charged_tier_nusd / NUSD_PER_USD, 6),
-            "usage": usage,
-            "accepted_count": len(accepted) if usage_complete else 0,
-            "reject_reasons": dict(rejects),
-            "reasoning_chars_discarded": rc_chars,
-            "elapsed_secs": elapsed,
-        }
-        with self.lock:
-            self.in_flight_peak_nusd = max(0, self.in_flight_peak_nusd - reserve_nusd)
-            if usage_complete:
-                self.settled_peak_nusd += charged_peak_nusd
-                self.settled_tier_nusd += charged_tier_nusd
-                self.accepted_total += len(accepted)
-                self.stratum_accepted[job["stratum"]] += len(accepted)
-                self.reasoning_chars_observed += rc_chars
-                self.status_counts["ok"] += 1
-                for k in ("prompt_tokens", "prompt_cache_hit_tokens", "prompt_cache_miss_tokens", "completion_tokens"):
-                    self.usage_totals[k] += int(usage.get(k, 0))
-                self._append_jsonl_fsync(self.triplets_path, accepted)
-            else:
-                self.committed_failed_peak_nusd += charged_peak_nusd
-                self.status_counts[status_out] += 1
-            self._append_jsonl_fsync(self.ledger_path, [rec])
-            self.write_summary_atomic()
-        return status_out
+        """Permanently disabled: Wave 6C paid API campaign is closed (ZERO network/transport sends)."""
+        _ = (job, system_prompt, allowlist, transport, forbidden_grams, forbidden_needles, forbidden_local_values)
+        raise RuntimeError(PAID_CAMPAIGN_CLOSED_REASON)
 
 
 @dataclass(frozen=True)
@@ -2494,28 +2661,67 @@ def select_interleaved_jobs(jobs: list[dict]) -> list[dict]:
     return out
 
 
-def parse_args() -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="Wave 6C Zero-CoT DeepSeek 3-way counterfactual triplet generator")
-    p.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
-    p.add_argument("--input-triplets", type=Path, default=None, help="Read-only input accepted triplets JSONL for decontaminate")
-    p.add_argument("--mode", choices=["dry-run", "pilot", "generate", "decontaminate"], required=True)
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    p = argparse.ArgumentParser(description="Wave 6C Zero-CoT DeepSeek 3-way counterfactual triplet generator & auditor")
+    p.add_argument(
+        "--out-dir",
+        type=Path,
+        default=DEFAULT_DERIVED_OUT_DIR,
+        help="Derived offline output directory (separate from immutable canonical paid campaign registry)",
+    )
+    p.add_argument(
+        "--campaign-dir",
+        type=Path,
+        default=CANONICAL_CAMPAIGN_DIR,
+        help="Canonical immutable paid campaign registry directory (read-only audit / registry anchor)",
+    )
+    p.add_argument(
+        "--input-triplets",
+        type=Path,
+        default=None,
+        help="Read-only input accepted triplets JSONL for decontaminate (defaults to canonical accepted triplets)",
+    )
+    p.add_argument(
+        "--mode",
+        choices=["dry-run", "audit-ledger", "decontaminate", "pilot", "generate"],
+        required=True,
+    )
     p.add_argument("--hard-cap-usd", type=float, default=HARD_SPEND_CAP_USD)
     p.add_argument("--target-accepted", type=int, default=3600)
     p.add_argument("--workers", type=int, default=6)
     p.add_argument("--max-jobs", type=int, default=520)
     p.add_argument("--no-v3-check", action="store_true")
-    return p.parse_args()
+    return p.parse_args(argv)
 
 
-def main() -> None:
+def enforce_mode_policy(mode: str) -> None:
+    """Fail-closed gate refusing any new paid API calls on the closed Wave 6C campaign."""
+    if mode in ("pilot", "generate") and PAID_CAMPAIGN_CLOSED:
+        raise RuntimeError(PAID_CAMPAIGN_CLOSED_REASON)
+
+
+def main(argv: list[str] | None = None) -> None:
     require(not __debug__, "gen_triplets_6c.py MUST be executed under `python3 -OB`!")
-    args = parse_args()
+    args = parse_args(argv)
     require(0.0 < args.hard_cap_usd <= 1.00, f"hard cap must be <= $1.00 USD, got {args.hard_cap_usd}")
+    enforce_mode_policy(args.mode)
+
+    if args.mode == "audit-ledger":
+        rep = audit_campaign_ledger_readonly(
+            args.campaign_dir,
+            strict_markers=True,
+            require_ledger=True,
+            require_markers_for_ledger=True,
+        )
+        rep_pub = {k: v for k, v in rep.items() if not k.startswith("_")}
+        print(json.dumps(rep_pub, indent=2, ensure_ascii=False))
+        return
 
     if args.mode == "decontaminate":
+        in_path = args.input_triplets if args.input_triplets is not None else CANONICAL_ACCEPTED_TRIPLETS_PATH
         rep = decontaminate_and_audit_triplets(
             args.out_dir,
-            input_triplets_path=args.input_triplets,
+            input_triplets_path=in_path,
             run_v3_clean_check=not args.no_v3_check,
         )
         print(json.dumps(rep, indent=2, ensure_ascii=False))
@@ -2536,7 +2742,7 @@ def main() -> None:
     )
 
     if args.mode == "dry-run":
-        total_peak_est = 0.0
+        total_peak_est_nusd = 0
         by_st: Counter = Counter()
         for job in all_jobs:
             pl = make_payload(
@@ -2547,12 +2753,14 @@ def main() -> None:
                 forbidden_needles=forbidden_needles,
                 forbidden_local_values=local_vals,
             )
-            total_peak_est += reserve_upper_bound_peak_usd(pl, MAX_TOKENS_PER_CALL)
+            total_peak_est_nusd += estimate_dry_run_peak_nusd(pl, MAX_TOKENS_PER_CALL)
             by_st[job["stratum"]] += 1
         print(
             json.dumps(
                 {
                     "dry_run_ok": True,
+                    "paid_campaign_closed": PAID_CAMPAIGN_CLOSED,
+                    "canonical_campaign_dir": str(args.campaign_dir),
                     "prompt_sha256": sys_sha,
                     "jobs_total": len(all_jobs),
                     "candidate_triplets_total": len(all_jobs) * TRIPLETS_PER_CALL,
@@ -2560,7 +2768,8 @@ def main() -> None:
                     "is_peak_utc_now": is_peak_utc(),
                     "max_tokens_per_call": MAX_TOKENS_PER_CALL,
                     "hard_cap_usd": args.hard_cap_usd,
-                    "worst_case_full_520_peak_reservation_usd": round(total_peak_est, 4),
+                    "non_binding_dry_run_peak_estimate_usd": round(total_peak_est_nusd / NUSD_PER_USD, 4),
+                    "note": "Estimate only (ceil(bytes/2) is not a provable upper bound); paid sending is disabled.",
                     "outbound_zero_pii_verified": True,
                 },
                 indent=2,
@@ -2569,38 +2778,7 @@ def main() -> None:
         )
         return
 
-    require(TRANSPORT_PATH.is_file(), f"missing project transport: {TRANSPORT_PATH}")
-    runner = DurableBudgetRunner(
-        args.out_dir,
-        hard_cap_usd=args.hard_cap_usd,
-        target_accepted=args.target_accepted,
-    )
-    if args.mode == "pilot":
-        selected = select_pilot_jobs(all_jobs)
-        workers = min(3, args.workers)
-    else:
-        selected = select_interleaved_jobs(all_jobs)[: args.max_jobs]
-        workers = max(1, min(8, args.workers))
-
-    def _run_one(j: dict) -> str:
-        return runner.execute_job(
-            j,
-            sys_prompt,
-            allowlist,
-            TRANSPORT_PATH,
-            forbidden_grams=forbidden_grams,
-            forbidden_needles=forbidden_needles,
-            forbidden_local_values=local_vals,
-        )
-
-    t0 = time.monotonic()
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        counts = Counter(pool.map(_run_one, selected))
-    summary = runner.write_summary_atomic()
-    summary["run_mode"] = args.mode
-    summary["run_wall_secs"] = round(time.monotonic() - t0, 2)
-    summary["run_dispatch_counts"] = dict(counts)
-    print(json.dumps(summary, indent=2, ensure_ascii=False))
+    raise RuntimeError(PAID_CAMPAIGN_CLOSED_REASON)
 
 
 if __name__ == "__main__":

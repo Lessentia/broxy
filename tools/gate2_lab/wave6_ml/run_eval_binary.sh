@@ -2,18 +2,18 @@
 # Reproducible Wave 6C vs Frozen R4 evaluation runner accepting ANY local broxy-gate2d binary
 # (for base a0c0680c verification OR subsequent Track 6B binary verification).
 #
-# Usage:
+# Usage (always pass a FRESH output directory; never overwrite sealed manifests!):
 #   # Track 6B / clean frozen-R4-calibration comparison (recommended for arbitrary binaries):
 #   bash tools/gate2_lab/wave6_ml/run_eval_binary.sh \
 #       /path/to/broxy-gate2d \
 #       .broxy/wave6-ml/open-only-v2/models/student_open_v2_v7c \
-#       .broxy/wave6-ml/open-only-v2/eval/out_dir --frozen-only
+#       .broxy/wave6-ml/repro-track6b-frozen --frozen-only
 #
 #   # Base a0c0680c full comparison (includes diagnostic refit using legacy Rust priors):
 #   bash tools/gate2_lab/wave6_ml/run_eval_binary.sh \
 #       /path/to/broxy-gate2d \
 #       .broxy/wave6-ml/open-only-v2/models/student_open_v2_v7c \
-#       .broxy/wave6-ml/open-only-v2/eval/out_dir --diagnostic-refit
+#       .broxy/wave6-ml/repro-base-diagnostic --diagnostic-refit
 set -euo pipefail
 umask 077
 

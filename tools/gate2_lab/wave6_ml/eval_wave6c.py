@@ -945,6 +945,7 @@ def build_teacher_cal_cache_key(
     ort_threads: int,
     capacity: int = 512,
     overlap: int = 96,
+    code_manifest_sha: str | None = None,
 ) -> dict[str, Any]:
     """Complete provenance key for optional teacher calibration cache (disabled by default)."""
     h_rows = hashlib.sha256()
@@ -953,7 +954,7 @@ def build_teacher_cal_cache_key(
         h_rows.update(b"\n")
     return {
         "schema": "teacher_cal_cache.v2",
-        "code_manifest_sha256": _code_manifest_sha256(),
+        "code_manifest_sha256": _code_manifest_sha256() if code_manifest_sha is None else code_manifest_sha,
         "teacher": _model_dir_hashes(teacher_dir),
         "runtime_sha256": EXPECTED_RT_SHA,
         "ort_threads": int(ort_threads),
@@ -1495,9 +1496,18 @@ def _model_dir_hashes(folder: Path) -> dict[str, str]:
     }
 
 
-def _code_manifest_sha256() -> str:
-    files = ("eval_wave6c.py", "corpora_6c.py", "rust_priors_6c.py", "ort132_6c.py")
-    return _hash_canonical_json({fn: sha256_file(THIS_DIR / fn) for fn in files})
+CODE_MANIFEST_PATHS: tuple[tuple[str, Path], ...] = (
+    ("eval_wave6c.py", THIS_DIR / "eval_wave6c.py"),
+    ("corpora_6c.py", THIS_DIR / "corpora_6c.py"),
+    ("rust_priors_6c.py", THIS_DIR / "rust_priors_6c.py"),
+    ("ort132_6c.py", THIS_DIR / "ort132_6c.py"),
+    ("r7/viterbi_r7.py", R7_DIR / "viterbi_r7.py"),
+)
+
+
+def _code_manifest_sha256(code_paths: tuple[tuple[str, Path], ...] | None = None) -> str:
+    entries = CODE_MANIFEST_PATHS if code_paths is None else code_paths
+    return _hash_canonical_json({label: sha256_file(path) for label, path in entries})
 
 
 def compute_loaded_content_sha256(loaded: dict[str, Any]) -> str:
@@ -1542,12 +1552,20 @@ def compute_loaded_content_sha256(loaded: dict[str, Any]) -> str:
     return h.hexdigest()
 
 
-def _refit_cal_and_cascade_inputs_manifest() -> dict[str, Any]:
+def _refit_cal_and_cascade_inputs_manifest(
+    *,
+    cal_rows_tsv: Path | None = None,
+    cascade_val_jsonl: Path | None = None,
+    cascade_clean_r4_tsv: Path | None = None,
+) -> dict[str, Any]:
     """Hash BOTH Calibration::fit (`rows.tsv`) AND Cascade::fit (`val.jsonl` + `calibration-clean-r4.tsv`) files & loaded contents."""
+    p_cal = cal_rows_tsv if cal_rows_tsv is not None else (BROXY_DATA_ROOT / ".broxy/gate2-round45/cal/rows.tsv")
+    p_val = cascade_val_jsonl if cascade_val_jsonl is not None else (BROXY_DATA_ROOT / ".broxy/gate2-round3/data1/val.jsonl")
+    p_cln = cascade_clean_r4_tsv if cascade_clean_r4_tsv is not None else (WORKTREE_ROOT / "tools/gate2_lab/calibration-clean-r4.tsv")
     refit_paths: list[tuple[str, Path]] = [
-        ("cal_rows_tsv", BROXY_DATA_ROOT / ".broxy/gate2-round45/cal/rows.tsv"),
-        ("cascade_cal_val_jsonl", BROXY_DATA_ROOT / ".broxy/gate2-round3/data1/val.jsonl"),
-        ("cascade_cal_clean_r4_tsv", WORKTREE_ROOT / "tools/gate2_lab/calibration-clean-r4.tsv"),
+        ("cal_rows_tsv", p_cal),
+        ("cascade_cal_val_jsonl", p_val),
+        ("cascade_cal_clean_r4_tsv", p_cln),
     ]
     files_meta: list[dict[str, str]] = []
     for name, p in refit_paths:
@@ -1557,10 +1575,10 @@ def _refit_cal_and_cascade_inputs_manifest() -> dict[str, Any]:
         files_meta.append({"name": name, "realpath": str(rp), "sha256": sha256_file(rp)})
 
     h_loaded = hashlib.sha256()
-    for y, text in corpora.load_cal_tsv(refit_paths[0][1]):
+    for y, text in corpora.load_cal_tsv(p_cal):
         h_loaded.update(pack(["cal", bool(y), text]).encode("utf-8"))
         h_loaded.update(b"\n")
-    for pos, text in corpora.load_cascade_cal_rows():
+    for pos, text in corpora.load_cascade_cal_rows(val_jsonl=p_val, clean_tsv=p_cln):
         h_loaded.update(pack(["cascade", bool(pos), text]).encode("utf-8"))
         h_loaded.update(b"\n")
     loaded_sha = h_loaded.hexdigest()

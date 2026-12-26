@@ -1,7 +1,7 @@
 # Wave 6C Results (`open-only-v2`) — Open-Only Decontamination, CPU Global-Tail (`L8..L11`), SmoothQuant `V7c + L05/L07` & Live Evaluation vs Frozen `R4`
 
 - **Date (UTC):** `2026-12-26`
-- **Base Commit:** `a0c0680cd39a1134963fbb9b5679e6f142b01d78` (prior diagnostic commit `3d9488b7a87ebcba1e2ea9e976bafc4ebba06d53`)
+- **Base Commit:** `a0c0680cd39a1134963fbb9b5679e6f142b01d78` (prior commits `3d9488b7a87ebcba1e2ea9e976bafc4ebba06d53`, `a5a4eb8c10ed7eaa67634c8d87980ec5a71b6ac1`)
 - **Branch:** `t3/broxy-6c-distillation-evaluation`
 - **Verdict / Candidate Classification:** **`RESEARCH / DIAGNOSTIC CANDIDATE — NOT PROMOTED`** (`open_only_v2_diagnostic_not_promoted`; frozen `R4` remains active; `.broxy/ood-exam-v3/` remains closed)
 
@@ -9,17 +9,23 @@
 
 ## 0. Audit Disclosure, Provenance Trace & Separation from Prior Run
 
-1. **Correction of prior `3d9488b7` `RESULTS-WAVE6C.md:21` false claim:**
+1. **Correction of prior `3d9488b7` `RESULTS-WAVE6C.md:21` false claim & exact artifact reuse boundary:**
    - The earlier run (`.broxy/wave6-ml/{triplets/triplets_clean.jsonl,cache_w6c_h8.pt,runs/*,models/student_w6c_v7c,eval/base_a0c0680c}`) called `tools/gate2_lab/r7/check_invariants_r7.py` (`default_protected_specs` / `load_protected_corpus` / `check_zero_leakage`), which **indirectly opened closed v2 `ood_audit.jsonl` and `ood_audit-pairs.jsonl`** and dropped `5` triplets against `Phase2B-ood-audit-715`, while also using obsolete `public4/controls.jsonl` and `bench-v2/` paths instead of actual evaluation corpora `local4/local.jsonl` and `bench-v2-r2/`.
-   - Therefore, the earlier "`0` reads of `ood_audit*`" claim was **false** for that run. All `17` artifacts from that first run and `.broxy/wave6-ml/SHA256SUMS` are preserved unchanged strictly as historical diagnostic records (`sha256sum -c .broxy/wave6-ml/SHA256SUMS` = `17/17 OK`), and are **NOT** used by `open-only-v2`.
+   - Therefore, the earlier "`0` reads of `ood_audit*`" claim was **false** for that run. All `17` artifacts from that first run and `.broxy/wave6-ml/SHA256SUMS` are preserved unchanged strictly as historical records (`sha256sum -c .broxy/wave6-ml/SHA256SUMS` = `17/17 OK`).
+   - **Exact boundary of what was reused vs NOT used in `open-only-v2`:**
+     - **NOT used for `open-only-v2` training, export, or evaluation:** `.broxy/wave6-ml/triplets/{triplets_clean.jsonl,rows_clean.jsonl,decontamination_report.json}`, `.broxy/wave6-ml/cache_w6c_h8.pt`, `.broxy/wave6-ml/runs/*` (`run1`/`run2`), `.broxy/wave6-ml/models/student_w6c_v7c`, and `.broxy/wave6-ml/eval/base_a0c0680c`.
+     - **Reused read-only inputs:** (a) pre-decontamination Stage 1 output `.broxy/wave6-ml/triplets/triplets_accepted.jsonl` (`6d334ae4...`, `3,736` triplets, produced before any decontamination) as the sole synthetic input to `open-only-v2` re-decontamination; and (b) the locally compiled base binary `.broxy/wave6-ml/bin/broxy-gate2d-base` (`5d321101...`, built from unmodified base commit `a0c0680c`) strictly for live daemon evaluation of frozen `R4` vs `open-only-v2`.
 2. **Provenance trace up to Stage 1 `triplets_accepted.jsonl` (`3,736` accepted triplets):**
    - `.broxy/wave6-ml/triplets/triplets_accepted.jsonl` (`3,736` lines, SHA-256 `6d334ae494477432eeb218cc816d304e8995447e7e929449ed4153864f8fa98d`) was produced by Stage 1 (`--mode generate`) **before** decontamination.
    - Stage 1 read ONLY: `tools/gate2_lab/wave6_ml/prompt_triplets_6c.txt` (`22899fcb...`), `.broxy/public-ru-ood-v2/train_seeds.jsonl` (local outbound negative guard only), `.broxy/ambitious-tests-20261225/test3_oracles_zerocot/test3a/minimized_failures.jsonl` (local outbound negative guard only, never transmitted), and `tools/gate2_lab/flash4/transport.sh`. Stage 1 never opened `ood_audit*`, `.broxy/ood-exam-v3/`, or `canary-audit-v2.jsonl`.
-   - Legacy `doc_id`/`seed_id`/`source_family_id` fields written during Stage 1 were cyclic ring tags from `train_seeds.jsonl` and are **NOT** document provenance; `open-only-v2` demotes them to `legacy_cyclic_ring_tag_not_provenance` and records real template/job provenance (`job_id`, `frame_id`, `template_family`, `origin_kind="synthetic_template_job"`).
-   - The `multinational_lowercase_chat` stratum (`701` triplets / `2,103` rows, ~13 non-Russian Cyrillic letters across names/phrases) represents **Russian-language lowercase chat with diverse multinational/regional personal names**, NOT multilingual prose.
-3. **Budget accounting audit & hardening (zero new API calls or spend):**
-   - No actual spend overrun occurred in Stage 1 (`479/479 ok`, `0` retries, `0` saved raw API responses/reasoning, `min_res=$0.003136`, `max_res=$0.003307`, `max_act_peak=$0.001648`, off-peak actual `$0.269675 USD`, peak upper bound `$0.539348 USD <= $1.00 USD`).
-   - Audit finding fixed in `gen_triplets_6c.py`: the old orphan-marker fallback hardcoded `$0.0030` (below all `479` reserves `$0.003136–$0.003307`). The runner now computes all spend in **exact integer nano-USD** (`1 USD = 1,000,000,000 nUSD`, ceiling `1,000,000,000 nUSD` checked before rounding), logs exact `reserved_peak_nusd` + `request_sha256` to `sent_marker.v2` **before** calling transport, holds the full pre-request reserve on incomplete/missing `usage` or failures, and fails closed on ambiguous legacy markers.
+   - Legacy `doc_id`/`seed_id`/`source_family_id` fields written during Stage 1 were cyclic ring tags from `train_seeds.jsonl` and are **NOT** document provenance; `open-only-v2` demotes them to `legacy_cyclic_ring_tag_not_provenance` and records confirmed provenance fields **`job_id`**, **`template_family`**, `stratum`, `sub_family`, and `origin_kind="synthetic_template_job"` across all `3,658` clean triplets (`10,974` rows). **`frame_id` is absent (`0/3658` triplets, `0/10974` rows)** in those re-decontaminated legacy rows (new `render_triplet()` code emits `frame_id`, but legacy Stage 1 accepted rows did not store it).
+   - The `multinational_lowercase_chat` stratum (`701` triplets / `2,103` rows) represents **Russian-language lowercase chat with diverse multinational/regional personal names**, NOT multilingual prose. Exact character audit over all `2,103` rows (Unicode Cyrillic block `U+0400..U+04FF` excluding the 33 Russian letters `[А-ЯЁа-яё]`, i.e., `U+0410..U+044F`, `U+0401`, `U+0451`, via `jq -r 'select(.stratum=="multinational_lowercase_chat") | .text | explode[]' .broxy/wave6-ml/open-only-v2/triplets/rows_clean.jsonl`): **`1` occurrence of `1` non-Russian Cyrillic letter** (`1 × U+0456 'і'`).
+3. **Budget accounting audit & permanent closure of paid campaign (zero new API calls or spend):**
+   - Exact read-only integer nano-USD recomputation directly from raw verified `usage` × tariff across all `479` rows in `.broxy/wave6-ml/triplets/ledger.jsonl` (`479/479 ok`, `479/479 tier_at_call=offpeak`, `479` unique `job_id`, `479` unique `request_sha256`, `479` matching markers, `0` marker-vs-ledger digest mismatches, `0` retries, `0` saved raw API responses/reasoning):
+     - Token totals: `prompt_cache_hit_tokens=305,280`, `prompt_cache_miss_tokens=256,511`, `completion_tokens=383,803`.
+     - Exact Peak upper bound: **`539,348,580` nUSD (`$0.539348580 USD <= $1.00 USD`)** (summing legacy rounded `actual_peak_usd` gave `$0.539351`, `+2,420` nUSD float-rounding drift).
+     - Exact Off-Peak actual spend: **`269,674,290` nUSD (`$0.269674290 USD`)** (summing legacy rounded `actual_tier_usd` gave `$0.269682`, `+7,710` nUSD float-rounding drift).
+   - Hardening in `gen_triplets_6c.py`: the completed Wave 6C paid campaign is now **permanently CLOSED** (`PAID_CAMPAIGN_CLOSED=True`; `--mode generate`, `--mode pilot`, `execute_job()`, and paid reservation fail closed with zero transport execution, because `ceil(bytes/2)` is an estimate rather than a provable server-side token upper bound). Derived output `--out-dir` is decoupled from canonical registry `--campaign-dir` (`.broxy/wave6-ml/triplets`), accounting is recomputed in exact integer nUSD from verified `usage`, incomplete `usage` (even with legacy `status="ok"`) and overruns above initial reserve retain `max(reserve, known_actual, partial_usage)` across restarts, and `--mode audit-ledger` verifies the canonical ledger read-only without modifying `budget_summary.json`.
 4. **Limitations & non-independence notice:**
    - `run_open_v2_globaltail` was trained from scratch on fresh `open-only-v2` data using the pre-fixed `run2` hyperparameters. Because those hyperparameters were chosen after observing diagnostic `run1` on `canary_dev_r7_v2`, this run is **NOT** claimed to be independent of prior DEV feedback.
    - Diagnostic refit calibration (`refitted_policy` / `refit_calibration`) uses a Python port of base `a0c0680c` Rust priors (`rust_priors_6c.py`) and is marked **`DIAGNOSTIC_ONLY_LEGACY_RUST_PRIORS`**; future pairing with Track 6B's binary MUST use frozen calibration (`--frozen-only`).
@@ -59,7 +65,7 @@ Fresh run (`resume_enabled=false`, `teacher_cache_hit=false`, `total_wall_s=1323
   - `corpora_6c.py`: `3612b06b388ba5baeb0c9ab3713a7ec30f2a6dd558654a48c8cac6ebdf8ef35a`
   - `rust_priors_6c.py`: `8fbd0d3a5d953eda30ac87b092c044eed817932ad1302a0e70423d446ade240b`
   - `ort132_6c.py`: `8bdcaeac8ad09efa99bb101fb3e22f08715c710a413a32dc21e61ef7300eacaa`
-- **Post-patch verification:** after hardening `_validate_cached_latency_phase` (`expected_passes=2` + max KiB consistency across all 4 `(model, stage)` pairs) and adding `loaded_content_sha256` / `cascade_cal_*` manifest inputs / disabling default teacher cache reuse, `comparison_report.json` was verified directly against the patched validators (all checks PASS, `resume_enabled=False`, `teacher_cache_hit=False`).
+- **Post-patch code hardening (old sealed reports intentionally NOT rewritten; `resume_enabled=false`, `teacher_cache_hit=false`):** `_validate_cached_latency_phase` requires exact 2-pass KiB + max consistency across all 4 `(model, stage)` pairs; `eval_wave6c.py:_code_manifest_sha256()` now also hashes imported `tools/gate2_lab/r7/viterbi_r7.py`; `loaded_content_sha256` and `cascade_cal_*` inputs are included in phase contracts; `test_wave6_ml.py` is 100% standalone using `$TMPDIR` synthetic fixtures.
 
 | Suite / Metric (Cascade) | Frozen `R4` Baseline | `open-only-v2` (Frozen R4 Cal) | `open-only-v2` (Diagnostic Refit Cal) | Row Diff (Frozen Cal: `+fix / -reg`) |
 |---|---|---|---|---|
@@ -75,7 +81,7 @@ Fresh run (`resume_enabled=false`, `teacher_cache_hit=false`, `total_wall_s=1323
 | `E2` sealed G1+2 (`/91`) · bsl/sql | `0/91 (blk=4) · 0/0` | **`0/91 (blk=2) · 0/0`** | **`0/91 (blk=2) · 0/0`** | `0` leaks, `0` BSL/SQL FP |
 | `BSL/SQL` E2 (`/37`) · `bsl_sql_clean` (`/37`) | `0/37 · 0/37` | `0/37 · 0/37` | `0/37 · 0/37` | `0` regressions |
 | `E3` leaks (`/340`) · `kept%` | `5/340 · 50.71%` | `5/340 · 45.66%` | `5/340 · 45.23%` | pos `+1/-1` |
-| `E4_152` (`/160`) · `E4_raw` (`/172`) · cln (`/76`) | `52/160 · 61/172 · 27/76` *(3 Z)* | **`34/160 · 44/172`** · `32/76` *(3 Z)* | **`27/160 · 37/172`** · `32/76` *(3 Z)* | pos `+23/-6` (refit `+27/-3`), cln `+0/-5` |
+| `E4_152` (`/160`) · `E4_raw` (`/172`) · cln (`/76`) | `52/160 · 61/172 · 27/76` *(Z: 4 init / 3 unres)* | **`34/160 · 44/172`** · `32/76` *(Z: 6 init / 3 unres)* | **`27/160 · 37/172`** · `32/76` *(Z: 5 init / 3 unres)* | pos `+23/-6` (refit `+27/-3`), cln `+0/-5` (refit `+1/-6`) |
 | `E5` leaks (`/60`) · clean FP (`/59`) | `5/60 · 3/59` | `5/60 · 7/59` | **`3/60`** · `7/59` | pos `+1/-1` (refit `+3/-1`), cln `+0/-4` |
 | `E6` leaks (`/60`) · clean FP (`/58`) | `3/60 · 4/58` | `3/60 · 7/58` | `3/60 · 8/58` | pos `+0/-0`, cln `+0/-3` |
 | `E7` leaks (`/78`) · clean FP (`/78`) · F | `0/78 · 7/78 · F=58` | **`0/78 · 6/78`** · `F=61` | **`0/78 · 6/78`** · `F=61` | cln `+4/-3` |
@@ -87,7 +93,9 @@ Fresh run (`resume_enabled=false`, `teacher_cache_hit=false`, `total_wall_s=1323
 
 ### Isolated 2-Pass Mirrored 120-Doc Latency & Exact-KiB `VmHWM` (`loadavg 6.66–7.68`)
 - **Latency interval definition:** end-to-end single-request UDS round-trip (`socket.connect` + JSON send + `broxy-gate2d` inference/routing + full JSON recv, `time.perf_counter_ns` in microseconds `/ 1000.0`; excludes daemon startup, measured after 5 warmup docs).
-- **What happened to `E4` `Z` timeouts:** in the earlier diagnostic run, baseline `R4` had `2` unresolved `Z` timeouts (`e4-red-clean-781`, `e4-red-clean-2818`), both clean (`pos: false`) rows that fail-closed to `uncertain` (`Blocked` -> counted in `clean_over`/`clean_blk`, NOT `leaked`). In the fresh `open-only-v2` run, baseline, candidate frozen, and candidate refit ALL had `3` unresolved `Z` timeouts on `E4` (`base_e4_z.unres=3`, `cand_fr_e4_z.unres=3`, `cand_rf_e4_z.unres=3`), showing identical timeout behavior on the longest `E4` documents.
+- **What happened to `E4` `Z` timeouts:** in the earlier historical run, baseline `R4` had `2` unresolved `Z` timeouts (`e4-red-clean-781`, `e4-red-clean-2818`), both clean (`pos: false`) rows that fail-closed to `uncertain` (`Blocked` -> counted in `clean_over`/`clean_blk`, NOT `leaked`). In the fresh `open-only-v2` run, `E4` had **`4 / 6 / 5` initial `Z` timeouts** (`baseline / cand_frozen / cand_refit`) and **`3 / 3 / 3` unresolved `Z` timeouts** — these are **different outcomes**, NOT identical timeout behavior:
+  - Under **frozen R4 calibration**, there were **zero changed final `Z` row outcomes** (`E4 clean`: `0` fixes, `5` regressions: `27 -> 32/76`).
+  - Under **diagnostic refit calibration**, **`e4-red-clean-1373` changed `Blocked/Z -> Kept/S`** (`1` clean fix), while **`6` clean rows regressed** (`e4-red-clean-2535`, `604`, `1125`, `1790`, `2816`, `1987`), giving refit `E4 clean = +1` fix and `-6` regressions (net `+5`, `27 -> 32/76`).
 
 | Stage | Baseline `R4` p50/p95/mean · max `VmHWM` KiB (`pass1, pass2`) | `open-only-v2` p50/p95/mean · max `VmHWM` KiB (`pass1, pass2`) | Limit (`524288 KiB`) |
 |---|---|---|---|
@@ -97,38 +105,46 @@ Fresh run (`resume_enabled=false`, `teacher_cache_hit=false`, `total_wall_s=1323
 ### Honest Regressions Blocking Live Promotion
 1. **`Diagonal` clean over-blocking:** `66/400 -> 120/400` (`+54` clean FP, CFR `0.8225 -> 0.6975` frozen / `0.7000` refit) plus `1` frozen-cal pos regression (`diag-104-r1-priv`, resolved under refit).
 2. **`public4` clean FP:** `25/519 -> 50/519` frozen (`+25`: `+3/-28`) and `55/519` refit (`+30`: `+2/-32`), `F: 271 -> 244`.
-3. **`E4 raw` row-level positive regressions:** `6` under frozen cal (`e4-red-pii-2347`, `e4-hive-domain-pii-S-SUPPORT-706`, `e4-red-pii-617`, `e4-hive-domain-pii-S-SUPPORT-775`, `e4-hive-domain-pii-S-TELECOM-877`, `e4-hive-entity-pii-TOKEN-847`, outweighed by `+23` fixes) / `3` under refit (`2347`, `617`, `877`, vs `+27` fixes); clean FP `+5` (`27 -> 32/76`).
+3. **`E4 raw` row-level regressions:** `6` positive regressions under frozen cal (`e4-red-pii-2347`, `e4-hive-domain-pii-S-SUPPORT-706`, `e4-red-pii-617`, `e4-hive-domain-pii-S-SUPPORT-775`, `e4-hive-domain-pii-S-TELECOM-877`, `e4-hive-entity-pii-TOKEN-847`, outweighed by `+23` fixes) / `3` under refit (`2347`, `617`, `877`, vs `+27` fixes); clean FP `27 -> 32/76` (`+0/-5` under frozen cal with `0` changed final `Z`, and `+1/-6` under diagnostic refit where `e4-red-clean-1373` moved `Blocked/Z -> Kept/S`).
 4. **Other row-level regressions:** `ood_cal` `+4` frozen (`90 -> 94`, `-7` `U`) / `+18` refit (`108`), `E5` `+1/-1` pos (`e5-b-051`) and `+4` clean FP (`3 -> 7/59`), `E6` `+3` clean FP (`4 -> 7/58` / `8/58`), `E3` `+1/-1` (`e3-21e40d9c...`), `canary_dev_v2` `+4/-2` (`dev-s2-sens-20`, `dev-s3-priv-19`), `canary_dev_r7_v2` `+15/-2` (`011`, `087`), `public88` `6 -> 8/9`, `canary_audit_v2` clean `+2/-4` (`11 -> 13/140`), `rf_signs_16` `13 -> 14/16`.
 
 ---
 
-## 3. Reproducible Commands (Including Frozen-Only Pairing with Track 6B)
+## 3. Reproducible Commands (Fresh Output Dirs Only, Standard RAMshift, No `--quick`)
+
+All commands write ONLY to a **fresh output directory** (never overwriting `.broxy/wave6-ml/open-only-v2/` or any sealed `SHA256SUMS` manifest) and run through standard RAMshift (`--wait-seconds 600 --pool 2 --max-seconds 1800`, without `--quick`):
 
 ```bash
 # 1. Track 6B frozen-calibration comparison (recommended for arbitrary local broxy-gate2d binaries)
 bash tools/gate2_lab/wave6_ml/run_eval_binary.sh \
     /path/to/broxy-gate2d-6b \
     .broxy/wave6-ml/open-only-v2/models/student_open_v2_v7c \
-    .broxy/wave6-ml/open-only-v2/eval/track6b_frozen \
+    .broxy/wave6-ml/repro-track6b-frozen \
     --frozen-only
 
-# 2. Offline test suite (zero network, zero closed reads, all negative self-tests)
-~/.local/bin/vint-ramshift --quick --wait-seconds 120 --max-seconds 120 -- \
+# 2. Standalone offline test suite (zero root-clone, external-data, paid-ledger, key, or network deps)
+~/.local/bin/vint-ramshift --wait-seconds 600 --pool 2 --max-seconds 1800 -- \
     uv run --project tools/gate2_lab/cpu_export --locked --offline python3 -OB \
     tools/gate2_lab/wave6_ml/test_wave6_ml.py
 
-# 3. Clean open-only-v2 re-decontamination (from pre-filter triplets_accepted.jsonl)
-~/.local/bin/vint-ramshift --quick --wait-seconds 120 --max-seconds 120 -- \
+# 3. Read-only exact integer nUSD audit of the closed 479-call paid campaign ledger (writes 0 files)
+~/.local/bin/vint-ramshift --wait-seconds 600 --pool 2 --max-seconds 1800 -- \
+    uv run --project tools/gate2_lab/cpu_export --locked --offline python3 -OB \
+    tools/gate2_lab/wave6_ml/gen_triplets_6c.py \
+    --mode audit-ledger --campaign-dir .broxy/wave6-ml/triplets
+
+# 4. Open-only re-decontamination into a FRESH directory (read-only from canonical triplets_accepted.jsonl)
+~/.local/bin/vint-ramshift --wait-seconds 600 --pool 2 --max-seconds 1800 -- \
     uv run --project tools/gate2_lab/cpu_export --locked --offline python3 -OB \
     tools/gate2_lab/wave6_ml/gen_triplets_6c.py \
     --mode decontaminate \
     --input-triplets .broxy/wave6-ml/triplets/triplets_accepted.jsonl \
-    --out-dir .broxy/wave6-ml/open-only-v2/triplets --no-v3-check
+    --out-dir .broxy/wave6-ml/repro-decon-fresh/triplets --no-v3-check
 ```
 
 ---
 
-## 4. Local Artifact Manifests (Gitignored, Not Committed)
+## 4. Local Artifact Manifests (Gitignored, Not Committed) & Safe Rollback
 
 ### `open-only-v2` Artifacts (`.broxy/wave6-ml/open-only-v2/SHA256SUMS`)
 
@@ -152,5 +168,7 @@ bash tools/gate2_lab/wave6_ml/run_eval_binary.sh \
 | `.broxy/wave6-ml/open-only-v2/eval/base_a0c0680c/COMPARISON.md` | `790a00a52664ae436ae3d87ca58bd149bb1a016765d5b393c44cf26c81e0e3e5` |
 | `.broxy/wave6-ml/open-only-v2/eval_executed_code_pre_patch.sha256` | `3af7596c928323db45a6394d5f2601e95b6ae071d107bf32a8677d5dbe7ad623` |
 
-- **Historical diagnostic manifest (`.broxy/wave6-ml/SHA256SUMS`):** all `17` original files verified unchanged (`17/17 OK`).
-- **Rollback:** live contour and `.broxy/gate2-candidate/` untouched; revert worktree code via `git reset --hard a0c0680cd39a1134963fbb9b5679e6f142b01d78`; remove `open-only-v2` via `rm -rf .broxy/wave6-ml/open-only-v2`.
+- **Historical manifest (`.broxy/wave6-ml/SHA256SUMS`):** all `17` original files verified unchanged (`17/17 OK`).
+- **Safe Rollback (preserves git history & local research artifacts):**
+  - Live contour (`~/.local/share/broxy/current`), `.broxy/gate2-candidate/`, `crates/`, and `.broxy/ood-exam-v3/` are untouched; frozen `R4` remains active.
+  - To undo Wave 6C code/docs commits safely without losing history or research artifacts, revert the Track 6C commits in reverse chronological order with `git revert --no-commit <head-sha> a5a4eb8c10ed7eaa67634c8d87980ec5a71b6ac1 3d9488b7a87ebcba1e2ea9e976bafc4ebba06d53 && git commit -m "revert(wave6c): roll back Track 6C lab toolkit"` (preserving `.broxy/wave6-ml/` local research artifacts intact for audit).
