@@ -174,7 +174,7 @@ fn check_doc_number_gate2_fail_closed() -> CheckRecord {
         failures.push(format!("НомерДокумента={val} diverged across Gate2 surfaces: contour={c:?} vs outbound={o:?}"));
     }
     CheckRecord::from_failures(
-        "rust.6a.json_doc_number_gate2_fail_closed",
+        "rust.6a.document_gate2",
         "6A",
         "json_safe_preserved",
         CheckKind::Invariant,

@@ -143,7 +143,7 @@ fn check_ru_guard_error_equivalence(v1: &str, v2: &str, failures: &mut Vec<Strin
 
 pub(super) fn check_ipc_and_guard_error_equivalence() -> CheckRecord {
     let mut failures = Vec::new();
-    let (v1, v2) = ("sA7k9mQ2", "sB9x4pL8nV2cR6wT1yH5jK0zM3qF7dG2");
+    let (v1, v2) = ("sA7k9mQ2", "synthetic-example-value-00000002");
     check_ref_handle_parse_equivalence(v1, v2, &mut failures);
     check_ipc_daemon_error_equivalence(v1, v2, &mut failures);
     check_ru_guard_error_equivalence(v1, v2, &mut failures);
@@ -164,7 +164,7 @@ mod tests {
     #[test]
     fn ref_handle_parse_equivalence_fails_if_either_input_parses_ok() {
         let mut f_ok_first = Vec::new();
-        check_ref_handle_parse_equivalence("01234567", "sB9x4pL8nV2cR6wT1yH5jK0zM3qF7dG2", &mut f_ok_first);
+        check_ref_handle_parse_equivalence("01234567", "synthetic-example-value-00000002", &mut f_ok_first);
         assert_eq!(f_ok_first.len(), 1);
         assert!(f_ok_first.first().is_some_and(|s| s.contains("(Ok, Err)")));
 
@@ -174,7 +174,7 @@ mod tests {
         assert!(f_ok_both.first().is_some_and(|s| s.contains("(Ok, Ok)")));
 
         let mut f_err_both = Vec::new();
-        check_ref_handle_parse_equivalence("sA7k9mQ2", "sB9x4pL8nV2cR6wT1yH5jK0zM3qF7dG2", &mut f_err_both);
+        check_ref_handle_parse_equivalence("sA7k9mQ2", "synthetic-example-value-00000002", &mut f_err_both);
         assert!(f_err_both.is_empty());
     }
 }

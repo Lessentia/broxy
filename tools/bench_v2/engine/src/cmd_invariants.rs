@@ -19,7 +19,7 @@ const VM_HWM_SCOPE: &str = "bench-v2-engine invariants-6d process (no ONNX runti
 
 pub const EXPECTED_ENGINE_CHECK_IDS: &[&str] = &[
     "rust.6a.utf8_boundary_monotonicity_scripts_nbsp_cf",
-    "rust.6a.gate2_wire_rejects_invalid_utf8_and_oob",
+    "rust.6a.invalid_utf8_spans",
     "rust.6a.scanner_proxy_scripts_comments_nbsp_spans",
     "rust.6a.proxy_ru_guard_nbsp_cf_scripts",
     "rust.6a.unterminated_ref_armored_ranges",
@@ -27,11 +27,11 @@ pub const EXPECTED_ENGINE_CHECK_IDS: &[&str] = &[
     "rust.6a.unterminated_ref_vault_and_session_controls",
     "rust.6a.json_safe_preserved_modes_valid_controls",
     "rust.6a.json_safe_preserved_modes_no_premature_admit",
-    "rust.6a.json_doc_number_gate2_fail_closed",
+    "rust.6a.document_gate2",
     "rust.6a.ipc_and_guard_error_equivalence_controls",
-    "rust.6b.gate2_public_named_toponyms_arbiter_safe",
+    "rust.6b.standalone_places",
     "rust.6b.gate2_person_and_address_controls",
-    "rust.6b.gate2_refs_gt_zero_explicit_anchor",
+    "rust.6b.ref_anchor",
     "rust.6b.gate2_span_projection_interfaces",
 ];
 
@@ -318,13 +318,13 @@ mod tests {
     #[test]
     fn no_echo_equivalence_verifier_catches_content_length_and_offset_leaks() {
         let v1 = "sA7k9mQ2";
-        let v2 = "sB9x4pL8nV2cR6wT1yH5jK0zM3qF7dG2";
+        let v2 = "synthetic-example-value-00000002";
         assert!(error_equiv::check_no_echo_equivalence(
             "same", "same", "err: fixed", "err: fixed", v1, v2,
         )
         .is_empty());
         assert!(!error_equiv::check_no_echo_equivalence(
-            "same", "same", "err: sA7k9mQ2", "err: sB9x4pL8nV2cR6wT1yH5jK0zM3qF7dG2", v1, v2,
+            "same", "same", "err: sA7k9mQ2", "err: synthetic-example-value-00000002", v1, v2,
         )
         .is_empty());
         assert!(!error_equiv::check_no_echo_equivalence(

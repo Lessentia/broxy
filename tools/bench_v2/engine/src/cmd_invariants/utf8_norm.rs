@@ -220,7 +220,7 @@ fn check_gate2_wire_invalid_utf8_bounds() -> CheckRecord {
         Gate2Decision::FailClosed(r) => failures.push(format!("gate2 wire 2..8 failed closed: {r}")),
     }
     CheckRecord::from_failures(
-        "rust.6a.gate2_wire_rejects_invalid_utf8_and_oob",
+        "rust.6a.invalid_utf8_spans",
         "6A",
         "utf8_normalization",
         CheckKind::Control,

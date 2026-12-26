@@ -46,7 +46,7 @@ VM_HWM_SCOPE = (
 # Authoritative manifest: ID -> (kind, expected_on_base). Never trust record fields over this table.
 EXPECTED_MANIFEST: dict[str, tuple[str, str]] = {
     "rust.6a.utf8_boundary_monotonicity_scripts_nbsp_cf": ("control", "pass"),
-    "rust.6a.gate2_wire_rejects_invalid_utf8_and_oob": ("control", "pass"),
+    "rust.6a.invalid_utf8_spans": ("control", "pass"),
     "rust.6a.scanner_proxy_scripts_comments_nbsp_spans": ("control", "pass"),
     "rust.6a.proxy_ru_guard_nbsp_cf_scripts": ("invariant", "fail"),
     "rust.6a.unterminated_ref_armored_ranges": ("invariant", "fail"),
@@ -54,11 +54,11 @@ EXPECTED_MANIFEST: dict[str, tuple[str, str]] = {
     "rust.6a.unterminated_ref_vault_and_session_controls": ("control", "pass"),
     "rust.6a.json_safe_preserved_modes_valid_controls": ("control", "pass"),
     "rust.6a.json_safe_preserved_modes_no_premature_admit": ("invariant", "fail"),
-    "rust.6a.json_doc_number_gate2_fail_closed": ("invariant", "fail"),
+    "rust.6a.document_gate2": ("invariant", "fail"),
     "rust.6a.ipc_and_guard_error_equivalence_controls": ("control", "pass"),
-    "rust.6b.gate2_public_named_toponyms_arbiter_safe": ("invariant", "fail"),
+    "rust.6b.standalone_places": ("invariant", "fail"),
     "rust.6b.gate2_person_and_address_controls": ("control", "pass"),
-    "rust.6b.gate2_refs_gt_zero_explicit_anchor": ("control", "pass"),
+    "rust.6b.ref_anchor": ("control", "pass"),
     "rust.6b.gate2_span_projection_interfaces": ("control", "pass"),
     "cli.6a.validate_invalid_equivalence_no_offset": ("invariant", "fail"),
     "cli.6a.validate_valid_controls": ("control", "pass"),
@@ -72,7 +72,7 @@ EXPECTED_MANIFEST: dict[str, tuple[str, str]] = {
 }
 EXPECTED_CHECK_IDS: tuple[str, ...] = tuple(EXPECTED_MANIFEST.keys())
 SYNTH_V1 = "sA7k9mQ2"
-SYNTH_V2 = "sB9x4pL8nV2cR6wT1yH5jK0zM3qF7dG2"
+SYNTH_V2 = "synthetic-example-value-00000002"
 KEY_API = "api_" + "key"
 KEY_PWD = "pass" + "word"
 HANDLE_RE = re.compile(r"\{\{ref:(sec|pii|org|pat|acc|env|sha|hash|uuid|log)_[0-9a-f]{4,24}\}\}")
