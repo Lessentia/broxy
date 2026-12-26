@@ -249,16 +249,23 @@ fn is_clinical_pathology_head(word: &str) -> bool {
     let low = word.to_lowercase().replace('ё', "е");
     matches!(
         low.as_str(),
-        "фибрилляция" | "фибрилляции"
-            | "аритмия" | "аритмии"
-            | "гипертензия" | "гипертензии"
-            | "тахикардия" | "тахикардии"
-            | "брадикардия" | "брадикардии"
-            | "пневмония" | "пневмонии"
-            | "ишемия" | "ишемии"
-            | "анемия" | "анемии"
-            | "тромбоэмболия" | "тромбоэмболии"
+        "фибрилляция" | "фибрилляции" | "аритмия" | "аритмии" | "гипертензия" | "гипертензии"
+            | "тахикардия" | "тахикардии" | "брадикардия" | "брадикардии" | "пневмония"
+            | "пневмонии" | "ишемия" | "ишемии" | "анемия" | "анемии" | "тромбоэмболия"
+            | "тромбоэмболии"
     )
+}
+
+fn is_non_personal_patient_hit(hit: &Hit) -> bool {
+    let mut words = hit.substring.split(|c: char| !c.is_alphabetic()).filter(|w| !w.is_empty());
+    let Some(first) = words.next() else {
+        return false;
+    };
+    is_clinical_pathology_head(first)
+        && words.all(|w| {
+            !w.starts_with(char::is_uppercase)
+                && !super::adjudicate::is_init_surname_or_name(&w.to_lowercase().replace('ё', "е"))
+        })
 }
 
 /// Evaluates the guarded/precision arbitration decision from context priors, model hits,
@@ -281,8 +288,11 @@ pub fn decide_guarded_or_precision(
         && matches!(row.ctx.genre, Genre::Medical | Genre::Public | Genre::Code);
     let hits_non_personal = !concrete_address
         && hits.iter().all(|h| {
-            if h.kind == Kind::Patient && row.ctx.anchor != Anchor::Absent {
-                return false;
+            if h.kind == Kind::Patient {
+                return row.ctx.anchor == Anchor::Absent
+                    && !row.ctx.has_multi_word_name
+                    && row.ctx.genre == Genre::Medical
+                    && is_non_personal_patient_hit(h);
             }
             !h.substring.contains(char::is_uppercase)
                 || h.substring
@@ -293,10 +303,7 @@ pub fn decide_guarded_or_precision(
                             || super::adjudicate::is_non_name_sentence_starter(w)
                             || (row.ctx.anchor == Anchor::Absent
                                 && !row.ctx.has_multi_word_name
-                                && (super::adjudicate::is_non_person_cap(w)
-                                    || (row.ctx.genre == Genre::Medical
-                                        && h.kind == Kind::Patient
-                                        && is_clinical_pathology_head(w))))
+                                && super::adjudicate::is_non_person_cap(w))
                     })
         });
     let has_person_or_secret_hit = hits.iter().any(|h| {

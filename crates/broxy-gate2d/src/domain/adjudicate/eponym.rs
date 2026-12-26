@@ -151,12 +151,24 @@ fn hit_covered_by_places(text: &str, hit: &Hit, places: &[PublicPlaceSpan]) -> b
     if hit.kind == Kind::CommercialSecret {
         return false;
     }
-    let allow_patient = hit.kind == Kind::Patient
-        && places
-            .iter()
-            .any(|p| spans::is_fixed_scientific_span(text, p));
-    if hit.kind == Kind::Patient && !allow_patient {
-        return false;
+    if hit.kind == Kind::Patient {
+        let trimmed = hit.substring.trim_end_matches('.');
+        if trimmed.is_empty() {
+            return false;
+        }
+        let mut matched_any = false;
+        for (pos, _) in text.match_indices(&hit.substring) {
+            matched_any = true;
+            let end = pos + trimmed.len();
+            if !places.iter().any(|p| {
+                spans::is_fixed_scientific_span(text, p)
+                    && p.range.start <= pos
+                    && end <= p.range.end
+            }) {
+                return false;
+            }
+        }
+        return matched_any;
     }
     let person_like = matches!(hit.kind, Kind::Person | Kind::Employee);
     let mut matched_any = false;
@@ -235,6 +247,22 @@ fn is_standalone_macro_geo_doc(text: &str, hits: &[Hit]) -> bool {
     })
 }
 
+/// Conservatively detects any unvetted capitalized word in `rem` after a blanked place
+/// placeholder (`" место "`), including unknown surnames starting a new sentence after `.`/`!`/`?`.
+pub(crate) fn has_unvetted_cap_after_placeholder(rem: &str) -> bool {
+    let Some((_, after_place)) = rem.split_once(" место ") else {
+        return false;
+    };
+    tokenize_words(after_place).iter().any(|tok| {
+        let word = tok.raw(after_place).trim_end_matches('.');
+        word.chars().count() >= 2
+            && word.starts_with(char::is_uppercase)
+            && !is_non_name_sentence_starter(word)
+            && !is_non_person_cap(word)
+            && !REPUBLIC_ABBREVS.contains(&word)
+    })
+}
+
 /// Verifies fail-closed that `text` is a standalone public hodonym/eponym/toponym or empty form
 /// with zero natural persons outside the verified public span and zero confidential/identity cues.
 #[must_use]
@@ -269,6 +297,7 @@ pub fn is_standalone_public_eponym_doc(text: &str, hits: &[Hit]) -> bool {
         let (rem_p, rem_m) = named(&rem, &[], false);
         if !rem_p
             && !rem_m
+            && !has_unvetted_cap_after_placeholder(&rem)
             && hits
                 .iter()
                 .all(|h| hit_covered_by_places(text, h, &places))

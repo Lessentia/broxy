@@ -4,8 +4,8 @@
 use super::code;
 use super::docs::has_ru_identity_document;
 use super::eponym::{
-    PublicPlaceSpan, blank_public_place_spans, is_minzdrav_drug_table_row,
-    is_public_medical_catalog_line, leading_medical_catalog_code_end,
+    PublicPlaceSpan, blank_public_place_spans, has_unvetted_cap_after_placeholder,
+    is_minzdrav_drug_table_row, is_public_medical_catalog_line, leading_medical_catalog_code_end,
 };
 use super::lexicon::{ORDINARY_CONFIDENTIAL, is_statutory_public_law_conf};
 use super::residual::named;
@@ -75,7 +75,11 @@ pub(super) fn scan_names(
         } else {
             Vec::new()
         };
-        named(&rem, &rem_locked, is_code)
+        let (has_p, has_m) = named(&rem, &rem_locked, is_code);
+        if !has_p && !has_m && !is_code && has_unvetted_cap_after_placeholder(&rem) {
+            return (true, false);
+        }
+        (has_p, has_m)
     } else {
         named(text, locked, is_code)
     }
