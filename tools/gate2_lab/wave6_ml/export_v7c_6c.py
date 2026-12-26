@@ -330,6 +330,84 @@ def eval_onnx_canary_ort132(onnx_path: Path, rust_tok: Tokenizer, canary_rows: l
         sess.close()
 
 
+def select_stratified_w6c_calibration_rows(
+    w6_rows: list[dict],
+    target: int = 32,
+) -> tuple[list[dict], dict[str, int], dict[str, int]]:
+    """Select `target` Wave 6C SmoothQuant calibration rows strictly stratified across (p, c1, c2) & strata.
+
+    Fixes the modulo-3 stride bug where `len(w6_rows)//32` (divisible by 3) selected 32 `p` and 0 clean rows!
+    """
+    require(target >= 3, f"calibration target must be >= 3, got {target}")
+    by_side_stratum: dict[str, dict[str, list[dict]]] = {"p": {}, "c1": {}, "c2": {}}
+    for r in w6_rows:
+        side = str(r.get("side", ""))
+        if side not in by_side_stratum:
+            # Fallback inference from row id suffix (-p/-c1/-c2) if needed
+            rid = str(r.get("id", ""))
+            if rid.endswith("-p"):
+                side = "p"
+            elif rid.endswith("-c1"):
+                side = "c1"
+            elif rid.endswith("-c2"):
+                side = "c2"
+        require(side in by_side_stratum, f"unknown Wave 6C row side {side!r} in calibration pool")
+        st = str(r.get("stratum", "unknown"))
+        by_side_stratum[side].setdefault(st, []).append(r)
+
+    for side in ("p", "c1", "c2"):
+        total_side = sum(len(v) for v in by_side_stratum[side].values())
+        require(total_side > 0, f"missing side {side!r} in Wave 6C calibration pool")
+
+    quotas = {
+        "p": target // 3 + (1 if target % 3 >= 1 else 0),
+        "c1": target // 3 + (1 if target % 3 >= 2 else 0),
+        "c2": target // 3,
+    }
+    selected: list[dict] = []
+    side_counts: Counter = Counter()
+    strata_counts: Counter = Counter()
+
+    for side in ("p", "c1", "c2"):
+        q = quotas[side]
+        st_map = by_side_stratum[side]
+        st_keys = sorted(st_map.keys())
+        # Deterministic interleaved round-robin across strata, evenly spaced within each stratum
+        per_st_target: dict[str, int] = {k: 0 for k in st_keys}
+        for i in range(q):
+            per_st_target[st_keys[i % len(st_keys)]] += 1
+        side_picked: list[dict] = []
+        for k in st_keys:
+            want = per_st_target[k]
+            pool = st_map[k]
+            if want <= 0:
+                continue
+            step = max(1, len(pool) // want)
+            for j in range(min(want, len(pool))):
+                side_picked.append(pool[(j * step) % len(pool)])
+        # Top up deterministically if any stratum had fewer rows than wanted
+        if len(side_picked) < q:
+            flat_side = [r for k in st_keys for r in st_map[k]]
+            step = max(1, len(flat_side) // q)
+            idx = 0
+            while len(side_picked) < q and idx < len(flat_side):
+                cand = flat_side[(idx * step) % len(flat_side)]
+                side_picked.append(cand)
+                idx += 1
+        require(len(side_picked) == q, f"insufficient rows for side {side}: {len(side_picked)} < {q}")
+        for r in side_picked:
+            selected.append(r)
+            side_counts[side] += 1
+            strata_counts[str(r.get("stratum", "unknown"))] += 1
+
+    if target >= 24:
+        require(
+            side_counts["p"] >= 8 and side_counts["c1"] >= 8 and side_counts["c2"] >= 8,
+            f"unbalanced calibration sides: {dict(side_counts)}",
+        )
+    return selected, dict(sorted(side_counts.items())), dict(sorted(strata_counts.items()))
+
+
 def export_model(
     ckpt_path: Path,
     out_dir: Path,
@@ -349,15 +427,17 @@ def export_model(
     canary_rows = [json.loads(l) for l in CANARY_JSONL.read_bytes().splitlines() if l.strip()]
     train_rows = [json.loads(l) for l in TRAIN_JSONL.read_bytes().splitlines() if l.strip()]
 
-    # Disjoint calibration set: 96 R4 train + 32 Wave 6C train (NEVER val/canary/holdouts!)
+    # Disjoint calibration set: 96 R4 train + 32 stratified (p/c1/c2) Wave 6C train (NEVER val/canary/holdouts!)
+    cal_side_counts: dict[str, int] = {}
+    cal_strata_counts: dict[str, int] = {}
     if triplets_rows_path is not None and triplets_rows_path.is_file():
         w6_rows = [json.loads(l) for l in triplets_rows_path.read_bytes().splitlines() if l.strip()]
         r4_step = max(1, 21927 // 96)
-        w6_step = max(1, len(w6_rows) // 32)
+        w6_sel, cal_side_counts, cal_strata_counts = select_stratified_w6c_calibration_rows(w6_rows, target=32)
         cal_batches = [tok.encode(train_rows[i * r4_step]["text"]).ids[:512] for i in range(96)] + [
-            tok.encode(w6_rows[i * w6_step]["text"]).ids[:512] for i in range(min(32, len(w6_rows)))
+            tok.encode(r["text"]).ids[:512] for r in w6_sel
         ]
-        cal_source = "96_r4_train_plus_32_w6c_train"
+        cal_source = "96_r4_train_plus_32_stratified_p_c1_c2_w6c_train"
     else:
         r4_step = max(1, 21927 // 128)
         cal_batches = [tok.encode(train_rows[i * r4_step]["text"]).ids[:512] for i in range(128)]
@@ -510,6 +590,8 @@ def export_model(
         "model_bytes": final_onnx.stat().st_size,
         "model_mib": model_mib,
         "calibration_source": cal_source,
+        "calibration_w6c_side_counts": cal_side_counts,
+        "calibration_w6c_strata_counts": cal_strata_counts,
         "nodes_to_exclude": excl_nodes,
         "keep_fp32_wo_layers": list(wo_layers),
         "reduce_range": True,

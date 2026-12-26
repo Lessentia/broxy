@@ -29,6 +29,7 @@ Zero AST `assert` statements (safe under `python3 -OB`).
 from __future__ import annotations
 
 import argparse
+import csv
 import datetime as dt
 import hashlib
 import json
@@ -37,6 +38,7 @@ import os
 import re
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -51,8 +53,8 @@ BROXY_DATA_ROOT = Path("/srv/agents/agent-home/.t3-vint/projects/broxy")
 THIS_DIR = Path(__file__).resolve().parent
 R7_DIR = WORKTREE_ROOT / "tools/gate2_lab/r7"
 
-sys.path.insert(0, str(R7_DIR))
-import check_invariants_r7 as inv  # noqa: E402
+if str(THIS_DIR) not in sys.path:
+    sys.path.insert(0, str(THIS_DIR))
 
 PROMPT_PATH = THIS_DIR / "prompt_triplets_6c.txt"
 TRANSPORT_PATH = WORKTREE_ROOT / "tools/gate2_lab/flash4/transport.sh"
@@ -61,7 +63,7 @@ MINIMIZED_FAILURES_PATH = (
     BROXY_DATA_ROOT
     / ".broxy/ambitious-tests-20261225/test3_oracles_zerocot/test3a/minimized_failures.jsonl"
 )
-DEFAULT_OUT_DIR = WORKTREE_ROOT / ".broxy/wave6-ml/triplets"
+DEFAULT_OUT_DIR = WORKTREE_ROOT / ".broxy/wave6-ml/open-only-v2/triplets"
 SMALL_CFG_DIR = BROXY_DATA_ROOT / ".broxy/gate2-round4/small-input"
 V3_TEACHER_ONNX = (
     BROXY_DATA_ROOT
@@ -74,16 +76,37 @@ APPROVED_PROMPT_6C_SHA256 = "22899fcbca5f53b2a7bb340ccab5f2c113a6a16fbd2c59cf5d1
 MODEL_NAME = "deepseek-flash"
 TRIPLETS_PER_CALL = 8
 MAX_TOKENS_PER_CALL = 2000
-HARD_SPEND_CAP_USD = 0.95  # Strictly below $1.00 USD hard ceiling!
 
-# Official DeepSeek `deepseek-flash` pricing (USD per 1M tokens, verified api-docs.deepseek.com 2026):
+# Exact integer nano-USD pricing (`1 USD = 1_000_000_000 nUSD`; zero floating-point drift before rounding!)
+NUSD_PER_USD = 1_000_000_000
+HARD_CEILING_NUSD = 1_000_000_000  # Strict $1.00 USD hard ceiling in exact integer nano-USD!
+HARD_SPEND_CAP_NUSD = 950_000_000  # Default $0.95 USD cap strictly below $1.00 ceiling
+HARD_SPEND_CAP_USD = HARD_SPEND_CAP_NUSD / NUSD_PER_USD
+# Conservative upper bound if explicit legacy-orphan recovery is ever opted into ($0.0050 > max 479 actual $0.003307)
+LEGACY_AMBIGUOUS_ORPHAN_UPPER_NUSD = 5_000_000
+
+# Official DeepSeek `deepseek-flash` pricing (exact nano-USD per token = USD/1M * 1000):
 # Off-peak: 10:00-01:00 UTC + weekends/holidays; Peak: 01:00-04:00 & 06:00-10:00 UTC Mon-Fri.
+PRICE_OFFPEAK_HIT_NUSD_PER_TOK = 3       # $0.003 / 1M
+PRICE_OFFPEAK_MISS_NUSD_PER_TOK = 150    # $0.15  / 1M
+PRICE_OFFPEAK_OUT_NUSD_PER_TOK = 600     # $0.60  / 1M
+PRICE_PEAK_HIT_NUSD_PER_TOK = 6          # $0.006 / 1M
+PRICE_PEAK_MISS_NUSD_PER_TOK = 300       # $0.30  / 1M
+PRICE_PEAK_OUT_NUSD_PER_TOK = 1200       # $1.20  / 1M
 PRICE_OFFPEAK_HIT_PER_M = 0.003
 PRICE_OFFPEAK_MISS_PER_M = 0.15
 PRICE_OFFPEAK_OUT_PER_M = 0.60
 PRICE_PEAK_HIT_PER_M = 0.006
 PRICE_PEAK_MISS_PER_M = 0.30
 PRICE_PEAK_OUT_PER_M = 1.20
+
+FORBIDDEN_CLOSED_PATH_RE = re.compile(
+    r"(?:^|[/_.-])(?:ood[_-]?audit|ood[_-]?exam|canary[_-]?audit)(?:$|[/_.-])",
+    re.IGNORECASE,
+)
+FORBIDDEN_META_LEAK_RE = re.compile(
+    r"reasoning_content|Обязательные правила|Категория:|Верни JSON|\[X\]"
+)
 
 APPROVED_STRATA = frozenset({
     "regional_clean",
@@ -483,27 +506,119 @@ def is_peak_utc(now_utc: dt.datetime | None = None) -> bool:
     return (1 <= h < 4) or (6 <= h < 10)
 
 
-def compute_cost_usd(usage: Mapping[str, int], *, peak: bool) -> float:
+def usd_to_nusd_ceil(amount_usd: float) -> int:
+    require(
+        isinstance(amount_usd, (int, float))
+        and not isinstance(amount_usd, bool)
+        and math.isfinite(float(amount_usd))
+        and amount_usd > 0.0,
+        f"invalid USD amount: {amount_usd!r}",
+    )
+    return int(round(float(amount_usd) * NUSD_PER_USD))
+
+
+def compute_cost_nusd(usage: Mapping[str, int], *, peak: bool) -> int:
+    """Exact integer nano-USD cost computation (zero floating-point rounding drift)."""
     hit = int(usage.get("prompt_cache_hit_tokens", 0))
     miss = int(usage.get("prompt_cache_miss_tokens", 0))
     comp = int(usage.get("completion_tokens", 0))
+    require(hit >= 0 and miss >= 0 and comp >= 0, f"negative token counts in usage: {usage!r}")
     if peak:
         return (
-            (hit / 1_000_000.0) * PRICE_PEAK_HIT_PER_M
-            + (miss / 1_000_000.0) * PRICE_PEAK_MISS_PER_M
-            + (comp / 1_000_000.0) * PRICE_PEAK_OUT_PER_M
+            hit * PRICE_PEAK_HIT_NUSD_PER_TOK
+            + miss * PRICE_PEAK_MISS_NUSD_PER_TOK
+            + comp * PRICE_PEAK_OUT_NUSD_PER_TOK
         )
     return (
-        (hit / 1_000_000.0) * PRICE_OFFPEAK_HIT_PER_M
-        + (miss / 1_000_000.0) * PRICE_OFFPEAK_MISS_PER_M
-        + (comp / 1_000_000.0) * PRICE_OFFPEAK_OUT_PER_M
+        hit * PRICE_OFFPEAK_HIT_NUSD_PER_TOK
+        + miss * PRICE_OFFPEAK_MISS_NUSD_PER_TOK
+        + comp * PRICE_OFFPEAK_OUT_NUSD_PER_TOK
     )
 
 
-def reserve_upper_bound_peak_usd(payload_bytes: bytes, max_tokens: int = MAX_TOKENS_PER_CALL) -> float:
-    """Conservative PEAK upper bound before sending an API call (tokens <= ceil(bytes/2) + max_tokens)."""
+def compute_cost_usd(usage: Mapping[str, int], *, peak: bool) -> float:
+    return compute_cost_nusd(usage, peak=peak) / NUSD_PER_USD
+
+
+def reserve_upper_bound_peak_nusd(payload_bytes: bytes, max_tokens: int = MAX_TOKENS_PER_CALL) -> int:
+    """Conservative exact integer nano-USD PEAK upper bound before sending an API call."""
+    require(type(max_tokens) is int and max_tokens > 0, f"invalid max_tokens: {max_tokens!r}")
     est_in_tokens = math.ceil(len(payload_bytes) / 2.0)
-    return (est_in_tokens / 1_000_000.0) * PRICE_PEAK_MISS_PER_M + (max_tokens / 1_000_000.0) * PRICE_PEAK_OUT_PER_M
+    return est_in_tokens * PRICE_PEAK_MISS_NUSD_PER_TOK + max_tokens * PRICE_PEAK_OUT_NUSD_PER_TOK
+
+
+def reserve_upper_bound_peak_usd(payload_bytes: bytes, max_tokens: int = MAX_TOKENS_PER_CALL) -> float:
+    return reserve_upper_bound_peak_nusd(payload_bytes, max_tokens) / NUSD_PER_USD
+
+
+def validate_usage_completeness(usage_raw: object, *, content_nonempty: bool) -> tuple[dict[str, int], bool]:
+    """Validate API usage block strictly; returns (normalized_usage, is_complete_and_trustworthy).
+
+    If ANY required token field is missing, non-integer/bool, negative, inconsistent
+    (`hit + miss > prompt_tokens`), or `completion_tokens == 0` for non-empty content,
+    `is_complete_and_trustworthy` is False so the caller retains the FULL pre-request reservation!
+    """
+    if not isinstance(usage_raw, dict):
+        return {
+            "prompt_tokens": 0,
+            "prompt_cache_hit_tokens": 0,
+            "prompt_cache_miss_tokens": 0,
+            "completion_tokens": 0,
+        }, False
+
+    def _strict_nonneg_int(key: str) -> int | None:
+        val = usage_raw.get(key)
+        if type(val) is int and val >= 0:
+            return val
+        return None
+
+    pt = _strict_nonneg_int("prompt_tokens")
+    ct = _strict_nonneg_int("completion_tokens")
+    hit = _strict_nonneg_int("prompt_cache_hit_tokens")
+    miss = _strict_nonneg_int("prompt_cache_miss_tokens")
+
+    if pt is None or ct is None or pt <= 0:
+        return {
+            "prompt_tokens": pt or 0,
+            "prompt_cache_hit_tokens": hit or 0,
+            "prompt_cache_miss_tokens": miss or 0,
+            "completion_tokens": ct or 0,
+        }, False
+
+    if content_nonempty and ct <= 0:
+        return {
+            "prompt_tokens": pt,
+            "prompt_cache_hit_tokens": hit or 0,
+            "prompt_cache_miss_tokens": miss or 0,
+            "completion_tokens": ct,
+        }, False
+
+    # If cache hit/miss breakdown omitted, treat ALL prompt_tokens conservatively as cache miss
+    if hit is None and miss is None:
+        hit = 0
+        miss = pt
+    elif hit is None or miss is None:
+        return {
+            "prompt_tokens": pt,
+            "prompt_cache_hit_tokens": hit or 0,
+            "prompt_cache_miss_tokens": miss or 0,
+            "completion_tokens": ct,
+        }, False
+
+    if hit + miss != pt:
+        return {
+            "prompt_tokens": pt,
+            "prompt_cache_hit_tokens": hit,
+            "prompt_cache_miss_tokens": miss,
+            "completion_tokens": ct,
+        }, False
+
+    return {
+        "prompt_tokens": pt,
+        "prompt_cache_hit_tokens": hit,
+        "prompt_cache_miss_tokens": miss,
+        "completion_tokens": ct,
+    }, True
 
 
 def _normalize_words(text: str) -> list[str]:
@@ -678,23 +793,12 @@ def _interleave_by_doc(pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
 
 
 def build_jobs(train_seeds_path: Path = TRAIN_SEEDS_PATH) -> list[dict]:
-    """Build 520 deterministic allowlisted Zero-PII jobs x B=8 = 4,160 candidate 3-way triplets."""
-    by_domain = load_phase2b_seed_pools(train_seeds_path)
-    rings: dict[str, list[tuple[str, str]]] = {}
-    for st, doms in STRATUM_TO_DOMAINS.items():
-        comb = [item for d in doms for item in by_domain.get(d, [])]
-        require(bool(comb), f"empty seed pool for {st}")
-        rings[st] = _interleave_by_doc(comb)
-    cursors: dict[str, int] = {st: 0 for st in STRATUM_TO_DOMAINS}
+    """Build 520 deterministic allowlisted Zero-PII jobs x B=8 = 4,160 candidate 3-way triplets.
 
-    def next_seeds(st: str, count: int) -> list[tuple[str, str]]:
-        ring = rings[st]
-        out = []
-        for _ in range(count):
-            out.append(ring[cursors[st] % len(ring)])
-            cursors[st] += 1
-        return out
-
+    Provenance is tracked honestly via real `(job_id, frame_id, template_family)` identifiers —
+    NOT by cycling unrelated `train_seeds.jsonl` document IDs.
+    """
+    _ = train_seeds_path  # Retained in signature for CLI/test backwards compatibility; unused as provenance.
     jobs: list[dict] = []
 
     def add_job(
@@ -708,20 +812,17 @@ def build_jobs(train_seeds_path: Path = TRAIN_SEEDS_PATH) -> list[dict]:
         lowercase_mode: bool,
         user: str,
     ) -> None:
-        seeds = next_seeds(stratum, TRIPLETS_PER_CALL)
         jobs.append({
             "id": len(jobs),
             "frame_id": frame_id,
             "stratum": stratum,
             "sub_family": sub_family,
+            "template_family": f"{stratum}:{sub_family}",
             "triplets_per_job": TRIPLETS_PER_CALL,
             "both_slot_c1": both_slot_c1,
             "require_ref_p": require_ref_p,
             "require_ref_c2": require_ref_c2,
             "lowercase_mode": lowercase_mode,
-            "doc_id": seeds[0][0],
-            "source_family_id": seeds[0][0],
-            "triplet_seeds": seeds,
             "user": user,
         })
 
@@ -1336,15 +1437,15 @@ def render_triplet(
         if re.match(r"(?i)^(?:острый|обострение|хронический|ретро-бонус|индивидуальный|маржа|скидка|отсрочка|цена|трансфертная|входная)\b", span_val):
             return None, "grammar_oblique_prep"
 
-    doc_id, seed_id = job["triplet_seeds"][idx % len(job["triplet_seeds"])]
     tid = f"w6c-{job['id']:04d}-{idx}"
     base_meta = {
         "triplet_id": tid,
+        "job_id": int(job["id"]),
+        "frame_id": str(job["frame_id"]),
         "stratum": job["stratum"],
         "sub_family": job["sub_family"],
-        "doc_id": doc_id,
-        "seed_id": seed_id,
-        "source_family_id": doc_id,
+        "template_family": f"{job['stratum']}:{job['sub_family']}",
+        "origin_kind": "synthetic_template_job",
         "license": "synthetic_deepseek_distill_only",
         "origin": "deepseek_api_zero_cot_b8",
     }
@@ -1384,7 +1485,7 @@ def parse_api_response_in_memory(
     *,
     forbidden_grams: set[str] | None = None,
     forbidden_needles: set[str] | None = None,
-) -> tuple[list[dict], Counter, dict[str, int], str, int]:
+) -> tuple[list[dict], Counter, dict[str, int], bool, str, int]:
     """Strictly in-memory parser: discards raw API response & reasoning_content immediately!"""
     raw = json.loads(raw_bytes, object_pairs_hook=_strict_json_object_pairs)
     choices = raw.get("choices") if isinstance(raw, dict) else None
@@ -1403,29 +1504,23 @@ def parse_api_response_in_memory(
         if isinstance(extra_ch, dict) and isinstance(extra_ch.get("message"), dict):
             extra_ch["message"].pop("reasoning_content", None)
 
-    usage_raw = raw.get("usage") if isinstance(raw.get("usage"), dict) else {}
-    usage = {
-        "prompt_tokens": int(usage_raw.get("prompt_tokens", 0)),
-        "prompt_cache_hit_tokens": int(usage_raw.get("prompt_cache_hit_tokens", 0)),
-        "prompt_cache_miss_tokens": int(usage_raw.get("prompt_cache_miss_tokens", 0)),
-        "completion_tokens": int(usage_raw.get("completion_tokens", 0)),
-    }
-    # If provider omitted hit/miss split, conservatively treat all prompt_tokens as cache miss!
-    if usage["prompt_cache_hit_tokens"] == 0 and usage["prompt_cache_miss_tokens"] == 0 and usage["prompt_tokens"] > 0:
-        usage["prompt_cache_miss_tokens"] = usage["prompt_tokens"]
-
     content = msg.get("content", "")
-    if not isinstance(content, str) or not content.strip():
-        return [], Counter({"empty_content": TRIPLETS_PER_CALL}), usage, finish_reason, rc_chars
+    content_nonempty = isinstance(content, str) and bool(content.strip())
+    usage, usage_complete = validate_usage_completeness(
+        raw.get("usage"), content_nonempty=content_nonempty
+    )
+
+    if not content_nonempty:
+        return [], Counter({"empty_content": TRIPLETS_PER_CALL}), usage, usage_complete, finish_reason, rc_chars
 
     try:
         parsed = json.loads(content, object_pairs_hook=_strict_json_object_pairs)
     except (json.JSONDecodeError, ValueError):
-        return [], Counter({f"bad_json_{finish_reason}": TRIPLETS_PER_CALL}), usage, finish_reason, rc_chars
+        return [], Counter({f"bad_json_{finish_reason}": TRIPLETS_PER_CALL}), usage, usage_complete, finish_reason, rc_chars
 
     items = parsed.get("triplets") if isinstance(parsed, dict) else None
     if not isinstance(items, list):
-        return [], Counter({"missing_triplets_list": TRIPLETS_PER_CALL}), usage, finish_reason, rc_chars
+        return [], Counter({"missing_triplets_list": TRIPLETS_PER_CALL}), usage, usage_complete, finish_reason, rc_chars
 
     accepted: list[dict] = []
     rejects: Counter = Counter()
@@ -1443,36 +1538,65 @@ def parse_api_response_in_memory(
             rejects[reason] += 1
     if len(items) < TRIPLETS_PER_CALL:
         rejects["short_triplet_array"] += TRIPLETS_PER_CALL - len(items)
-    return accepted, rejects, usage, finish_reason, rc_chars
+    return accepted, rejects, usage, usage_complete, finish_reason, rc_chars
 
 
 class DurableBudgetRunner:
-    """Thread-safe pre-request upper-bound reservation & zero-retry durable ledger."""
+    """Thread-safe exact integer nano-USD pre-request reservation & zero-retry durable ledger."""
 
     def __init__(
         self,
         out_dir: Path,
         *,
-        hard_cap_usd: float = HARD_SPEND_CAP_USD,
+        hard_cap_usd: float | None = None,
+        hard_cap_nusd: int | None = None,
         target_accepted: int = 3600,
+        strict_markers: bool = True,
+        legacy_orphan_upper_nusd: int | None = None,
     ) -> None:
-        require(0.0 < hard_cap_usd <= 1.00, f"hard_cap_usd={hard_cap_usd} exceeds $1.00 hard cap!")
+        if hard_cap_nusd is not None:
+            require(
+                type(hard_cap_nusd) is int and 0 < hard_cap_nusd <= HARD_CEILING_NUSD,
+                f"hard_cap_nusd={hard_cap_nusd!r} exceeds $1.00 ({HARD_CEILING_NUSD} nUSD) hard cap!",
+            )
+            cap_nusd = hard_cap_nusd
+        else:
+            cap_f = HARD_SPEND_CAP_USD if hard_cap_usd is None else float(hard_cap_usd)
+            require(
+                isinstance(cap_f, float) and math.isfinite(cap_f) and 0.0 < cap_f <= 1.00,
+                f"hard_cap_usd={cap_f} exceeds $1.00 hard cap!",
+            )
+            cap_nusd = usd_to_nusd_ceil(cap_f)
+            require(
+                0 < cap_nusd <= HARD_CEILING_NUSD,
+                f"hard_cap_nusd={cap_nusd} exceeds $1.00 ({HARD_CEILING_NUSD} nUSD) hard cap!",
+            )
+
         self.out_dir = out_dir
         self.markers_dir = out_dir / "markers"
         self.ledger_path = out_dir / "ledger.jsonl"
         self.triplets_path = out_dir / "triplets_accepted.jsonl"
         self.summary_path = out_dir / "budget_summary.json"
-        self.hard_cap_usd = float(hard_cap_usd)
+        self.hard_cap_nusd = cap_nusd
+        self.hard_cap_usd = cap_nusd / NUSD_PER_USD
         self.target_accepted = int(target_accepted)
+        self.strict_markers = bool(strict_markers)
+        self.legacy_orphan_upper_nusd = (
+            LEGACY_AMBIGUOUS_ORPHAN_UPPER_NUSD if legacy_orphan_upper_nusd is None else int(legacy_orphan_upper_nusd)
+        )
+        require(
+            self.legacy_orphan_upper_nusd >= LEGACY_AMBIGUOUS_ORPHAN_UPPER_NUSD,
+            f"legacy_orphan_upper_nusd={self.legacy_orphan_upper_nusd} below safe upper bound {LEGACY_AMBIGUOUS_ORPHAN_UPPER_NUSD}",
+        )
         self.lock = threading.Lock()
 
         self.out_dir.mkdir(parents=True, exist_ok=True)
         self.markers_dir.mkdir(parents=True, exist_ok=True)
 
-        self.settled_peak_usd = 0.0
-        self.settled_tier_usd = 0.0
-        self.committed_failed_peak_usd = 0.0
-        self.in_flight_peak_usd = 0.0
+        self.settled_peak_nusd = 0
+        self.settled_tier_nusd = 0
+        self.committed_failed_peak_nusd = 0
+        self.in_flight_peak_nusd = 0
         self.accepted_total = 0
         self.completed_jobs: set[int] = set()
         self.usage_totals: Counter = Counter()
@@ -1480,6 +1604,29 @@ class DurableBudgetRunner:
         self.status_counts: Counter = Counter()
         self.stratum_accepted: Counter = Counter()
         self._load_existing()
+
+    @property
+    def committed_failed_peak_usd(self) -> float:
+        return self.committed_failed_peak_nusd / NUSD_PER_USD
+
+    @property
+    def settled_peak_usd(self) -> float:
+        return self.settled_peak_nusd / NUSD_PER_USD
+
+    @property
+    def settled_tier_usd(self) -> float:
+        return self.settled_tier_nusd / NUSD_PER_USD
+
+    def _parse_ledger_nusd(self, rec: dict, nusd_key: str, usd_key: str) -> int:
+        val_n = rec.get(nusd_key)
+        if type(val_n) is int and val_n >= 0:
+            return val_n
+        val_u = rec.get(usd_key)
+        require(
+            isinstance(val_u, (int, float)) and not isinstance(val_u, bool) and val_u >= 0.0,
+            f"corrupt ledger monetary field {nusd_key}/{usd_key}: {rec!r}",
+        )
+        return math.ceil(float(val_u) * NUSD_PER_USD)
 
     def _load_existing(self) -> None:
         if self.ledger_path.is_file():
@@ -1492,8 +1639,8 @@ class DurableBudgetRunner:
                 st = str(rec["status"])
                 self.status_counts[st] += 1
                 if st == "ok":
-                    self.settled_peak_usd += float(rec.get("actual_peak_usd", 0.0))
-                    self.settled_tier_usd += float(rec.get("actual_tier_usd", 0.0))
+                    self.settled_peak_nusd += self._parse_ledger_nusd(rec, "actual_peak_nusd", "actual_peak_usd")
+                    self.settled_tier_nusd += self._parse_ledger_nusd(rec, "actual_tier_nusd", "actual_tier_usd")
                     acc = int(rec.get("accepted_count", 0))
                     self.accepted_total += acc
                     self.stratum_accepted[str(rec.get("stratum", "unknown"))] += acc
@@ -1502,22 +1649,59 @@ class DurableBudgetRunner:
                     for k in ("prompt_tokens", "prompt_cache_hit_tokens", "prompt_cache_miss_tokens", "completion_tokens"):
                         self.usage_totals[k] += int(u.get(k, 0))
                 else:
-                    # Failed or unknown-outcome call permanently retains its upper-bound reservation!
-                    self.committed_failed_peak_usd += float(rec.get("reserved_peak_usd", 0.0))
+                    # Failed, incomplete-usage, or unknown-outcome call permanently retains full upper-bound reservation!
+                    self.committed_failed_peak_nusd += self._parse_ledger_nusd(
+                        rec, "reserved_peak_nusd", "reserved_peak_usd"
+                    )
 
-        # Also count any orphan `.sent` markers not yet in ledger (crash recovery: never retry & reserve upper bound!)
-        for mp in self.markers_dir.glob("[0-9]*.sent"):
+        # Recover any orphan `.sent` markers not yet in ledger (crash recovery: NEVER retry!)
+        for mp in sorted(self.markers_dir.glob("[0-9]*.sent")):
             try:
                 jid = int(mp.stem)
             except ValueError:
                 continue
-            if jid not in self.completed_jobs:
+            if jid in self.completed_jobs:
+                continue
+            raw_txt = mp.read_text(encoding="utf-8", errors="replace").strip()
+            parsed_nusd: int | None = None
+            try:
+                mobj = json.loads(raw_txt)
+                if (
+                    isinstance(mobj, dict)
+                    and mobj.get("schema") == "sent_marker.v2"
+                    and type(mobj.get("reserved_peak_nusd")) is int
+                    and mobj["reserved_peak_nusd"] > 0
+                    and isinstance(mobj.get("request_sha256"), str)
+                    and len(mobj["request_sha256"]) == 64
+                ):
+                    parsed_nusd = mobj["reserved_peak_nusd"]
+            except json.JSONDecodeError:
+                parsed_nusd = None
+
+            if parsed_nusd is not None:
                 self.completed_jobs.add(jid)
-                self.status_counts["orphan_sent_no_retry"] += 1
-                self.committed_failed_peak_usd += 0.0030  # Conservative upper bound per unknown orphan!
+                self.status_counts["orphan_sent_reserved_no_retry"] += 1
+                self.committed_failed_peak_nusd += parsed_nusd
+            elif self.strict_markers:
+                raise ValueError(
+                    f"FAIL-CLOSED ambiguous/legacy orphan marker {mp.name} lacks exact reserved_peak_nusd; "
+                    "refusing to guess or retry"
+                )
+            else:
+                self.completed_jobs.add(jid)
+                self.status_counts["orphan_legacy_upper_bound_no_retry"] += 1
+                self.committed_failed_peak_nusd += self.legacy_orphan_upper_nusd
+
+        require(
+            self.total_committed_peak_nusd() <= HARD_CEILING_NUSD,
+            f"FAIL-CLOSED loaded spend {self.total_committed_peak_nusd()} nUSD exceeds $1.00 ({HARD_CEILING_NUSD} nUSD) ceiling!",
+        )
+
+    def total_committed_peak_nusd(self) -> int:
+        return self.settled_peak_nusd + self.committed_failed_peak_nusd + self.in_flight_peak_nusd
 
     def total_committed_peak_usd(self) -> float:
-        return self.settled_peak_usd + self.committed_failed_peak_usd + self.in_flight_peak_usd
+        return self.total_committed_peak_nusd() / NUSD_PER_USD
 
     def _append_jsonl_fsync(self, path: Path, rows: list[dict]) -> None:
         if not rows:
@@ -1529,39 +1713,45 @@ class DurableBudgetRunner:
             os.fsync(f.fileno())
 
     def write_summary_atomic(self) -> dict:
+        worst_peak_nusd = self.settled_peak_nusd + self.committed_failed_peak_nusd
+        rem_nusd = max(0, self.hard_cap_nusd - worst_peak_nusd)
         summary = {
             "timestamp_utc": dt.datetime.now(dt.timezone.utc).isoformat(),
             "model": MODEL_NAME,
             "thinking": {"type": "disabled"},
             "triplets_per_call_B": TRIPLETS_PER_CALL,
             "max_tokens_per_call": MAX_TOKENS_PER_CALL,
-            "hard_cap_usd": self.hard_cap_usd,
-            "pricing_usd_per_1m": {
+            "hard_cap_nusd": self.hard_cap_nusd,
+            "hard_cap_usd": round(self.hard_cap_nusd / NUSD_PER_USD, 6),
+            "pricing_nusd_per_token": {
                 "offpeak": {
-                    "hit": PRICE_OFFPEAK_HIT_PER_M,
-                    "miss": PRICE_OFFPEAK_MISS_PER_M,
-                    "output": PRICE_OFFPEAK_OUT_PER_M,
+                    "hit": PRICE_OFFPEAK_HIT_NUSD_PER_TOK,
+                    "miss": PRICE_OFFPEAK_MISS_NUSD_PER_TOK,
+                    "output": PRICE_OFFPEAK_OUT_NUSD_PER_TOK,
                 },
                 "peak": {
-                    "hit": PRICE_PEAK_HIT_PER_M,
-                    "miss": PRICE_PEAK_MISS_PER_M,
-                    "output": PRICE_PEAK_OUT_PER_M,
+                    "hit": PRICE_PEAK_HIT_NUSD_PER_TOK,
+                    "miss": PRICE_PEAK_MISS_NUSD_PER_TOK,
+                    "output": PRICE_PEAK_OUT_NUSD_PER_TOK,
                 },
             },
-            "settled_tier_usd": round(self.settled_tier_usd, 6),
-            "settled_peak_upper_usd": round(self.settled_peak_usd, 6),
-            "committed_failed_peak_usd": round(self.committed_failed_peak_usd, 6),
-            "total_worst_case_peak_usd": round(self.settled_peak_usd + self.committed_failed_peak_usd, 6),
-            "remaining_peak_cap_usd": round(
-                max(0.0, self.hard_cap_usd - (self.settled_peak_usd + self.committed_failed_peak_usd)), 6
-            ),
+            "settled_tier_nusd": self.settled_tier_nusd,
+            "settled_peak_upper_nusd": self.settled_peak_nusd,
+            "committed_failed_peak_nusd": self.committed_failed_peak_nusd,
+            "total_worst_case_peak_nusd": worst_peak_nusd,
+            "remaining_peak_cap_nusd": rem_nusd,
+            "settled_tier_usd": round(self.settled_tier_nusd / NUSD_PER_USD, 6),
+            "settled_peak_upper_usd": round(self.settled_peak_nusd / NUSD_PER_USD, 6),
+            "committed_failed_peak_usd": round(self.committed_failed_peak_nusd / NUSD_PER_USD, 6),
+            "total_worst_case_peak_usd": round(worst_peak_nusd / NUSD_PER_USD, 6),
+            "remaining_peak_cap_usd": round(rem_nusd / NUSD_PER_USD, 6),
             "accepted_triplets": self.accepted_total,
             "accepted_by_stratum": dict(sorted(self.stratum_accepted.items())),
             "usd_tier_per_1k_accepted": round(
-                1000.0 * self.settled_tier_usd / max(1, self.accepted_total), 6
+                1000.0 * (self.settled_tier_nusd / NUSD_PER_USD) / max(1, self.accepted_total), 6
             ),
             "usd_peak_per_1k_accepted": round(
-                1000.0 * self.settled_peak_usd / max(1, self.accepted_total), 6
+                1000.0 * (self.settled_peak_nusd / NUSD_PER_USD) / max(1, self.accepted_total), 6
             ),
             "jobs_completed_or_marked": len(self.completed_jobs),
             "status_counts": dict(self.status_counts),
@@ -1597,19 +1787,31 @@ class DurableBudgetRunner:
             forbidden_local_values=forbidden_local_values,
         )
         digest = sha256_bytes(payload)
-        reserve_usd = reserve_upper_bound_peak_usd(payload, MAX_TOKENS_PER_CALL)
+        reserve_nusd = reserve_upper_bound_peak_nusd(payload, MAX_TOKENS_PER_CALL)
+        pre_ts = dt.datetime.now(dt.timezone.utc).isoformat()
+        marker_doc = {
+            "schema": "sent_marker.v2",
+            "job_id": jid,
+            "frame_id": str(job.get("frame_id", "")),
+            "request_sha256": digest,
+            "reserved_peak_nusd": reserve_nusd,
+            "max_tokens": MAX_TOKENS_PER_CALL,
+            "timestamp_utc": pre_ts,
+        }
 
-        # Atomic check-and-reserve under lock BEFORE touching network!
+        # Atomic check-and-reserve in exact integer nano-USD BEFORE touching network!
         with self.lock:
             if jid in self.completed_jobs or sent_marker.exists():
                 return "already_done_or_marked"
             if self.accepted_total >= self.target_accepted:
                 return "target_reached"
-            if self.total_committed_peak_usd() + reserve_usd > self.hard_cap_usd:
+            if self.total_committed_peak_nusd() + reserve_nusd > self.hard_cap_nusd:
+                return "budget_cap_reached"
+            if self.total_committed_peak_nusd() + reserve_nusd > HARD_CEILING_NUSD:
                 return "budget_cap_reached"
             try:
                 with sent_marker.open("xb") as f:
-                    f.write(digest.encode("ascii"))
+                    f.write((json.dumps(marker_doc, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8"))
                     f.flush()
                     os.fsync(f.fileno())
             except FileExistsError:
@@ -1619,7 +1821,7 @@ class DurableBudgetRunner:
                 os.fsync(fd)
             finally:
                 os.close(fd)
-            self.in_flight_peak_usd += reserve_usd
+            self.in_flight_peak_nusd += reserve_nusd
             self.completed_jobs.add(jid)
 
         # Execute project transport without exposing credentials; NEVER persist raw stdout/stderr!
@@ -1650,53 +1852,61 @@ class DurableBudgetRunner:
             status = f"http_err_{rc}"
             rec = {
                 "job_id": jid,
+                "frame_id": str(job.get("frame_id", "")),
                 "stratum": job["stratum"],
                 "sub_family": job["sub_family"],
                 "request_sha256": digest,
                 "timestamp_utc": call_ts.isoformat(),
                 "tier_at_call": "peak" if peak_now else "offpeak",
                 "status": status,
-                "reserved_peak_usd": round(reserve_usd, 6),
-                "actual_peak_usd": round(reserve_usd, 6),
-                "actual_tier_usd": round(reserve_usd, 6),
+                "reserved_peak_nusd": reserve_nusd,
+                "actual_peak_nusd": reserve_nusd,
+                "actual_tier_nusd": reserve_nusd,
+                "reserved_peak_usd": round(reserve_nusd / NUSD_PER_USD, 6),
+                "actual_peak_usd": round(reserve_nusd / NUSD_PER_USD, 6),
+                "actual_tier_usd": round(reserve_nusd / NUSD_PER_USD, 6),
                 "accepted_count": 0,
                 "elapsed_secs": elapsed,
             }
             with self.lock:
-                self.in_flight_peak_usd = max(0.0, self.in_flight_peak_usd - reserve_usd)
-                self.committed_failed_peak_usd += reserve_usd
+                self.in_flight_peak_nusd = max(0, self.in_flight_peak_nusd - reserve_nusd)
+                self.committed_failed_peak_nusd += reserve_nusd
                 self.status_counts[status] += 1
                 self._append_jsonl_fsync(self.ledger_path, [rec])
                 self.write_summary_atomic()
             return status
 
         try:
-            accepted, rejects, usage, finish_reason, rc_chars = parse_api_response_in_memory(
+            accepted, rejects, usage, usage_complete, finish_reason, rc_chars = parse_api_response_in_memory(
                 stdout_bytes,
                 job,
                 forbidden_grams=forbidden_grams,
                 forbidden_needles=forbidden_needles,
             )
         except (ValueError, KeyError, TypeError) as exc:
-            # Drop stdout_bytes immediately; keep reserve_usd committed (no retry!)
+            # Drop stdout_bytes immediately; keep FULL reserve_nusd committed (no retry!)
             status = f"parse_err_{str(exc)[:32]}"
             rec = {
                 "job_id": jid,
+                "frame_id": str(job.get("frame_id", "")),
                 "stratum": job["stratum"],
                 "sub_family": job["sub_family"],
                 "request_sha256": digest,
                 "timestamp_utc": call_ts.isoformat(),
                 "tier_at_call": "peak" if peak_now else "offpeak",
                 "status": status,
-                "reserved_peak_usd": round(reserve_usd, 6),
-                "actual_peak_usd": round(reserve_usd, 6),
-                "actual_tier_usd": round(reserve_usd, 6),
+                "reserved_peak_nusd": reserve_nusd,
+                "actual_peak_nusd": reserve_nusd,
+                "actual_tier_nusd": reserve_nusd,
+                "reserved_peak_usd": round(reserve_nusd / NUSD_PER_USD, 6),
+                "actual_peak_usd": round(reserve_nusd / NUSD_PER_USD, 6),
+                "actual_tier_usd": round(reserve_nusd / NUSD_PER_USD, 6),
                 "accepted_count": 0,
                 "elapsed_secs": elapsed,
             }
             with self.lock:
-                self.in_flight_peak_usd = max(0.0, self.in_flight_peak_usd - reserve_usd)
-                self.committed_failed_peak_usd += reserve_usd
+                self.in_flight_peak_nusd = max(0, self.in_flight_peak_nusd - reserve_nusd)
+                self.committed_failed_peak_nusd += reserve_nusd
                 self.status_counts[status] += 1
                 self._append_jsonl_fsync(self.ledger_path, [rec])
                 self.write_summary_atomic()
@@ -1705,88 +1915,411 @@ class DurableBudgetRunner:
             # Explicitly release raw API response buffer from local scope
             stdout_bytes = b""
 
-        actual_peak = compute_cost_usd(usage, peak=True)
-        actual_tier = compute_cost_usd(usage, peak=peak_now)
+        if usage_complete:
+            actual_peak_nusd = compute_cost_nusd(usage, peak=True)
+            actual_tier_nusd = compute_cost_nusd(usage, peak=peak_now)
+            # Never under-charge if actual somehow exceeds reserve; charge exact max on anomaly
+            charged_peak_nusd = actual_peak_nusd
+            charged_tier_nusd = actual_tier_nusd
+            status_out = "ok"
+        else:
+            # Incomplete or untrustworthy usage block -> hold FULL conservative pre-request reserve!
+            charged_peak_nusd = max(reserve_nusd, compute_cost_nusd(usage, peak=True))
+            charged_tier_nusd = max(reserve_nusd, compute_cost_nusd(usage, peak=peak_now))
+            status_out = "incomplete_usage_reserved"
+
         rec = {
             "job_id": jid,
+            "frame_id": str(job.get("frame_id", "")),
             "stratum": job["stratum"],
             "sub_family": job["sub_family"],
             "request_sha256": digest,
             "timestamp_utc": call_ts.isoformat(),
             "tier_at_call": "peak" if peak_now else "offpeak",
-            "status": "ok",
+            "status": status_out,
+            "usage_complete": usage_complete,
             "finish_reason": finish_reason,
-            "reserved_peak_usd": round(reserve_usd, 6),
-            "actual_peak_usd": round(actual_peak, 6),
-            "actual_tier_usd": round(actual_tier, 6),
+            "reserved_peak_nusd": reserve_nusd,
+            "actual_peak_nusd": charged_peak_nusd,
+            "actual_tier_nusd": charged_tier_nusd,
+            "reserved_peak_usd": round(reserve_nusd / NUSD_PER_USD, 6),
+            "actual_peak_usd": round(charged_peak_nusd / NUSD_PER_USD, 6),
+            "actual_tier_usd": round(charged_tier_nusd / NUSD_PER_USD, 6),
             "usage": usage,
-            "accepted_count": len(accepted),
+            "accepted_count": len(accepted) if usage_complete else 0,
             "reject_reasons": dict(rejects),
             "reasoning_chars_discarded": rc_chars,
             "elapsed_secs": elapsed,
         }
         with self.lock:
-            self.in_flight_peak_usd = max(0.0, self.in_flight_peak_usd - reserve_usd)
-            self.settled_peak_usd += actual_peak
-            self.settled_tier_usd += actual_tier
-            self.accepted_total += len(accepted)
-            self.stratum_accepted[job["stratum"]] += len(accepted)
-            self.reasoning_chars_observed += rc_chars
-            self.status_counts["ok"] += 1
-            for k in ("prompt_tokens", "prompt_cache_hit_tokens", "prompt_cache_miss_tokens", "completion_tokens"):
-                self.usage_totals[k] += int(usage.get(k, 0))
-            self._append_jsonl_fsync(self.triplets_path, accepted)
+            self.in_flight_peak_nusd = max(0, self.in_flight_peak_nusd - reserve_nusd)
+            if usage_complete:
+                self.settled_peak_nusd += charged_peak_nusd
+                self.settled_tier_nusd += charged_tier_nusd
+                self.accepted_total += len(accepted)
+                self.stratum_accepted[job["stratum"]] += len(accepted)
+                self.reasoning_chars_observed += rc_chars
+                self.status_counts["ok"] += 1
+                for k in ("prompt_tokens", "prompt_cache_hit_tokens", "prompt_cache_miss_tokens", "completion_tokens"):
+                    self.usage_totals[k] += int(usage.get(k, 0))
+                self._append_jsonl_fsync(self.triplets_path, accepted)
+            else:
+                self.committed_failed_peak_nusd += charged_peak_nusd
+                self.status_counts[status_out] += 1
             self._append_jsonl_fsync(self.ledger_path, [rec])
             self.write_summary_atomic()
-        return "ok"
+        return status_out
+
+
+@dataclass(frozen=True)
+class OpenCorpusSpec:
+    name: str
+    path: Path
+    schema: str
+    expected_sha256: str
+    min_items: int = 1
+
+
+def build_open_decontamination_allowlist(
+    *,
+    broxy_root: Path = BROXY_DATA_ROOT,
+    worktree_root: Path = WORKTREE_ROOT,
+) -> tuple[OpenCorpusSpec, ...]:
+    """Explicit open-only decontamination allowlist (ZERO hidden defaults, ZERO closed/audit inputs!).
+
+    STRICTLY EXCLUDES:
+    - `ood_audit.jsonl`, `ood_audit-pairs.jsonl` (any version)
+    - `.broxy/ood-exam-v3/*`
+    - `canary-audit-v2.jsonl` (evaluated strictly post-training, NEVER filters/tunes training data)
+    Uses actual open evaluation corpora (`local4/local.jsonl`, `bench-v2-r2/corpora/canary-dev-v2.jsonl`).
+    """
+    return (
+        OpenCorpusSpec("E7-multinational", broxy_root / ".broxy/gate2-round5/e7/holdout.jsonl", "jsonl_text", "c93d29cfb423654d7f97f11318eeea569958979d0e9d54bc612cbeadab5c1db2", 156),
+        OpenCorpusSpec("E6", broxy_root / ".broxy/gate2-round5/e6/holdout.jsonl", "jsonl_text", "8da8794b9266c415c817812411e938541bf0fc11e959e0826f4fbc0be7937efc", 118),
+        OpenCorpusSpec("E5", broxy_root / ".broxy/gate2-round45/e5/holdout.jsonl", "jsonl_text", "916bab6c205666ca036607d8933976c996a09a87a935e1db191c4d919e503ebb", 119),
+        OpenCorpusSpec("E4-152fz", broxy_root / ".broxy/gate2-round4/e4/e4.jsonl", "jsonl_text", "d8312b730e337c2d9f9de34e9ed7162014f5b73d4041ba79258cdb5937399f6e", 248),
+        OpenCorpusSpec("E3-NEREL", broxy_root / ".broxy/gate2-round3/names/e3.jsonl", "jsonl_text", "5c1116664ebbfd859ad488602eda021a427240a20c3cd33ffe604203bfc4d9b7", 340),
+        OpenCorpusSpec("E2-gray-zone", broxy_root / ".broxy/gate2-round2/input/ru_gray_zone_corpus.jsonl", "jsonl_text", "72ac159c48d90a3c21819ee8fa31389d647c9a3594e52fdb1be564a62082a97d", 1),
+        OpenCorpusSpec("E2-challenge", broxy_root / ".broxy/gate2-round2/input/challenge.jsonl", "jsonl_text", "73f1b92dcf4776c22f5416c2f8f1164d7ff6974daef7016d7edd8a8831c15d6c", 1),
+        OpenCorpusSpec("public4-local4", broxy_root / ".broxy/gate2-round4/local4/local.jsonl", "jsonl_text", "9784205557895cfe75b720cb876eb0bdf1ca021c741dc7899ad1e3deff4b9670", 519),
+        OpenCorpusSpec("88-medical", broxy_root / ".broxy/gate2-round3/public/medical.jsonl", "jsonl_text", "4aa232a6141396a23e01dd47b2d9451c9022b9b6cbb9911f13e98048cac502b6", 37),
+        OpenCorpusSpec("88-offers", broxy_root / ".broxy/gate2-round3/public/offers.jsonl", "jsonl_text", "af0575223086c6715e82381c5bb06d48f6f927c21452e0ea96f18a12b752de5e", 51),
+        OpenCorpusSpec("R3-val-128", broxy_root / ".broxy/gate2-round3/data1/val.jsonl", "jsonl_text", "abc5393239cb2266fb10c8e7d8faae91965b2d01868bc8875bc1037c7457e3dd", 128),
+        OpenCorpusSpec("R3-holdout", broxy_root / ".broxy/gate2-round3/data1/holdout.jsonl", "jsonl_text", "0dde2040658b159ad905fb644cd9111e3766e925abe6b3c638fd2ceb7423aaab", 1),
+        OpenCorpusSpec("R2-holdout", broxy_root / ".broxy/gate2-round2/data1/holdout.jsonl", "jsonl_text", "0dde2040658b159ad905fb644cd9111e3766e925abe6b3c638fd2ceb7423aaab", 1),
+        OpenCorpusSpec("cal-rows-tsv", broxy_root / ".broxy/gate2-round45/cal/rows.tsv", "tsv", "c2720a9df3f49371cba3a8960c4394cbf029d5fc30bb5defa2385ba83233481f", 921),
+        OpenCorpusSpec("R3-calibration-tsv", broxy_root / ".broxy/gate2-round3/calibration.tsv", "tsv", "68e4091bda9e62c094e801b63d650ea78eb54cf07578c99d7aa7405e152e7a73", 1),
+        OpenCorpusSpec("E8-jigsaw-turns", broxy_root / ".broxy/gate2-round6-cascade/e8_jigsaw.jsonl", "jigsaw_turns", "9261c44d3c06c525e58c53d48b9e8b85c29cbd31c1aa4bbb727fc28b24294be8", 1),
+        OpenCorpusSpec("BSL-SQL-clean", broxy_root / ".broxy/gate2-round6-cascade/bsl_sql_clean.jsonl", "jsonl_text", "936ca8e4c9ac76dedea9bdd1d2d55d3c551b79180507dd02bce3b939d47b3071", 37),
+        OpenCorpusSpec("Diagonal-rendered-800", worktree_root / "tools/gate2_lab/attack.toml", "diagonal_toml", "98d4b7c533906e34f67b70ff8ac0b703decc9e4080e3a3e8b0b8485ec66b51ec", 800),
+        OpenCorpusSpec("Track3-pilot-148", broxy_root / ".broxy/nextgen-wave/track3-public-data/pilot.jsonl", "jsonl_text", "664edcbc291c7d51461bf09e9873d999a4b1f238227e70484dc23ad996b5abec", 148),
+        OpenCorpusSpec("Track3-synthetic-64", broxy_root / ".broxy/nextgen-wave/track3-public-data/synthetic-pairs.jsonl", "synthetic_pairs", "ec673aa900c31464a7ddc472014dca08fbd77a7feaabfd74ce7e01d78ddb6929", 64),
+        OpenCorpusSpec("Track3-eval-274-sha", broxy_root / ".broxy/nextgen-wave/track3-public-data/evaluation.jsonl", "hash_only_journal", "5bc4fb87b9e6c8c8fa33227d424e1ecf1cb947f5406b1b28761a36c44d87e3c8", 274),
+        OpenCorpusSpec("Track3-okpd-26-sha", broxy_root / ".broxy/nextgen-wave/track3-public-data/okpd-evaluation.jsonl", "hash_only_journal", "2b2dcfbbf27d88abe804ad0fe632ef0bd55d8be4c2d65d504b9e291fe766bef8", 26),
+        OpenCorpusSpec("Track3-sql-8-sha", broxy_root / ".broxy/nextgen-wave/track3-public-data/sql-evaluation.jsonl", "hash_only_journal", "a134b2624b7e768df834a9623edb5aa77913f06d712d168e7064209454b763ee", 8),
+        OpenCorpusSpec("canary-dev-v2-256", broxy_root / ".broxy/gate2-round7/canary_dev_v2.jsonl", "jsonl_text", "4babaa598472c10241773af5924b92bb9d3adb705f07e62457e15c19fedcb937", 256),
+        OpenCorpusSpec("canary-dev-r7-v2-256", broxy_root / ".broxy/gate2-round7-v2/canary_dev_r7_v2.jsonl", "jsonl_text", "b6cd7bd6842441fa81c14c0ab493cbcc42cf45df024a0f3c1fdc8c8dd7d41375", 256),
+        OpenCorpusSpec("bench-v2-r2-canary-dev-256", broxy_root / ".broxy/bench-v2-r2/corpora/canary-dev-v2.jsonl", "jsonl_text", "f0abf8fd7b001e260d0d0c45ad1e98cb9bf879691543a6572aa0c0afb27ab35f", 256),
+        OpenCorpusSpec("R4-data1-train", broxy_root / ".broxy/gate2-round4/data1/train.jsonl", "jsonl_text", "65b09d672851020408cfa706efa9e87af0552b60d5efa7ba9775076ea0d60b04", 1),
+        OpenCorpusSpec("NEREL-v1.1-full-933", broxy_root / ".broxy/gate2-round2/sealed/nerel.tgz", "nerel_tgz", "ffd4691e04a8df2a4cabddd361a168da41dffd281b9810709fb20e7b0513b7cc", 933),
+        OpenCorpusSpec("Hive-pii-bench-1810", broxy_root / ".broxy/gate2-round4/e4/inputs", "hive_json_dir", "00809eaa69fe490dc0d1d2d7f7090005deae0fc4995b896ca680c53d0b4546a8", 1810),
+        OpenCorpusSpec("Redmadrobot-pii-bench-2841", broxy_root / ".broxy/gate2-round4/e4/inputs/test.csv", "csv_text", "6bf544a380a3ee5bec94b946124bea3afaecce49e734679ad0f0c0e7c12977bb", 2841),
+        OpenCorpusSpec("Phase2B-ood-cal-580", broxy_root / ".broxy/public-ru-ood-v2/ood_cal.jsonl", "jsonl_text", "16326a9cb929a8554a5883ca95e34c3b3c3e5d3d726824b125c5f625d5de0f7e", 580),
+        OpenCorpusSpec("Phase2B-ood-cal-pairs-216", broxy_root / ".broxy/public-ru-ood-v2/ood_cal-pairs.jsonl", "jsonl_text", "b5bed3138a69b1768ae2807338f3bb135bd675a357e3cc99a969f7885a07ffbb", 216),
+        OpenCorpusSpec("minimized-failures-local", broxy_root / ".broxy/ambitious-tests-20261225/test3_oracles_zerocot/test3a/minimized_failures.jsonl", "minimized_failures", "eef48a1d1be31cb3b046f84064a2d679fb8202356fd7ea356e940aec074e02ed", 1),
+    )
+
+
+def assert_open_allowlisted_path(path: Path, allowed_realpaths: frozenset[str] | None = None) -> Path:
+    """Pre-loader security gate: MUST run BEFORE opening ANY decontamination corpus!
+
+    Rejects symlinks, closed/audit paths (`ood_audit*`, `ood-exam-v3`, `canary-audit*`),
+    and any resolved `realpath` outside the explicit `allowed_realpaths` allowlist.
+    """
+    raw_s = str(path)
+    if FORBIDDEN_CLOSED_PATH_RE.search(raw_s):
+        raise ValueError(f"FORBIDDEN CLOSED/AUDIT PATH REFUSED BEFORE LOAD: {raw_s}")
+    require(not path.is_symlink(), f"FAIL-CLOSED symlink corpus refused before load: {raw_s}")
+    resolved = Path(os.path.realpath(path))
+    res_s = str(resolved)
+    if FORBIDDEN_CLOSED_PATH_RE.search(res_s):
+        raise ValueError(f"FORBIDDEN CLOSED/AUDIT REALPATH REFUSED BEFORE LOAD: {res_s}")
+    if allowed_realpaths is not None and res_s not in allowed_realpaths:
+        raise ValueError(f"FAIL-CLOSED path not in explicit open allowlist: {res_s}")
+    return resolved
+
+
+def ngrams5_open(text: str) -> set[str]:
+    words = _normalize_words(text)
+    grams = {" ".join(words[i : i + 5]) for i in range(max(0, len(words) - 4))}
+    grams.add("row/" + " ".join(words))
+    return grams
+
+
+def load_open_corpus(
+    spec: OpenCorpusSpec,
+    allowed_realpaths: frozenset[str],
+) -> tuple[list[str], set[str], dict]:
+    """Self-contained open-only fail-closed corpus loader (ZERO hidden defaults, ZERO closed/audit reads)."""
+    resolved = assert_open_allowlisted_path(spec.path, allowed_realpaths)
+    schema = spec.schema
+    texts: list[str] = []
+    shas: set[str] = set()
+
+    if schema == "hive_json_dir":
+        require(resolved.is_dir(), f"FAIL-CLOSED missing Hive dir: {resolved}")
+        domain_files = sorted(resolved.glob("domain-*.json"))
+        entity_files = sorted(resolved.glob("entity-*.json"))
+        require(len(domain_files) >= 9 and len(entity_files) >= 10, f"FAIL-CLOSED incomplete Hive dir: {resolved}")
+        manifest_h = hashlib.sha256()
+        for fp in domain_files + entity_files:
+            fp_res = assert_open_allowlisted_path(fp, allowed_realpaths=None)
+            require(fp_res.parent == resolved and fp_res.is_file() and fp_res.stat().st_size > 0, f"bad Hive file: {fp_res}")
+            raw_b = fp_res.read_bytes()
+            manifest_h.update(f"{fp_res.name}:{sha256_bytes(raw_b)}\n".encode("utf-8"))
+            obj = json.loads(raw_b.decode("utf-8"))
+            rows = obj.get("rows")
+            require(isinstance(rows, list) and len(rows) > 0, f"empty Hive rows in {fp_res}")
+            for idx, entry in enumerate(rows):
+                row_obj = entry.get("row") if isinstance(entry, dict) else None
+                txt = row_obj.get("text") if isinstance(row_obj, dict) else None
+                require(isinstance(txt, str) and bool(txt.strip()), f"missing Hive text {fp_res}:{idx}")
+                texts.append(txt)
+                shas.add(sha256_bytes(txt.encode("utf-8")))
+        actual_sha = manifest_h.hexdigest()
+        require(actual_sha == spec.expected_sha256, f"FAIL-CLOSED SHA mismatch {spec.name}: {actual_sha} != {spec.expected_sha256}")
+        require(len(texts) >= spec.min_items, f"FAIL-CLOSED truncated {spec.name}: {len(texts)} < {spec.min_items}")
+        return texts, shas, {"name": spec.name, "realpath": str(resolved), "schema": schema, "sha256": actual_sha, "items": len(texts)}
+
+    require(resolved.is_file() and resolved.stat().st_size > 0, f"FAIL-CLOSED missing or empty open file: {resolved}")
+    raw_bytes = resolved.read_bytes()
+    actual_sha = sha256_bytes(raw_bytes)
+    require(actual_sha == spec.expected_sha256, f"FAIL-CLOSED SHA mismatch {spec.name}: {actual_sha} != {spec.expected_sha256}")
+
+    if schema == "diagonal_toml":
+        import corpora_6c  # noqa: PLC0415
+
+        diag = corpora_6c.load_diagonal(resolved)
+        texts = [s.text for s in diag["samples"]]
+        shas = {sha256_bytes(t.encode("utf-8")) for t in texts}
+    elif schema == "nerel_tgz":
+        with tarfile.open(resolved, "r:gz") as tf:
+            members = [
+                m for m in tf.getmembers()
+                if m.isfile()
+                and m.name.endswith(".txt")
+                and "/NEREL-v1.1/" in m.name
+                and any(f"/{sp}/" in m.name for sp in ("train", "dev", "test"))
+            ]
+            for m in members:
+                fobj = tf.extractfile(m)
+                require(fobj is not None, f"unreadable NEREL member {m.name}")
+                txt = fobj.read().decode("utf-8")
+                require(bool(txt.strip()), f"empty NEREL doc {m.name}")
+                texts.append(txt)
+                shas.add(sha256_bytes(txt.encode("utf-8")))
+    elif schema == "csv_text":
+        with resolved.open("r", encoding="utf-8", newline="") as f:
+            reader = csv.DictReader(f)
+            require(reader.fieldnames is not None and "text" in reader.fieldnames, f"missing text col in {resolved}")
+            for idx, row in enumerate(reader):
+                txt = row.get("text")
+                require(isinstance(txt, str) and bool(txt.strip()), f"missing text in CSV {resolved}:{idx + 2}")
+                texts.append(txt)
+                shas.add(sha256_bytes(txt.encode("utf-8")))
+    else:
+        lines = [ln for ln in raw_bytes.decode("utf-8").splitlines() if ln.strip()]
+        require(len(lines) > 0, f"zero lines in {resolved}")
+        if schema == "tsv":
+            for idx, ln in enumerate(lines):
+                parts = ln.split("\t", 1)
+                require(len(parts) == 2 and bool(parts[1].strip()), f"missing TSV text {resolved}:{idx + 1}")
+                texts.append(parts[1])
+                shas.add(sha256_bytes(parts[1].encode("utf-8")))
+        elif schema == "jsonl_text":
+            for idx, ln in enumerate(lines):
+                obj = json.loads(ln)
+                txt = obj.get("text")
+                require(isinstance(txt, str) and bool(txt.strip()), f"missing text in {resolved}:{idx + 1}")
+                texts.append(txt)
+                shas.add(sha256_bytes(txt.encode("utf-8")))
+        elif schema == "jigsaw_turns":
+            for idx, ln in enumerate(lines):
+                obj = json.loads(ln)
+                turns = obj.get("turns")
+                require(isinstance(turns, list) and len(turns) > 0, f"missing turns in {resolved}:{idx + 1}")
+                for ti, turn in enumerate(turns):
+                    txt = turn.get("text")
+                    require(isinstance(txt, str) and bool(txt.strip()), f"missing turn text {resolved}:{idx + 1}[{ti}]")
+                    texts.append(txt)
+                    shas.add(sha256_bytes(txt.encode("utf-8")))
+        elif schema == "synthetic_pairs":
+            for idx, ln in enumerate(lines):
+                obj = json.loads(ln)
+                for k in ("positive", "negative"):
+                    txt = obj.get(k)
+                    require(isinstance(txt, str) and bool(txt.strip()), f"missing {k} in {resolved}:{idx + 1}")
+                    texts.append(txt)
+                    shas.add(sha256_bytes(txt.encode("utf-8")))
+        elif schema == "hash_only_journal":
+            for idx, ln in enumerate(lines):
+                obj = json.loads(ln)
+                h = obj.get("sha256")
+                require(isinstance(h, str) and len(h) == 64, f"missing sha256 in {resolved}:{idx + 1}")
+                shas.add(h)
+        elif schema == "minimized_failures":
+            for idx, ln in enumerate(lines):
+                obj = json.loads(ln)
+                for k in ("original_text", "minimized_text"):
+                    txt = obj.get(k, "")
+                    if isinstance(txt, str) and txt.strip():
+                        texts.append(txt)
+                        shas.add(sha256_bytes(txt.encode("utf-8")))
+        else:
+            raise ValueError(f"unknown open schema: {schema}")
+
+    count = len(shas) if schema == "hash_only_journal" else len(texts)
+    require(count >= spec.min_items, f"FAIL-CLOSED truncated {spec.name}: {count} < {spec.min_items}")
+    return texts, shas, {"name": spec.name, "realpath": str(resolved), "schema": schema, "sha256": actual_sha, "items": count}
+
+
+def verify_open_only_zero_leakage(
+    candidate_rows: list[dict],
+    open_specs: tuple[OpenCorpusSpec, ...],
+    allowed_realpaths: frozenset[str],
+) -> dict:
+    """Self-contained zero-leakage verification strictly over explicit open allowlist (ZERO closed reads!)."""
+    cand_exact: set[str] = set()
+    cand_norm_rows: set[str] = set()
+    cand_grams: set[str] = set()
+    cand_shas: set[str] = set()
+    leak_hits = 0
+    for idx, row in enumerate(candidate_rows):
+        txt = row.get("text")
+        require(isinstance(txt, str) and bool(txt.strip()), f"missing candidate text at {idx}")
+        if FORBIDDEN_META_LEAK_RE.search(txt):
+            leak_hits += 1
+        cand_exact.add(txt)
+        cand_norm_rows.add(" ".join(_normalize_words(txt)))
+        cand_grams.update(ngrams5_open(txt))
+        cand_shas.add(sha256_bytes(txt.encode("utf-8")))
+    require(leak_hits == 0, f"meta/prompt/reasoning leak in {leak_hits} candidate rows")
+
+    total_exact = total_5gram = text_checked = hash_checked = 0
+    verified_inputs: list[dict] = []
+    for spec in open_specs:
+        texts, shas, meta = load_open_corpus(spec, allowed_realpaths)
+        sha_hits = len(cand_shas & shas)
+        exact_hits = 0
+        gram_hits = 0
+        if spec.schema == "hash_only_journal":
+            hash_checked += 1
+        else:
+            text_checked += 1
+            for t in texts:
+                if t in cand_exact or " ".join(_normalize_words(t)) in cand_norm_rows:
+                    exact_hits += 1
+                if not cand_grams.isdisjoint(ngrams5_open(t)):
+                    gram_hits += 1
+        exact_hits = max(exact_hits, sha_hits)
+        total_exact += exact_hits
+        total_5gram += gram_hits
+        require(exact_hits == 0 and gram_hits == 0, f"OVERLAP detected against {spec.name}: exact={exact_hits}, 5gram={gram_hits}")
+        verified_inputs.append(meta)
+
+    return {
+        "text_holdouts_checked": text_checked,
+        "hash_journals_checked": hash_checked,
+        "total_exact_overlaps": total_exact,
+        "total_5gram_overlaps": total_5gram,
+        "prompt_or_reasoning_leaks": leak_hits,
+        "verified_open_inputs": verified_inputs,
+    }
+
+
+def _retag_provenance_honestly(tr: dict) -> dict:
+    """Attach honest template/job identity; demote legacy cyclic doc_id/seed_id so they are never mistaken for provenance."""
+    out = dict(tr)
+    tid = str(out.get("triplet_id", ""))
+    m = re.match(r"^w6c-(\d{4})-(\d+)$", tid)
+    job_id = int(m.group(1)) if m else out.get("job_id")
+    tmpl_fam = f"{out['stratum']}:{out['sub_family']}"
+    legacy_doc = out.pop("doc_id", None)
+    legacy_seed = out.pop("seed_id", None)
+    out.pop("source_family_id", None)
+    out["job_id"] = job_id
+    out["template_family"] = tmpl_fam
+    out["origin_kind"] = "synthetic_template_job"
+    if legacy_doc is not None:
+        out["legacy_cyclic_ring_tag_not_provenance"] = {"doc_id": legacy_doc, "seed_id": legacy_seed}
+    for side_k in ("p", "c1", "c2"):
+        s = dict(out[side_k])
+        s.pop("doc_id", None)
+        s.pop("seed_id", None)
+        s.pop("source_family_id", None)
+        s["job_id"] = job_id
+        s["template_family"] = tmpl_fam
+        s["origin_kind"] = "synthetic_template_job"
+        out[side_k] = s
+    return out
 
 
 def decontaminate_and_audit_triplets(
     out_dir: Path,
     *,
+    input_triplets_path: Path | None = None,
+    open_specs: tuple[OpenCorpusSpec, ...] | None = None,
     run_v3_clean_check: bool = True,
+    run_tokenizer_check: bool = True,
     ort_threads: int = 4,
 ) -> dict:
-    """Decontaminate accepted 3-way triplets against ALL 33+ holdouts + minimized_failures,
-    verify RuModernBERT tokenizer alignment, and audit clean sides with frozen R4-teacher V3!"""
-    import numpy as np  # noqa: PLC0415
-    import onnxruntime as ort  # noqa: PLC0415
-    from transformers import AutoTokenizer  # noqa: PLC0415
+    """Decontaminate accepted 3-way triplets strictly against explicit OPEN-ONLY allowlist!
 
-    sys.path.insert(0, str(R7_DIR))
-    import train_r7 as tr7  # noqa: E402, PLC0415
+    - NEVER opens `ood_audit*`, `.broxy/ood-exam-v3/*`, or `canary-audit-v2.jsonl`.
+    - Validates `realpath` + SHA-256 of every open corpus BEFORE loading.
+    - Reads `--input-triplets` read-only (default `out_dir/triplets_accepted.jsonl`) and writes
+      new outputs strictly under `out_dir`.
+    """
+    out_dir.mkdir(parents=True, exist_ok=True)
+    src_path = (input_triplets_path if input_triplets_path is not None else (out_dir / "triplets_accepted.jsonl"))
+    src_resolved = assert_open_allowlisted_path(src_path, allowed_realpaths=None)
+    require(src_resolved.is_file() and src_resolved.stat().st_size > 0, f"missing {src_resolved}")
+    src_bytes = src_resolved.read_bytes()
+    src_sha = sha256_bytes(src_bytes)
+    raw_triplets = [json.loads(ln) for ln in src_bytes.decode("utf-8").splitlines() if ln.strip()]
 
-    src_path = out_dir / "triplets_accepted.jsonl"
-    require(src_path.is_file() and src_path.stat().st_size > 0, f"missing {src_path}")
-    raw_triplets = [json.loads(ln) for ln in src_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    # Build explicit open allowlist FIRST and pre-validate EVERY spec path BEFORE opening any file!
+    specs = build_open_decontamination_allowlist() if open_specs is None else open_specs
+    require(len(specs) > 0, "FAIL-CLOSED empty open decontamination allowlist")
+    allowed_realpaths = frozenset(str(assert_open_allowlisted_path(sp.path, allowed_realpaths=None)) for sp in specs)
 
-    # Build full holdout 5-gram + SHA index (ALL 36 specs in check_invariants_r7 + minimized_failures!)
-    specs = inv.default_protected_specs()
     holdout_grams: dict[str, set[str]] = {}
     holdout_shas: set[str] = set()
-    for name, path, schema in specs:
-        texts, shas = inv.load_protected_corpus(
-            path,
-            schema,
-            min_items=inv.EXTERNAL_HOLDOUT_MIN_ROWS.get(name),
-            expected_sha256=inv.EXTERNAL_HOLDOUT_SHA256.get(name),
-        )
+    loaded_open_manifest: list[dict] = []
+    for sp in specs:
+        texts, shas, meta = load_open_corpus(sp, allowed_realpaths)
+        loaded_open_manifest.append(meta)
         holdout_shas.update(shas)
-        if schema != "hash_only_journal":
+        if sp.schema != "hash_only_journal":
             grams: set[str] = set()
             for t in texts:
-                grams.update(inv.ngrams5(t))
-            holdout_grams[name] = grams
+                grams.update(ngrams5_open(t))
+            holdout_grams[sp.name] = grams
 
-    minf_grams, _ = load_forbidden_reference_grams(
-        train_seeds_path=Path("/nonexistent"),
-        minimized_failures_path=MINIMIZED_FAILURES_PATH,
-    )
-    holdout_grams["minimized_failures_local"] = minf_grams
+    tok = None
+    edges = None
+    tr7 = None
+    if run_tokenizer_check or run_v3_clean_check:
+        from transformers import AutoTokenizer  # noqa: PLC0415
 
-    tok = AutoTokenizer.from_pretrained(SMALL_CFG_DIR, local_files_only=True, use_fast=True, trust_remote_code=False)
-    edges = tok("", add_special_tokens=True).input_ids
-    require(len(edges) == 2, "unexpected tokenizer special edges")
+        if str(R7_DIR) not in sys.path:
+            sys.path.insert(0, str(R7_DIR))
+        import train_r7 as _tr7  # noqa: E402, PLC0415
+
+        tr7 = _tr7
+        tok = AutoTokenizer.from_pretrained(SMALL_CFG_DIR, local_files_only=True, use_fast=True, trust_remote_code=False)
+        edges = tok("", add_special_tokens=True).input_ids
+        require(len(edges) == 2, "unexpected tokenizer special edges")
 
     seen_texts: set[str] = set()
     clean_triplets: list[dict] = []
@@ -1797,20 +2330,21 @@ def decontaminate_and_audit_triplets(
         h = sha256_bytes(txt.encode("utf-8"))
         if h in holdout_shas:
             return "sha_match"
-        g = inv.ngrams5(txt)
+        g = ngrams5_open(txt)
         for cname, cgrams in holdout_grams.items():
             if not g.isdisjoint(cgrams):
                 return cname
         return None
 
-    for tr in raw_triplets:
+    for raw_tr in raw_triplets:
+        tr = _retag_provenance_honestly(raw_tr)
         sides = (tr["p"], tr["c1"], tr["c2"])
         texts = [s["text"] for s in sides]
         # 1. Self-dedup across all 3 sides
         if len(set(texts)) != 3 or any(t in seen_texts for t in texts):
             drop_counts["duplicate_text"] += 1
             continue
-        # 2. Protected holdout zero-overlap check on ALL 3 sides
+        # 2. Explicit open allowlist zero-overlap check on ALL 3 sides
         ov_hit = None
         for t in texts:
             ov_hit = check_text_overlap(t)
@@ -1821,19 +2355,21 @@ def decontaminate_and_audit_triplets(
             overlap_corpora[ov_hit] += 1
             continue
         # 3. RuModernBERT tokenizer alignment check on ALL 3 sides (single window <= 512)
-        tok_ok = True
-        for s in sides:
-            try:
-                wins = tr7.encode_row(s, tok, edges, 512, 96)
-                if len(wins) != 1:
+        if run_tokenizer_check:
+            require(tr7 is not None and tok is not None and edges is not None, "tokenizer not initialized")
+            tok_ok = True
+            for s in sides:
+                try:
+                    wins = tr7.encode_row(s, tok, edges, 512, 96)
+                    if len(wins) != 1:
+                        tok_ok = False
+                        break
+                except ValueError:
                     tok_ok = False
                     break
-            except ValueError:
-                tok_ok = False
-                break
-        if not tok_ok:
-            drop_counts["tokenizer_align_fail"] += 1
-            continue
+            if not tok_ok:
+                drop_counts["tokenizer_align_fail"] += 1
+                continue
         for t in texts:
             seen_texts.add(t)
         clean_triplets.append(tr)
@@ -1849,6 +2385,10 @@ def decontaminate_and_audit_triplets(
         "c2_v3_fp_rate": 0.0,
     }
     if run_v3_clean_check and clean_triplets:
+        import numpy as np  # noqa: PLC0415
+        import onnxruntime as ort  # noqa: PLC0415
+
+        require(tok is not None, "tokenizer required for V3 clean check")
         opts = ort.SessionOptions()
         opts.intra_op_num_threads = ort_threads
         opts.inter_op_num_threads = 1
@@ -1877,8 +2417,8 @@ def decontaminate_and_audit_triplets(
     triplets_clean_path.write_bytes(t_bytes)
     rows_clean_path.write_bytes(r_bytes)
 
-    # Final independent zero-leakage verification via check_invariants_r7!
-    leak_rep = inv.check_zero_leakage(flat_rows, specs)
+    # Final independent zero-leakage verification strictly over the explicit open allowlist!
+    leak_rep = verify_open_only_zero_leakage(flat_rows, specs, allowed_realpaths)
     require(
         leak_rep["total_exact_overlaps"] == 0 and leak_rep["total_5gram_overlaps"] == 0,
         f"post-decontamination overlap detected: {leak_rep}",
@@ -1888,6 +2428,9 @@ def decontaminate_and_audit_triplets(
     by_sub = Counter(tr["sub_family"] for tr in clean_triplets)
     report = {
         "timestamp_utc": dt.datetime.now(dt.timezone.utc).isoformat(),
+        "policy": "open_only_allowlist_v2_zero_closed_audit_reads",
+        "input_triplets_realpath": str(src_resolved),
+        "input_triplets_sha256": src_sha,
         "input_accepted_triplets": len(raw_triplets),
         "clean_triplets": len(clean_triplets),
         "clean_rows_total": len(flat_rows),
@@ -1895,6 +2438,7 @@ def decontaminate_and_audit_triplets(
         "overlap_corpora_dropped": dict(overlap_corpora),
         "by_stratum": dict(sorted(by_stratum.items())),
         "by_sub_family": dict(sorted(by_sub.items())),
+        "open_allowlist_verified": loaded_open_manifest,
         "zero_leakage_verified": {
             "text_holdouts_checked": leak_rep["text_holdouts_checked"],
             "hash_journals_checked": leak_rep["hash_journals_checked"],
@@ -1953,6 +2497,7 @@ def select_interleaved_jobs(jobs: list[dict]) -> list[dict]:
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Wave 6C Zero-CoT DeepSeek 3-way counterfactual triplet generator")
     p.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
+    p.add_argument("--input-triplets", type=Path, default=None, help="Read-only input accepted triplets JSONL for decontaminate")
     p.add_argument("--mode", choices=["dry-run", "pilot", "generate", "decontaminate"], required=True)
     p.add_argument("--hard-cap-usd", type=float, default=HARD_SPEND_CAP_USD)
     p.add_argument("--target-accepted", type=int, default=3600)
@@ -1968,7 +2513,11 @@ def main() -> None:
     require(0.0 < args.hard_cap_usd <= 1.00, f"hard cap must be <= $1.00 USD, got {args.hard_cap_usd}")
 
     if args.mode == "decontaminate":
-        rep = decontaminate_and_audit_triplets(args.out_dir, run_v3_clean_check=not args.no_v3_check)
+        rep = decontaminate_and_audit_triplets(
+            args.out_dir,
+            input_triplets_path=args.input_triplets,
+            run_v3_clean_check=not args.no_v3_check,
+        )
         print(json.dumps(rep, indent=2, ensure_ascii=False))
         return
 

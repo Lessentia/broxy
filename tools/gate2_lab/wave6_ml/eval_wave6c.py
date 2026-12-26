@@ -106,6 +106,15 @@ def percentile(values: list[float], p: float) -> float:
 
 
 MAX_VMHWM_KIB = 512 * 1024
+LATENCY_INTERVAL_DEFINITION = (
+    "End-to-end single-request UDS client round-trip: socket.connect + JSON request send + "
+    "broxy-gate2d inference/routing + full JSON response recv (measured in microseconds via "
+    "time.perf_counter_ns, converted to ms = us / 1000.0; excludes daemon startup, after 5 warmup docs)."
+)
+REFIT_DIAGNOSTIC_NOTE = (
+    "DIAGNOSTIC_ONLY_LEGACY_RUST_PRIORS: Calibration::fit + Cascade::fit uses Python port of base a0c0680c "
+    "Rust priors; NOT valid for Track 6B binary pairing (use frozen R4 calibration / --frozen-only for 6B)."
+)
 
 
 def read_proc_rss_kib(pid: int) -> dict[str, int]:
@@ -126,25 +135,51 @@ def read_proc_rss_mib(pid: int) -> dict[str, float]:
 
 
 def validate_vmhwm_passes_kib(
-    pass_kib_values: list[int | None],
+    pass_kib_values: list[Any],
     limit_kib: int = MAX_VMHWM_KIB,
+    *,
+    expected_passes: int | None = None,
 ) -> dict[str, Any]:
-    """Validate VmHWM across passes strictly in KiB BEFORE rounding; never defaults missing readings to 0."""
-    require(bool(pass_kib_values), "missing VmHWM measurements across passes")
+    """Validate VmHWM across passes strictly in exact integer KiB BEFORE rounding; never defaults to 0."""
+    require(isinstance(pass_kib_values, list) and bool(pass_kib_values), "missing VmHWM measurements across passes")
+    if expected_passes is not None:
+        require(
+            type(expected_passes) is int and expected_passes > 0 and len(pass_kib_values) == expected_passes,
+            f"expected exactly {expected_passes} VmHWM pass measurements, got {len(pass_kib_values)}",
+        )
+    require(type(limit_kib) is int and limit_kib > 0, f"invalid limit_kib: {limit_kib!r}")
     clean_vals: list[int] = []
     for idx, val in enumerate(pass_kib_values):
         require(
-            isinstance(val, int) and not isinstance(val, bool) and val > 0,
+            type(val) is int and val > 0,
             f"missing or invalid VmHWM KiB measurement at pass {idx}: {val!r}",
         )
         clean_vals.append(val)
     max_kib = max(clean_vals)
     return {
+        "pass_vmhwm_kib": clean_vals,
         "vmhwm_kib": max_kib,
         "vmhwm_mib": round(max_kib / 1024.0, 2),
-        "vmhwm_limit_kib": int(limit_kib),
+        "vmhwm_limit_kib": limit_kib,
         "vmhwm_within_limit": bool(max_kib <= limit_kib),
     }
+
+
+def enforce_vmhwm_passes_kib(
+    pass_kib_values: list[Any],
+    *,
+    label: str,
+    limit_kib: int = MAX_VMHWM_KIB,
+    expected_passes: int | None = None,
+) -> dict[str, Any]:
+    """Fail-closed VmHWM gate: raises RuntimeError (non-zero exit) on missing, wrong count, non-int/bool, <=0, or >limit_kib!"""
+    stats = validate_vmhwm_passes_kib(pass_kib_values, limit_kib=limit_kib, expected_passes=expected_passes)
+    if not stats["vmhwm_within_limit"]:
+        raise RuntimeError(
+            f"FAIL-CLOSED VmHWM limit exceeded for {label}: "
+            f"max={stats['vmhwm_kib']} KiB > {limit_kib} KiB (passes_kib={stats['pass_vmhwm_kib']})"
+        )
+    return stats
 
 
 def _read_loadavg() -> str:
@@ -274,7 +309,7 @@ def live_daemon(gate2d_bin: Path, policy_obj: dict[str, Any]):
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
         )
-        rss_snapshot: dict[str, float] = {}
+        rss_snapshot_kib: dict[str, int] = {}
         try:
             for _ in range(600):
                 if proc.poll() is not None:
@@ -289,8 +324,8 @@ def live_daemon(gate2d_bin: Path, policy_obj: dict[str, Any]):
             if warm["verdict"] != "safe":
                 raise RuntimeError(f"warmup failed: {warm}")
             doc = probe(sock, trace, corpora.DOCTOR_PROBE, 999999)
-            yield sock, trace, env, proc, doc, rss_snapshot
-            rss_snapshot.update(read_proc_rss_mib(proc.pid))
+            yield sock, trace, env, proc, doc, rss_snapshot_kib
+            rss_snapshot_kib.update(read_proc_rss_kib(proc.pid))
         finally:
             if proc.poll() is None:
                 proc.terminate()
@@ -673,10 +708,19 @@ def eval_live_policy(
             per_suite_rows[k_name] = obj["_rows"]
 
         e2_sealed_g12 = run_e2_sealed_gate12(gate2d_bin, sock) if run_e2_sealed_g12 else None
-        rss_live = read_proc_rss_mib(proc.pid)
+        rss_live_kib = read_proc_rss_kib(proc.pid)
 
     wall_s = round(time.monotonic() - t0, 2)
-    rss = rss_live or rss_snap
+    rss_kib = rss_live_kib or rss_snap
+    sweep_vm_stats = enforce_vmhwm_passes_kib([rss_kib.get("VmHWM")], label=f"full_sweep:{stage}")
+    require(
+        type(rss_kib.get("VmRSS")) is int and rss_kib["VmRSS"] > 0,
+        f"missing or invalid VmRSS KiB measurement for full_sweep:{stage}: {rss_kib!r}",
+    )
+    rss = {
+        "VmHWM": sweep_vm_stats["vmhwm_mib"],
+        "VmRSS": round(rss_kib["VmRSS"] / 1024.0, 2),
+    }
 
     # Summarize ood_cal
     clean_verdicts = Counter(p["verdict"] for p in ood_clean_preds)
@@ -782,6 +826,12 @@ def eval_live_policy(
         "eval_mode": "gate2_standalone_live_uds",
         "doctor_ok": doctor_ok,
         "wall_s": wall_s,
+        "daemon_rss_kib": {
+            "VmHWM": sweep_vm_stats["vmhwm_kib"],
+            "VmRSS": rss_kib["VmRSS"],
+            "limit_kib": sweep_vm_stats["vmhwm_limit_kib"],
+            "within_limit": sweep_vm_stats["vmhwm_within_limit"],
+        },
         "daemon_rss_mib": rss,
         "ood_cal": {
             "n": len(ood_clean_rows),
@@ -887,6 +937,34 @@ def eval_live_policy(
     return res, per_suite_rows
 
 
+def build_teacher_cal_cache_key(
+    *,
+    teacher_dir: Path,
+    cal_tsv_path: Path,
+    cal_rows: list[tuple[bool, str]],
+    ort_threads: int,
+    capacity: int = 512,
+    overlap: int = 96,
+) -> dict[str, Any]:
+    """Complete provenance key for optional teacher calibration cache (disabled by default)."""
+    h_rows = hashlib.sha256()
+    for y, text in cal_rows:
+        h_rows.update(pack([bool(y), text]).encode("utf-8"))
+        h_rows.update(b"\n")
+    return {
+        "schema": "teacher_cal_cache.v2",
+        "code_manifest_sha256": _code_manifest_sha256(),
+        "teacher": _model_dir_hashes(teacher_dir),
+        "runtime_sha256": EXPECTED_RT_SHA,
+        "ort_threads": int(ort_threads),
+        "capacity": int(capacity),
+        "overlap": int(overlap),
+        "rows_tsv_sha256": sha256_file(cal_tsv_path),
+        "cal_rows_content_sha256": h_rows.hexdigest(),
+        "n_rows": len(cal_rows),
+    }
+
+
 def refit_calibration_and_cascade(
     student_dir: Path,
     teacher_dir: Path,
@@ -912,13 +990,16 @@ def refit_calibration_and_cascade(
     cal_tsv_path = BROXY_DATA_ROOT / ".broxy/gate2-round45/cal/rows.tsv"
     cal_rows = corpora.load_cal_tsv(cal_tsv_path)
 
-    t_cache_key = {
-        "teacher_sha256": sha256_file(teacher_dir / "model.onnx"),
-        "teacher_tokenizer_sha256": sha256_file(teacher_dir / "tokenizer.json"),
-        "runtime_sha256": EXPECTED_RT_SHA,
-        "rows_tsv_sha256": sha256_file(cal_tsv_path),
-        "n_rows": len(cal_rows),
-    }
+    # Teacher cache reuse is disabled unless caller explicitly passes teacher_cache_path;
+    # when enabled, key pins code, teacher model/policy/tokenizer, runtime, threads, decoding params, and loaded rows!
+    t_cache_key = build_teacher_cal_cache_key(
+        teacher_dir=teacher_dir,
+        cal_tsv_path=cal_tsv_path,
+        cal_rows=cal_rows,
+        ort_threads=ort_threads,
+        capacity=512,
+        overlap=96,
+    )
     teacher_results: list[tuple[float, str | None]] | None = None
     teacher_cache_hit = False
     if teacher_cache_path is not None and teacher_cache_path.is_file():
@@ -1013,16 +1094,19 @@ def run_isolated_latency_bench(
                 if ans["route"] == "F":
                     fast_count += 1
             rss_kib = read_proc_rss_kib(proc.pid)
-        require("VmHWM" in rss_kib and rss_kib["VmHWM"] > 0, f"missing VmHWM measurement for stage {stage}")
-        require("VmRSS" in rss_kib and rss_kib["VmRSS"] > 0, f"missing VmRSS measurement for stage {stage}")
+        pass_vm = enforce_vmhwm_passes_kib([rss_kib.get("VmHWM")], label=f"latency_pass:{stage}")
+        require(
+            type(rss_kib.get("VmRSS")) is int and rss_kib["VmRSS"] > 0,
+            f"missing or invalid VmRSS KiB measurement for stage {stage}: {rss_kib!r}",
+        )
         return {
             "n": len(lats),
             "p50_ms": round(percentile(lats, 0.50), 2),
             "p95_ms": round(percentile(lats, 0.95), 2),
             "mean_ms": round(sum(lats) / len(lats), 2),
-            "vmhwm_kib": rss_kib["VmHWM"],
+            "vmhwm_kib": pass_vm["vmhwm_kib"],
             "vmrss_kib": rss_kib["VmRSS"],
-            "vmhwm_mib": round(rss_kib["VmHWM"] / 1024.0, 2),
+            "vmhwm_mib": pass_vm["vmhwm_mib"],
             "vmrss_mib": round(rss_kib["VmRSS"] / 1024.0, 2),
             "fast_exit": fast_count,
             "_raw_ms": lats,
@@ -1039,6 +1123,7 @@ def run_isolated_latency_bench(
     summary: dict[str, Any] = {
         "workload_n": len(texts),
         "passes": 2,
+        "latency_interval_definition": LATENCY_INTERVAL_DEFINITION,
         "host_loadavg_start": loadavg_start,
         "host_loadavg_end": loadavg_end,
         "student_mib": round((student_dir / "model.onnx").stat().st_size / (1024 * 1024), 3),
@@ -1048,29 +1133,117 @@ def run_isolated_latency_bench(
     for stage in ("precision", "cascade"):
         passes = per_stage[stage]
         pooled = [x for p in passes for x in p["_raw_ms"]]
-        vm_stats = validate_vmhwm_passes_kib([p.get("vmhwm_kib") for p in passes], limit_kib=MAX_VMHWM_KIB)
+        vm_stats = enforce_vmhwm_passes_kib(
+            [p.get("vmhwm_kib") for p in passes],
+            label=f"latency_bench:{stage}",
+            limit_kib=MAX_VMHWM_KIB,
+            expected_passes=2,
+        )
         summary["stages"][stage] = {
             "p50_ms": round(percentile(pooled, 0.50), 2),
             "p95_ms": round(percentile(pooled, 0.95), 2),
             "mean_ms": round(sum(pooled) / len(pooled), 2),
+            "pass_vmhwm_kib": vm_stats["pass_vmhwm_kib"],
+            "pass_vmrss_kib": [int(p["vmrss_kib"]) for p in passes],
             "vmhwm_kib": vm_stats["vmhwm_kib"],
             "vmhwm_mib": vm_stats["vmhwm_mib"],
             "vmhwm_limit_kib": vm_stats["vmhwm_limit_kib"],
             "vmhwm_within_limit": vm_stats["vmhwm_within_limit"],
+            "pass_fast_exit": [int(p["fast_exit"]) for p in passes],
             "fast_exit": passes[0]["fast_exit"],
         }
     return summary
 
 
+def build_expected_registry(loaded: dict[str, Any]) -> dict[str, list[tuple[str, bool]]]:
+    """Build exact expected (suite -> [(id, pos: bool), ...]) registry directly from loaded open corpora."""
+    reg: dict[str, list[tuple[str, bool]]] = {}
+    reg["ood_cal"] = [(str(r.get("id", f"ood_cal-{i}")), False) for i, r in enumerate(loaded["ood_cal"])]
+    reg["ood_cal_pairs"] = [(str(r["id"]), r["side"] == "positive") for r in loaded["ood_cal_pairs"]]
+
+    sample_suites: list[tuple[str, str, list[corpora.Sample]]] = [
+        ("e2_nerel", "e2_nerel", loaded["e2"]["nerel"]),
+        ("e2_bsl", "e2_bsl", loaded["e2"]["bsl"]),
+        ("e2_sql", "e2_sql", loaded["e2"]["sql"]),
+        ("bsl_sql_clean", "bsl_sql_clean", loaded["bsl_sql_clean"]),
+        ("e3", "e3", loaded["e3"]),
+        ("public88_med", "public88_med", loaded["med"]),
+        ("public88_off", "public88_off", loaded["off"]),
+        ("public4", "public4", loaded["public4"]),
+        ("e4", "e4", loaded["e4"]),
+        ("e5", "e5", loaded["e5"]),
+        ("e6", "e6", loaded["e6"]),
+        ("e7", "e7", loaded["e7"]),
+        ("diagonal", "diagonal", loaded["diagonal"]["samples"]),
+        ("canary_dev_r7_v2", "canary_dev_r7_v2", loaded["canary_r7_v2"]),
+        ("canary_dev_v2", "canary_dev_v2", loaded["canary_dev"]),
+        ("canary_audit_v2", "canary_audit_v2", loaded["canary_audit"]),
+        ("local_synthetic_lowercase_chat_30", "syn_lowercase_chat", loaded["local_synthetic"]["local_synthetic_lowercase_chat_30"]),
+        ("local_synthetic_rf_signs_16", "syn_rf_signs", loaded["local_synthetic"]["local_synthetic_rf_signs_16"]),
+    ]
+    for suite_key, label, samples in sample_suites:
+        reg[suite_key] = [(s.id or f"{label}-{idx}", bool(s.gold)) for idx, s in enumerate(samples)]
+
+    # Self-verify registry uniqueness & strict bool pos
+    for suite, pairs in reg.items():
+        seen: set[str] = set()
+        for rid, pos in pairs:
+            require(isinstance(rid, str) and bool(rid), f"empty id in expected registry suite {suite}")
+            require(type(pos) is bool, f"non-bool pos in expected registry suite {suite}: {pos!r}")
+            require(rid not in seen, f"duplicate id {rid!r} in expected registry suite {suite}")
+            seen.add(rid)
+    return reg
+
+
+def validate_rows_against_registry(
+    rows_by_suite: dict[str, list[dict[str, Any]]],
+    expected_registry: dict[str, list[tuple[str, bool]]],
+    *,
+    label: str,
+) -> None:
+    """Independently validate one evaluation run against the complete expected (suite, id, pos) registry."""
+    actual_keys = set(rows_by_suite.keys())
+    exp_keys = set(expected_registry.keys())
+    require(
+        actual_keys == exp_keys,
+        f"{label}: suite registry mismatch: missing={sorted(exp_keys - actual_keys)}, extra={sorted(actual_keys - exp_keys)}",
+    )
+    for suite in sorted(exp_keys):
+        actual_list = rows_by_suite[suite]
+        exp_list = expected_registry[suite]
+        require(
+            len(actual_list) == len(exp_list),
+            f"{label}: row count mismatch in {suite}: actual={len(actual_list)} != expected={len(exp_list)}",
+        )
+        seen_ids: set[str] = set()
+        for idx, (row, (exp_id, exp_pos)) in enumerate(zip(actual_list, exp_list, strict=True)):
+            rid = row.get("id")
+            rpos = row.get("pos")
+            require(type(rpos) is bool, f"{label}: non-bool pos in {suite}[{idx}]: {rpos!r}")
+            require(
+                rid == exp_id and rpos is exp_pos,
+                f"{label}: registry mismatch in {suite}[{idx}]: actual=({rid!r}, {rpos!r}) != expected=({exp_id!r}, {exp_pos!r})",
+            )
+            require(rid not in seen_ids, f"{label}: duplicate row id {rid!r} in suite {suite}")
+            seen_ids.add(rid)
+
+
 def compute_row_diffs(
     base_rows: dict[str, list[dict[str, Any]]],
     cand_rows: dict[str, list[dict[str, Any]]],
+    *,
+    expected_registry: dict[str, list[tuple[str, bool]]] | None = None,
 ) -> dict[str, Any]:
     """Compute per-row improvements and regressions between baseline R4 and candidate (IDs/outcomes only).
 
-    Strictly enforces exact suite-key equality, unique row IDs within each suite, and exact (id, pos)
-    alignment on every pair so dropped suites, duplicates, or row permutations fail closed.
+    Strictly enforces exact suite-key equality, strict `bool` pos, unique row IDs within each suite,
+    exact `(id, pos)` alignment on every pair, and optional independent validation of BOTH sides
+    against the complete expected `(suite, id, pos)` registry.
     """
+    if expected_registry is not None:
+        validate_rows_against_registry(base_rows, expected_registry, label="baseline")
+        validate_rows_against_registry(cand_rows, expected_registry, label="candidate")
+
     base_keys = set(base_rows.keys())
     cand_keys = set(cand_rows.keys())
     require(
@@ -1094,16 +1267,19 @@ def compute_row_diffs(
         for idx, (b, c) in enumerate(zip(b_list, c_list, strict=True)):
             bid = b["id"]
             cid = c["id"]
+            bpos = b["pos"]
+            cpos = c["pos"]
+            require(type(bpos) is bool and type(cpos) is bool, f"non-bool pos in {suite}[{idx}]: base={bpos!r}, cand={cpos!r}")
             require(
-                bid == cid and bool(b["pos"]) == bool(c["pos"]),
+                bid == cid and bpos is cpos,
                 f"row alignment mismatch in {suite} at idx {idx}: "
-                f"base=({bid!r}, {b['pos']!r}) vs cand=({cid!r}, {c['pos']!r})",
+                f"base=({bid!r}, {bpos!r}) vs cand=({cid!r}, {cpos!r})",
             )
             require(bid not in seen_ids, f"duplicate row id {bid!r} in suite {suite}")
             seen_ids.add(bid)
             if b["route"] != c["route"]:
                 route_changes += 1
-            if b["pos"]:
+            if bpos:
                 b_ok = b["outcome"] in good_pos
                 c_ok = c["outcome"] in good_pos
                 if (not b_ok) and c_ok:
@@ -1262,12 +1438,15 @@ def format_comparison_md(report: dict[str, Any]) -> str:
         lat_c = report["latency_rss_comparison"]["candidate"]["stages"]
         lines.extend([
             "",
-            "## Isolated 2-Pass Mirrored 120-Doc Latency & VmHWM",
+            "## Isolated 2-Pass Mirrored 120-Doc Latency & VmHWM (Exact KiB)",
             "",
-            "| Stage | Baseline R4 p50/p95/mean (ms) · VmHWM | Candidate p50/p95/mean (ms) · VmHWM |",
+            f"- **Latency Interval:** `{report['latency_rss_comparison']['baseline_r4'].get('latency_interval_definition', LATENCY_INTERVAL_DEFINITION)}`",
+            f"- **Refit Calibration Note:** `{REFIT_DIAGNOSTIC_NOTE}`",
+            "",
+            "| Stage | Baseline R4 p50/p95/mean (ms) · max VmHWM KiB (passes) | Candidate p50/p95/mean (ms) · max VmHWM KiB (passes) |",
             "|---|---|---|",
-            f"| Cascade | {lat_b['cascade']['p50_ms']}/{lat_b['cascade']['p95_ms']}/{lat_b['cascade']['mean_ms']} ms · {lat_b['cascade']['vmhwm_mib']} MiB | {lat_c['cascade']['p50_ms']}/{lat_c['cascade']['p95_ms']}/{lat_c['cascade']['mean_ms']} ms · {lat_c['cascade']['vmhwm_mib']} MiB |",
-            f"| Precision | {lat_b['precision']['p50_ms']}/{lat_b['precision']['p95_ms']}/{lat_b['precision']['mean_ms']} ms · {lat_b['precision']['vmhwm_mib']} MiB | {lat_c['precision']['p50_ms']}/{lat_c['precision']['p95_ms']}/{lat_c['precision']['mean_ms']} ms · {lat_c['precision']['vmhwm_mib']} MiB |",
+            f"| Cascade | {lat_b['cascade']['p50_ms']}/{lat_b['cascade']['p95_ms']}/{lat_b['cascade']['mean_ms']} ms · {lat_b['cascade']['vmhwm_kib']} KiB ({lat_b['cascade'].get('pass_vmhwm_kib')}) | {lat_c['cascade']['p50_ms']}/{lat_c['cascade']['p95_ms']}/{lat_c['cascade']['mean_ms']} ms · {lat_c['cascade']['vmhwm_kib']} KiB ({lat_c['cascade'].get('pass_vmhwm_kib')}) |",
+            f"| Precision | {lat_b['precision']['p50_ms']}/{lat_b['precision']['p95_ms']}/{lat_b['precision']['mean_ms']} ms · {lat_b['precision']['vmhwm_kib']} KiB ({lat_b['precision'].get('pass_vmhwm_kib')}) | {lat_c['precision']['p50_ms']}/{lat_c['precision']['p95_ms']}/{lat_c['precision']['mean_ms']} ms · {lat_c['precision']['vmhwm_kib']} KiB ({lat_c['precision'].get('pass_vmhwm_kib')}) |",
         ])
 
     return "\n".join(lines) + "\n"
@@ -1304,7 +1483,215 @@ def parse_args() -> argparse.Namespace:
     return p.parse_args()
 
 
-def _load_phase(path: Path, expected_key: dict[str, str]) -> dict[str, Any] | None:
+def _hash_canonical_json(obj: Any) -> str:
+    return hashlib.sha256(pack(obj).encode("utf-8")).hexdigest()
+
+
+def _model_dir_hashes(folder: Path) -> dict[str, str]:
+    return {
+        "model_sha256": sha256_file(folder / "model.onnx"),
+        "policy_sha256": sha256_file(folder / "policy.json"),
+        "tokenizer_sha256": sha256_file(folder / "tokenizer.json"),
+    }
+
+
+def _code_manifest_sha256() -> str:
+    files = ("eval_wave6c.py", "corpora_6c.py", "rust_priors_6c.py", "ort132_6c.py")
+    return _hash_canonical_json({fn: sha256_file(THIS_DIR / fn) for fn in files})
+
+
+def compute_loaded_content_sha256(loaded: dict[str, Any]) -> str:
+    """Streaming SHA-256 over ordered loaded (suite, id, pos, text, gold) WITHOUT printing or saving text."""
+    h = hashlib.sha256()
+
+    def _upd(obj: Any) -> None:
+        h.update(pack(obj).encode("utf-8"))
+        h.update(b"\n")
+
+    for i, r in enumerate(loaded["ood_cal"]):
+        _upd(["ood_cal", str(r.get("id", f"ood_cal-{i}")), False, r["text"], []])
+    for r in loaded["ood_cal_pairs"]:
+        is_pos = r["side"] == "positive"
+        slot_meta = [r.get("offset"), r.get("slot")] if is_pos else []
+        _upd(["ood_cal_pairs", str(r["id"]), is_pos, r["text"], slot_meta])
+
+    sample_suites: list[tuple[str, str, list[corpora.Sample]]] = [
+        ("e2_nerel", "e2_nerel", loaded["e2"]["nerel"]),
+        ("e2_bsl", "e2_bsl", loaded["e2"]["bsl"]),
+        ("e2_sql", "e2_sql", loaded["e2"]["sql"]),
+        ("bsl_sql_clean", "bsl_sql_clean", loaded["bsl_sql_clean"]),
+        ("e3", "e3", loaded["e3"]),
+        ("public88_med", "public88_med", loaded["med"]),
+        ("public88_off", "public88_off", loaded["off"]),
+        ("public4", "public4", loaded["public4"]),
+        ("e4", "e4", loaded["e4"]),
+        ("e5", "e5", loaded["e5"]),
+        ("e6", "e6", loaded["e6"]),
+        ("e7", "e7", loaded["e7"]),
+        ("diagonal", "diagonal", loaded["diagonal"]["samples"]),
+        ("canary_dev_r7_v2", "canary_dev_r7_v2", loaded["canary_r7_v2"]),
+        ("canary_dev_v2", "canary_dev_v2", loaded["canary_dev"]),
+        ("canary_audit_v2", "canary_audit_v2", loaded["canary_audit"]),
+        ("local_synthetic_lowercase_chat_30", "syn_lowercase_chat", loaded["local_synthetic"]["local_synthetic_lowercase_chat_30"]),
+        ("local_synthetic_rf_signs_16", "syn_rf_signs", loaded["local_synthetic"]["local_synthetic_rf_signs_16"]),
+    ]
+    for suite_key, label, samples in sample_suites:
+        for idx, s in enumerate(samples):
+            gold_norm = [[int(a), int(b)] for a, b in s.gold]
+            _upd([suite_key, s.id or f"{label}-{idx}", bool(s.gold), s.text, gold_norm])
+    return h.hexdigest()
+
+
+def _refit_cal_and_cascade_inputs_manifest() -> dict[str, Any]:
+    """Hash BOTH Calibration::fit (`rows.tsv`) AND Cascade::fit (`val.jsonl` + `calibration-clean-r4.tsv`) files & loaded contents."""
+    refit_paths: list[tuple[str, Path]] = [
+        ("cal_rows_tsv", BROXY_DATA_ROOT / ".broxy/gate2-round45/cal/rows.tsv"),
+        ("cascade_cal_val_jsonl", BROXY_DATA_ROOT / ".broxy/gate2-round3/data1/val.jsonl"),
+        ("cascade_cal_clean_r4_tsv", WORKTREE_ROOT / "tools/gate2_lab/calibration-clean-r4.tsv"),
+    ]
+    files_meta: list[dict[str, str]] = []
+    for name, p in refit_paths:
+        corpora._check_not_blind_audit(p)
+        rp = Path(os.path.realpath(p))
+        corpora._check_not_blind_audit(rp)
+        files_meta.append({"name": name, "realpath": str(rp), "sha256": sha256_file(rp)})
+
+    h_loaded = hashlib.sha256()
+    for y, text in corpora.load_cal_tsv(refit_paths[0][1]):
+        h_loaded.update(pack(["cal", bool(y), text]).encode("utf-8"))
+        h_loaded.update(b"\n")
+    for pos, text in corpora.load_cascade_cal_rows():
+        h_loaded.update(pack(["cascade", bool(pos), text]).encode("utf-8"))
+        h_loaded.update(b"\n")
+    loaded_sha = h_loaded.hexdigest()
+    obj = {"files_ordered": files_meta, "loaded_refit_content_sha256": loaded_sha}
+    return {"manifest": obj, "sha256": _hash_canonical_json(obj)}
+
+
+def _corpora_and_labels_manifest(loaded: dict[str, Any], expected_registry: dict[str, list[tuple[str, bool]]]) -> dict[str, Any]:
+    paths: list[tuple[str, Path]] = [
+        ("ood_cal", BROXY_DATA_ROOT / ".broxy/public-ru-ood-v2/ood_cal.jsonl"),
+        ("ood_cal_pairs", BROXY_DATA_ROOT / ".broxy/public-ru-ood-v2/ood_cal-pairs.jsonl"),
+        ("e2_nerel_tgz", BROXY_DATA_ROOT / ".broxy/gate2-round2/sealed/nerel.tgz"),
+        ("e2_manifest", BROXY_DATA_ROOT / ".broxy/gate2-round2/sealed/selection-r2.json"),
+        ("e2_strings_os", BROXY_DATA_ROOT / ".broxy/gate2-round2/sealed/strings.os"),
+        ("e2_select_sql", BROXY_DATA_ROOT / ".broxy/gate2-round2/sealed/select.sql"),
+        ("bsl_sql_clean", BROXY_DATA_ROOT / ".broxy/gate2-round6-cascade/bsl_sql_clean.jsonl"),
+        ("e3", BROXY_DATA_ROOT / ".broxy/gate2-round3/names/e3.jsonl"),
+        ("public88_med", BROXY_DATA_ROOT / ".broxy/gate2-round3/public/medical.jsonl"),
+        ("public88_off", BROXY_DATA_ROOT / ".broxy/gate2-round3/public/offers.jsonl"),
+        ("public4", BROXY_DATA_ROOT / ".broxy/gate2-round4/local4/local.jsonl"),
+        ("e4", BROXY_DATA_ROOT / ".broxy/gate2-round4/e4/e4.jsonl"),
+        ("e4_labels", BROXY_DATA_ROOT / ".broxy/gate2-round45/evidence/e4-labels.json"),
+        ("e5", BROXY_DATA_ROOT / ".broxy/gate2-round45/e5/holdout.jsonl"),
+        ("e5_labels", BROXY_DATA_ROOT / ".broxy/gate2-round45/evidence/e5-labels.json"),
+        ("e6", BROXY_DATA_ROOT / ".broxy/gate2-round5/e6/holdout.jsonl"),
+        ("e6_labels", BROXY_DATA_ROOT / ".broxy/gate2-round5/e6/e6-labels.json"),
+        ("e7", BROXY_DATA_ROOT / ".broxy/gate2-round5/e7/holdout.jsonl"),
+        ("e7_labels", BROXY_DATA_ROOT / ".broxy/gate2-round5/e7/e7-labels.json"),
+        ("diagonal_attack_toml", WORKTREE_ROOT / "tools/gate2_lab/attack.toml"),
+        ("canary_dev_r7_v2", BROXY_DATA_ROOT / ".broxy/gate2-round7-v2/canary_dev_r7_v2.jsonl"),
+        ("canary_dev_v2", BROXY_DATA_ROOT / ".broxy/bench-v2-r2/corpora/canary-dev-v2.jsonl"),
+        ("canary_audit_v2_post_train_benchmark", BROXY_DATA_ROOT / ".broxy/bench-v2-r2/corpora/canary-audit-v2.jsonl"),
+        ("cal_rows_tsv", BROXY_DATA_ROOT / ".broxy/gate2-round45/cal/rows.tsv"),
+        ("cascade_cal_val_jsonl", BROXY_DATA_ROOT / ".broxy/gate2-round3/data1/val.jsonl"),
+        ("cascade_cal_clean_r4_tsv", WORKTREE_ROOT / "tools/gate2_lab/calibration-clean-r4.tsv"),
+    ]
+    files_manifest: list[dict[str, str]] = []
+    for name, p in paths:
+        corpora._check_not_blind_audit(p)
+        rp = Path(os.path.realpath(p))
+        corpora._check_not_blind_audit(rp)
+        files_manifest.append({"name": name, "realpath": str(rp), "sha256": sha256_file(rp)})
+    reg_sha = _hash_canonical_json(expected_registry)
+    loaded_content_sha = compute_loaded_content_sha256(loaded)
+    refit_inputs = _refit_cal_and_cascade_inputs_manifest()
+    combined = {
+        "files_ordered": files_manifest,
+        "e2_selection_sha256": loaded["e2"]["selection_sha256"],
+        "expected_registry_sha256": reg_sha,
+        "loaded_content_sha256": loaded_content_sha,
+        "refit_cal_and_cascade_inputs_sha256": refit_inputs["sha256"],
+    }
+    return {
+        "manifest": combined,
+        "manifest_sha256": _hash_canonical_json(combined),
+        "expected_registry_sha256": reg_sha,
+        "loaded_content_sha256": loaded_content_sha,
+        "refit_inputs_sha256": refit_inputs["sha256"],
+    }
+
+
+def build_phase_contract_key(
+    *,
+    phase_name: str,
+    code_sha: str,
+    runtime_sha: str,
+    gate2d_sha: str,
+    student_hashes: dict[str, str],
+    teacher_hashes: dict[str, str],
+    cal_cfg_sha: str,
+    corpora_manifest_sha: str,
+    stage: str,
+    no_e2_sealed: bool,
+    ort_threads: int,
+    extra: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    key: dict[str, Any] = {
+        "contract_version": "phase_contract.v2",
+        "phase_name": phase_name,
+        "code_manifest_sha256": code_sha,
+        "runtime_sha256": runtime_sha,
+        "gate2d_sha256": gate2d_sha,
+        "student": student_hashes,
+        "teacher": teacher_hashes,
+        "calibration_config_sha256": cal_cfg_sha,
+        "corpora_and_labels_manifest_sha256": corpora_manifest_sha,
+        "stage": stage,
+        "no_e2_sealed": bool(no_e2_sealed),
+        "ort_threads": int(ort_threads),
+    }
+    if extra:
+        key.update(extra)
+    return key
+
+
+def _validate_cached_sweep_phase(data: dict[str, Any], expected_registry: dict[str, list[tuple[str, bool]]], *, label: str) -> None:
+    rss_kib = data.get("res", {}).get("daemon_rss_kib")
+    require(isinstance(rss_kib, dict), f"cached {label} missing exact daemon_rss_kib")
+    enforce_vmhwm_passes_kib([rss_kib.get("VmHWM")], label=f"cached_{label}")
+    validate_rows_against_registry(data["rows"], expected_registry, label=f"cached_{label}")
+
+
+def _validate_cached_latency_phase(data: dict[str, Any]) -> None:
+    """Strictly verify all 4 (model, stage) latency entries have EXACTLY 2 KiB passes and consistent max <= 524288 KiB."""
+    for who in ("baseline_r4", "candidate"):
+        who_obj = data.get(who)
+        require(isinstance(who_obj, dict), f"cached_latency missing {who}")
+        require(who_obj.get("passes") == 2, f"cached_latency:{who} expected passes==2, got {who_obj.get('passes')!r}")
+        stages = who_obj.get("stages")
+        require(isinstance(stages, dict), f"cached_latency:{who} missing stages")
+        for st in ("precision", "cascade"):
+            st_obj = stages.get(st)
+            require(isinstance(st_obj, dict), f"cached_latency:{who}:{st} missing stage record")
+            vm_stats = enforce_vmhwm_passes_kib(
+                st_obj.get("pass_vmhwm_kib"),
+                label=f"cached_latency:{who}:{st}",
+                limit_kib=MAX_VMHWM_KIB,
+                expected_passes=2,
+            )
+            rec_max = st_obj.get("vmhwm_kib")
+            require(
+                type(rec_max) is int and rec_max == vm_stats["vmhwm_kib"],
+                f"cached_latency:{who}:{st} inconsistent vmhwm_kib={rec_max!r} != max(passes)={vm_stats['vmhwm_kib']}",
+            )
+            require(
+                st_obj.get("vmhwm_limit_kib") == MAX_VMHWM_KIB and st_obj.get("vmhwm_within_limit") is True,
+                f"cached_latency:{who}:{st} invalid limit metadata: limit={st_obj.get('vmhwm_limit_kib')!r}, within={st_obj.get('vmhwm_within_limit')!r}",
+            )
+
+
+def _load_phase(path: Path, expected_key: dict[str, Any]) -> dict[str, Any] | None:
     if not path.is_file():
         return None
     try:
@@ -1316,7 +1703,7 @@ def _load_phase(path: Path, expected_key: dict[str, str]) -> dict[str, Any] | No
     return None
 
 
-def _save_phase(path: Path, key: dict[str, str], data: dict[str, Any]) -> None:
+def _save_phase(path: Path, key: dict[str, Any], data: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps({"key": key, "data": data}, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -1344,26 +1731,13 @@ def main() -> None:
     frozen_cal = ref_doc["coefficients"] if "coefficients" in ref_doc else ref_doc["calibration"]
     frozen_cas = ref_doc["cascade_fit"]["config"] if "cascade_fit" in ref_doc else ref_doc["cascade"]
 
-    base_sha = sha256_file(base_dir / "model.onnx")
-    cand_sha = sha256_file(cand_dir / "model.onnx")
-    teacher_sha = sha256_file(teacher_dir / "model.onnx")
+    code_sha = _code_manifest_sha256()
+    base_hashes = _model_dir_hashes(base_dir)
+    cand_hashes = _model_dir_hashes(cand_dir)
+    teacher_hashes = _model_dir_hashes(teacher_dir)
     ref_sha = sha256_file(args.frozen_ref_json.resolve())
+    frozen_cal_sha = _hash_canonical_json({"calibration": frozen_cal, "cascade": frozen_cas, "frozen_ref_sha256": ref_sha})
     phases_dir = out_dir / "phases"
-    base_key = {
-        "gate2d_sha256": g2_sha, "runtime_sha256": rt_sha,
-        "student_sha256": base_sha, "teacher_sha256": teacher_sha,
-        "frozen_ref_sha256": ref_sha, "no_e2_sealed": str(bool(args.no_e2_sealed)),
-    }
-    cand_key = {
-        "gate2d_sha256": g2_sha, "runtime_sha256": rt_sha,
-        "student_sha256": cand_sha, "teacher_sha256": teacher_sha,
-        "frozen_ref_sha256": ref_sha, "no_e2_sealed": str(bool(args.no_e2_sealed)),
-    }
-    lat_key = {
-        "gate2d_sha256": g2_sha, "runtime_sha256": rt_sha,
-        "base_sha256": base_sha, "cand_sha256": cand_sha,
-        "teacher_sha256": teacher_sha, "frozen_ref_sha256": ref_sha,
-    }
 
     print(f"[1/5] Loading frozen corpora (strictly excluding blind audit) | gate2d={gate2d_bin.name} ({g2_sha[:12]}...)", flush=True)
     loaded: dict[str, Any] = {
@@ -1385,10 +1759,41 @@ def main() -> None:
         "canary_audit": corpora.load_jsonl_scenarios(BROXY_DATA_ROOT / ".broxy/bench-v2-r2/corpora/canary-audit-v2.jsonl"),
         "local_synthetic": corpora.build_local_synthetic_probe_suites(),
     }
+    expected_registry = build_expected_registry(loaded)
+    corpora_info = _corpora_and_labels_manifest(loaded, expected_registry)
+    corp_sha = corpora_info["manifest_sha256"]
+
+    base_key = build_phase_contract_key(
+        phase_name="phase_baseline", code_sha=code_sha, runtime_sha=rt_sha, gate2d_sha=g2_sha,
+        student_hashes=base_hashes, teacher_hashes=teacher_hashes, cal_cfg_sha=frozen_cal_sha,
+        corpora_manifest_sha=corp_sha, stage="cascade", no_e2_sealed=bool(args.no_e2_sealed), ort_threads=args.ort_threads,
+    )
+    cand_fr_key = build_phase_contract_key(
+        phase_name="phase_cand_frozen", code_sha=code_sha, runtime_sha=rt_sha, gate2d_sha=g2_sha,
+        student_hashes=cand_hashes, teacher_hashes=teacher_hashes, cal_cfg_sha=frozen_cal_sha,
+        corpora_manifest_sha=corp_sha, stage="cascade", no_e2_sealed=bool(args.no_e2_sealed), ort_threads=args.ort_threads,
+    )
+    cand_rf_key = build_phase_contract_key(
+        phase_name="phase_cand_refit_diagnostic", code_sha=code_sha, runtime_sha=rt_sha, gate2d_sha=g2_sha,
+        student_hashes=cand_hashes, teacher_hashes=teacher_hashes, cal_cfg_sha=frozen_cal_sha,
+        corpora_manifest_sha=corp_sha, stage="cascade", no_e2_sealed=bool(args.no_e2_sealed), ort_threads=args.ort_threads,
+        extra={
+            "fit_mode": "diagnostic_legacy_rust_priors",
+            "cap": 0.002,
+            "refit_inputs_sha256": corpora_info["refit_inputs_sha256"],
+        },
+    )
+    lat_key = build_phase_contract_key(
+        phase_name="phase_latency", code_sha=code_sha, runtime_sha=rt_sha, gate2d_sha=g2_sha,
+        student_hashes=cand_hashes, teacher_hashes=teacher_hashes, cal_cfg_sha=frozen_cal_sha,
+        corpora_manifest_sha=corp_sha, stage="precision+cascade", no_e2_sealed=bool(args.no_e2_sealed), ort_threads=args.ort_threads,
+        extra={"baseline_student": base_hashes},
+    )
 
     p_base = _load_phase(phases_dir / "phase_baseline.json", base_key) if args.resume else None
     if p_base is not None:
-        print("[2/5] Reusing provenance-verified FROZEN R4 baseline phase cache.", flush=True)
+        print("[2/5] Reusing contract-verified FROZEN R4 baseline phase cache.", flush=True)
+        _validate_cached_sweep_phase(p_base, expected_registry, label="phase_baseline")
         base_res, base_rows = p_base["res"], p_base["rows"]
     else:
         print("[2/5] Evaluating FROZEN R4 baseline on local broxy-gate2d...", flush=True)
@@ -1396,12 +1801,14 @@ def main() -> None:
             gate2d_bin, base_dir, teacher_dir, "cascade", frozen_cal, frozen_cas, loaded,
             run_e2_sealed_g12=not args.no_e2_sealed,
         )
+        validate_rows_against_registry(base_rows, expected_registry, label="baseline_live")
         if args.resume:
             _save_phase(phases_dir / "phase_baseline.json", base_key, {"res": base_res, "rows": base_rows})
 
-    p_cfr = _load_phase(phases_dir / "phase_cand_frozen.json", cand_key) if args.resume else None
+    p_cfr = _load_phase(phases_dir / "phase_cand_frozen.json", cand_fr_key) if args.resume else None
     if p_cfr is not None:
-        print("[3/5] Reusing provenance-verified WAVE 6C CANDIDATE (frozen cal) phase cache.", flush=True)
+        print("[3/5] Reusing contract-verified WAVE 6C CANDIDATE (frozen cal) phase cache.", flush=True)
+        _validate_cached_sweep_phase(p_cfr, expected_registry, label="phase_cand_frozen")
         cand_fr_res, cand_fr_rows = p_cfr["res"], p_cfr["rows"]
     else:
         print("[3/5] Evaluating WAVE 6C CANDIDATE under frozen R4 calibration...", flush=True)
@@ -1409,14 +1816,21 @@ def main() -> None:
             gate2d_bin, cand_dir, teacher_dir, "cascade", frozen_cal, frozen_cas, loaded,
             run_e2_sealed_g12=not args.no_e2_sealed,
         )
+        validate_rows_against_registry(cand_fr_rows, expected_registry, label="candidate_frozen_live")
         if args.resume:
-            _save_phase(phases_dir / "phase_cand_frozen.json", cand_key, {"res": cand_fr_res, "rows": cand_fr_rows})
+            _save_phase(phases_dir / "phase_cand_frozen.json", cand_fr_key, {"res": cand_fr_res, "rows": cand_fr_rows})
 
     report: dict[str, Any] = {
-        "schema_version": "eval_wave6c.v1",
+        "schema_version": "eval_wave6c.v2",
         "timestamp_utc": dt.datetime.now(dt.timezone.utc).isoformat(),
         "provenance": {
             "candidate_status": args.candidate_status,
+            "code_manifest_sha256": code_sha,
+            "corpora_and_labels_manifest_sha256": corp_sha,
+            "expected_registry_sha256": corpora_info["expected_registry_sha256"],
+            "loaded_content_sha256": corpora_info["loaded_content_sha256"],
+            "refit_inputs_sha256": corpora_info["refit_inputs_sha256"],
+            "corpora_manifest": corpora_info["manifest"]["files_ordered"],
             "frozen_ref_json": str(args.frozen_ref_json.resolve()),
             "frozen_ref_sha256": ref_sha,
             "gate2d_bin": str(gate2d_bin),
@@ -1424,39 +1838,51 @@ def main() -> None:
             "runtime_so": str(RUNTIME_SO),
             "runtime_sha256": rt_sha,
             "baseline_student_dir": str(base_dir),
-            "baseline_student_sha256": base_sha,
+            "baseline_student_sha256": base_hashes["model_sha256"],
+            "baseline_student_policy_sha256": base_hashes["policy_sha256"],
+            "baseline_student_tokenizer_sha256": base_hashes["tokenizer_sha256"],
             "baseline_student_mib": round((base_dir / "model.onnx").stat().st_size / (1024 * 1024), 3),
             "candidate_student_dir": str(cand_dir),
-            "candidate_student_sha256": cand_sha,
+            "candidate_student_sha256": cand_hashes["model_sha256"],
+            "candidate_student_policy_sha256": cand_hashes["policy_sha256"],
+            "candidate_student_tokenizer_sha256": cand_hashes["tokenizer_sha256"],
             "candidate_student_mib": round((cand_dir / "model.onnx").stat().st_size / (1024 * 1024), 3),
             "teacher_dir": str(teacher_dir),
-            "teacher_sha256": teacher_sha,
+            "teacher_sha256": teacher_hashes["model_sha256"],
+            "teacher_policy_sha256": teacher_hashes["policy_sha256"],
+            "teacher_tokenizer_sha256": teacher_hashes["tokenizer_sha256"],
             "e2_selection_sha256": loaded["e2"]["selection_sha256"],
+            "resume_enabled": bool(args.resume),
+            "refit_diagnostic_note": REFIT_DIAGNOSTIC_NOTE,
         },
         "baseline_r4": {"frozen_r4_policy": {"cascade": base_res}},
         "candidate": {"frozen_r4_policy": {"cascade": cand_fr_res}},
     }
 
-    row_diffs_frozen = compute_row_diffs(base_rows, cand_fr_rows)
+    row_diffs_frozen = compute_row_diffs(base_rows, cand_fr_rows, expected_registry=expected_registry)
     row_diffs_all: dict[str, Any] = {"frozen_r4_cal_vs_baseline": row_diffs_frozen}
 
     if args.fit_calibration:
-        p_crf = _load_phase(phases_dir / "phase_cand_refit.json", cand_key) if args.resume else None
+        p_crf = _load_phase(phases_dir / "phase_cand_refit.json", cand_rf_key) if args.resume else None
         if p_crf is not None:
-            print("[4/5] Reusing provenance-verified refit calibration & candidate phase cache.", flush=True)
+            print("[4/5] Reusing contract-verified diagnostic refit calibration & candidate phase cache.", flush=True)
+            _validate_cached_sweep_phase(p_crf, expected_registry, label="phase_cand_refit")
             fit_out, cand_rf_res, cand_rf_rows = p_crf["fit_out"], p_crf["res"], p_crf["rows"]
         else:
-            print("[4/5] Refitting Calibration::fit + Cascade::fit on candidate & re-evaluating...", flush=True)
+            print("[4/5] Diagnostic refit (legacy Rust priors, fresh teacher scoring, no cache reuse)...", flush=True)
             fit_out = refit_calibration_and_cascade(
                 cand_dir, teacher_dir, ort_threads=args.ort_threads, cap=0.002,
-                teacher_cache_path=out_dir / "teacher_cal_cache.json",
+                teacher_cache_path=None,
             )
+            fit_out["diagnostic_only"] = True
+            fit_out["diagnostic_note"] = REFIT_DIAGNOSTIC_NOTE
             ref_cal = fit_out["coefficients"]
             ref_cas = fit_out["cascade_fit"]["config"]
             cand_rf_res, cand_rf_rows = eval_live_policy(
                 gate2d_bin, cand_dir, teacher_dir, "cascade", ref_cal, ref_cas, loaded,
                 run_e2_sealed_g12=not args.no_e2_sealed,
             )
+            validate_rows_against_registry(cand_rf_rows, expected_registry, label="candidate_refit_live")
             fit_out["drift_alarms_vs_frozen_r4_current"] = rust_priors.compute_drift_alarms(
                 ref_cal, frozen_cal, doctor_ok=bool(cand_rf_res["doctor_ok"])
             )
@@ -1468,22 +1894,29 @@ def main() -> None:
             if args.resume:
                 _save_phase(
                     phases_dir / "phase_cand_refit.json",
-                    cand_key,
+                    cand_rf_key,
                     {"fit_out": fit_out, "res": cand_rf_res, "rows": cand_rf_rows},
                 )
-        report["candidate"]["refitted_policy"] = {"cascade": cand_rf_res}
+        report["candidate"]["refitted_policy"] = {
+            "diagnostic_only": True,
+            "diagnostic_note": REFIT_DIAGNOSTIC_NOTE,
+            "cascade": cand_rf_res,
+        }
         report["candidate"]["refit_calibration"] = fit_out
-        row_diffs_all["refitted_cal_vs_baseline"] = compute_row_diffs(base_rows, cand_rf_rows)
+        row_diffs_all["refitted_cal_vs_baseline_diagnostic"] = compute_row_diffs(
+            base_rows, cand_rf_rows, expected_registry=expected_registry
+        )
     else:
-        print("[4/5] Skipping --fit-calibration.", flush=True)
+        print("[4/5] Skipping --fit-calibration (frozen-only mode).", flush=True)
 
     if args.run_latency_bench:
         p_lat = _load_phase(phases_dir / "phase_latency.json", lat_key) if args.resume else None
         if p_lat is not None:
-            print("[5/5] Reusing provenance-verified latency & VmHWM phase cache.", flush=True)
+            print("[5/5] Reusing contract-verified latency & VmHWM phase cache.", flush=True)
+            _validate_cached_latency_phase(p_lat)
             report["latency_rss_comparison"] = p_lat
         else:
-            print("[5/5] Running isolated 2-pass mirrored 120-doc latency & VmHWM comparison...", flush=True)
+            print("[5/5] Running isolated 2-pass mirrored 120-doc latency & exact-KiB VmHWM comparison...", flush=True)
             lat_base = run_isolated_latency_bench(
                 gate2d_bin, base_dir, teacher_dir, frozen_cal, frozen_cas, loaded["ood_cal"], loaded["ood_cal_pairs"]
             )
@@ -1491,6 +1924,7 @@ def main() -> None:
                 gate2d_bin, cand_dir, teacher_dir, frozen_cal, frozen_cas, loaded["ood_cal"], loaded["ood_cal_pairs"]
             )
             lat_obj = {"baseline_r4": lat_base, "candidate": lat_cand}
+            _validate_cached_latency_phase(lat_obj)
             if args.resume:
                 _save_phase(phases_dir / "phase_latency.json", lat_key, lat_obj)
             report["latency_rss_comparison"] = lat_obj
