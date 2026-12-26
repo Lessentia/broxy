@@ -6,6 +6,7 @@ mod stream;
 mod text;
 
 use std::collections::BTreeSet;
+use std::sync::LazyLock;
 
 use broxy_scanner::{PrivacyMode, ScannerEngine, check_text};
 use serde::{Deserialize, Serialize};
@@ -221,6 +222,9 @@ pub fn verify_visual_v1_response(
     }
 }
 
+static VISUAL_SCANNER: LazyLock<Result<ScannerEngine, String>> =
+    LazyLock::new(|| ScannerEngine::new().map_err(|err| err.to_string()));
+
 fn verify_sanitized_payload(
     input_media: VisualMediaKind,
     parsed: VisualResponse,
@@ -257,11 +261,11 @@ fn verify_sanitized_payload(
         }
     }
     if !parsed.aliases.is_empty() {
-        let Ok(engine) = ScannerEngine::new() else {
+        let Ok(engine) = VISUAL_SCANNER.as_ref() else {
             return VisualDecision::FailClosed("visual alias secret scanner unavailable");
         };
         for alias in &parsed.aliases {
-            if is_forbidden_visual_alias(&engine, alias) {
+            if is_forbidden_visual_alias(engine, alias) {
                 return VisualDecision::FailClosed("forbidden secret or blocked visual alias");
             }
         }

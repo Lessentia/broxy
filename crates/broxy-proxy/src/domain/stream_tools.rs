@@ -46,6 +46,12 @@ enum CallEvent {
     End,
 }
 
+pub(super) enum FilterOutcome {
+    Consumed,
+    Unchanged,
+    Modified,
+}
+
 pub(crate) struct StreamTools {
     limits: Limits,
     calls: BTreeMap<SlotKey, Call>,
@@ -93,30 +99,37 @@ impl StreamTools {
         self.transition(key, CallEvent::Append(function, source))?;
         Ok(())
     }
-    fn choice(&mut self, choice: &mut JsonNode, raw: RawDelta) -> Result<(), ProxyError> {
+    fn choice(&mut self, choice: &mut JsonNode, raw: RawDelta) -> Result<bool, ProxyError> {
         let index = choice
             .get("index")
             .map_or(Some(0), JsonNode::as_u64)
             .ok_or_else(malformed)?;
         let Some(delta) = choice.get_mut("delta").and_then(JsonNode::as_object_mut) else {
-            return Ok(());
+            return Ok(false);
         };
-        if let Some(mut calls) = delta.remove("tool_calls").filter(|v| !v.is_null()) {
-            let sources = raw.tool_calls.ok_or_else(malformed)?;
-            for (c, source) in calls
-                .as_array_mut()
-                .ok_or_else(malformed)?
-                .iter_mut()
-                .zip(sources)
-            {
-                let slot = c.get("index").and_then(JsonNode::as_u64).ok_or_else(malformed)?;
-                self.fragment(index, Some(slot), c, source)?;
+        let mut modified = false;
+        if let Some(mut calls) = delta.remove("tool_calls") {
+            modified = true;
+            if !calls.is_null() {
+                let sources = raw.tool_calls.ok_or_else(malformed)?;
+                for (c, source) in calls
+                    .as_array_mut()
+                    .ok_or_else(malformed)?
+                    .iter_mut()
+                    .zip(sources)
+                {
+                    let slot = c.get("index").and_then(JsonNode::as_u64).ok_or_else(malformed)?;
+                    self.fragment(index, Some(slot), c, source)?;
+                }
             }
         }
-        if let Some(mut f) = delta.remove("function_call").filter(|v| !v.is_null()) {
-            self.fragment(index, None, &mut f, raw.function_call.ok_or_else(malformed)?)?;
+        if let Some(mut f) = delta.remove("function_call") {
+            modified = true;
+            if !f.is_null() {
+                self.fragment(index, None, &mut f, raw.function_call.ok_or_else(malformed)?)?;
+            }
         }
-        Ok(())
+        Ok(modified)
     }
     fn close(&mut self, group: SlotKey) -> Result<(), ProxyError> {
         self.closed.insert(group);
@@ -168,7 +181,7 @@ impl StreamTools {
         raw: &str,
         meta: &JsonObject,
         out: &mut Vec<u8>,
-    ) -> Result<bool, ProxyError> {
+    ) -> Result<FilterOutcome, ProxyError> {
         if event.get("content_block").is_some() || event.get("delta").is_some() {
             return Err(malformed());
         }
@@ -182,28 +195,34 @@ impl StreamTools {
             })
         });
         let mut sources = if has_tools { raw_delta::deltas(raw)? } else { Vec::new() }.into_iter();
+        let mut modified = false;
         for choice in choices {
             if has_tools {
-                self.choice(choice, sources.next().ok_or_else(malformed)?)?;
+                modified |= self.choice(choice, sources.next().ok_or_else(malformed)?)?;
             }
             if choice.get("finish_reason").is_some_and(|v| !v.is_null()) {
                 let index = choice.get("index").and_then(JsonNode::as_u64).unwrap_or(0);
                 let (allowed, blocked) = self.finish_choice(index, meta, out)?;
                 if allowed == 0 && blocked > 0 {
                     choice.set_field("finish_reason", JsonNode::from("stop"));
+                    modified = true;
                 }
             }
         }
-        Ok(false)
+        if modified {
+            Ok(FilterOutcome::Modified)
+        } else {
+            Ok(FilterOutcome::Unchanged)
+        }
     }
-    /// Returns true when the original event was completely consumed.
-    pub fn filter(
+    /// Filters streaming tool-call fragments and reports whether the event was consumed or mutated.
+    pub(super) fn filter(
         &mut self,
         event: &mut JsonNode,
         raw: &str,
         meta: &JsonObject,
         out: &mut Vec<u8>,
-    ) -> Result<bool, ProxyError> {
+    ) -> Result<FilterOutcome, ProxyError> {
         if event.get("choices").is_some() {
             return self.openai(event, raw, meta, out);
         }
@@ -214,7 +233,7 @@ impl StreamTools {
         let partial = event.pointer("/delta/partial_json").is_some()
             || event.pointer("/delta/type").and_then(JsonNode::as_str) == Some("input_json_delta");
         if !start && !stop && !partial {
-            return Ok(false);
+            return Ok(FilterOutcome::Unchanged);
         }
         let i = event.get("index").and_then(JsonNode::as_u64).ok_or_else(malformed)?;
         let key = SlotKey::Anthropic(i);
@@ -223,10 +242,10 @@ impl StreamTools {
                 return Err(malformed());
             }
             let Some(tool) = event.get_mut("content_block") else {
-                return Ok(false);
+                return Ok(FilterOutcome::Unchanged);
             };
             if tool.get("type").and_then(JsonNode::as_str) != Some("tool_use") {
-                return Ok(false);
+                return Ok(FilterOutcome::Unchanged);
             }
             let input = tool.get_mut("input").map(JsonNode::take).unwrap_or(JsonNode::Null);
             let initial_bytes = if input.as_object().is_some_and(|o| o.is_empty()) {
@@ -256,10 +275,10 @@ impl StreamTools {
             }
             let delta = event.get_mut("delta").map(JsonNode::take).unwrap_or(JsonNode::Null);
             self.transition(key, CallEvent::Append(delta, source))?;
-            return Ok(true);
+            return Ok(FilterOutcome::Consumed);
         }
         if !self.calls.contains_key(&key) {
-            return Ok(false);
+            return Ok(FilterOutcome::Unchanged);
         }
         if let Some(call) = self.transition(key, CallEvent::End)? {
             raw_delta::emit(key, call, meta, out)?;
@@ -267,7 +286,7 @@ impl StreamTools {
             blocked_block(i, out)?;
         }
         self.close(key)?;
-        Ok(false)
+        Ok(FilterOutcome::Unchanged)
     }
 }
 

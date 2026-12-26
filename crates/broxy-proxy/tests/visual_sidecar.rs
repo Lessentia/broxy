@@ -353,3 +353,48 @@ fn post_json(addr: SocketAddr, body: &str) -> std::io::Result<String> {
     let _ = s.read_to_end(&mut out)?;
     Ok(String::from_utf8_lossy(&out).to_string())
 }
+
+#[test]
+fn verify_sanitized_payload_reuses_scanner_across_calls_and_blocks_embedded_secret()
+-> Result<(), Box<dyn std::error::Error>> {
+    let clean_reply = serde_json::to_string(&VisualResponse::sanitized(
+        "req-loop".into(),
+        VisualMediaKind::Png,
+        CLEAN_PNG,
+        vec![VisualAlias {
+            placeholder: "@O1".into(),
+            original: "ООО «Синтез-Тест»".into(),
+            kind: Some("org".into()),
+        }],
+    ))?;
+    let embedded_secret = format!(
+        "OPENAI_KEY={}-proj-{}",
+        "sk", "1234567890abcdefghijklmnopqrstuvwxyz123456"
+    );
+    let secret_reply = serde_json::to_string(&VisualResponse::sanitized(
+        "req-loop".into(),
+        VisualMediaKind::Png,
+        CLEAN_PNG,
+        vec![VisualAlias {
+            placeholder: "@O2".into(),
+            original: embedded_secret,
+            kind: Some("org".into()),
+        }],
+    ))?;
+
+    for _ in 0..8 {
+        assert!(matches!(
+            verify_visual_v1_response("req-loop", VisualMediaKind::Png, &clean_reply),
+            VisualDecision::Sanitized {
+                media: VisualMediaKind::Png,
+                ref bytes,
+                ref aliases,
+            } if bytes == CLEAN_PNG && aliases.len() == 1
+        ));
+        assert_eq!(
+            verify_visual_v1_response("req-loop", VisualMediaKind::Png, &secret_reply),
+            VisualDecision::FailClosed("forbidden secret or blocked visual alias")
+        );
+    }
+    Ok(())
+}
