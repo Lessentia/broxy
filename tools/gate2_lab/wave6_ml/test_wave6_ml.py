@@ -417,6 +417,17 @@ def test_2_closed_campaign_exact_nusd_and_ledger_integrity() -> dict:
         )
         require(r_load1.total_committed_peak_nusd() == aud_io["total_worst_case_peak_nusd"], "runner vs readonly audit mismatch")
 
+        # A prompt total without cache counters is an estimate, even on a successful job.
+        no_split = root / "camp_no_cache_split"
+        _write_marker_v2(no_split, 0, d0, 3_500_000)
+        _write_ledger(no_split, [{
+            "job_id": 0, "request_sha256": d0, "status": "ok", "tier_at_call": "offpeak",
+            "reserved_peak_nusd": 3_500_000, "usage": {"prompt_tokens": 500, "completion_tokens": 100},
+        }])
+        reloaded = gen.audit_campaign_ledger_readonly(no_split)
+        require(reloaded["incomplete_ok_records"] == 1, "missing cache counters accepted as exact")
+        require(reloaded["total_worst_case_peak_nusd"] == 3_500_000, "missing cache counters released reserve")
+
         # Legacy "ok" with incomplete usage AND missing reserve -> FAIL CLOSED!
         c_amb_ok = root / "camp_amb_ok"
         _write_marker_v1(c_amb_ok, 0, d0)

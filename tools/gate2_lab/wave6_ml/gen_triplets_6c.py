@@ -632,7 +632,7 @@ def validate_usage_completeness(usage_raw: object, *, content_nonempty: bool) ->
     """Validate API usage block strictly; returns (normalized_usage, is_complete_and_trustworthy).
 
     If ANY required token field is missing, non-integer/bool, negative, inconsistent
-    (`hit + miss > prompt_tokens`), or `completion_tokens == 0` for non-empty content,
+    (`hit + miss != prompt_tokens`), or `completion_tokens == 0` for non-empty content,
     `is_complete_and_trustworthy` is False so the caller retains the FULL pre-request reservation!
     """
     if not isinstance(usage_raw, dict):
@@ -670,11 +670,8 @@ def validate_usage_completeness(usage_raw: object, *, content_nonempty: bool) ->
             "completion_tokens": ct,
         }, False
 
-    # If cache hit/miss breakdown omitted, treat ALL prompt_tokens conservatively as cache miss
-    if hit is None and miss is None:
-        hit = 0
-        miss = pt
-    elif hit is None or miss is None:
+    # Only the partial-cost estimate may assume cache misses for unaccounted tokens.
+    if hit is None or miss is None:
         return {
             "prompt_tokens": pt,
             "prompt_cache_hit_tokens": hit or 0,
