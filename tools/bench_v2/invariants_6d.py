@@ -473,12 +473,12 @@ def classify_fifo_outcome(
         return [
             f"{label}: verify-file produced non-empty stdout on FIFO error (out={out!r}, err={err.strip()!r})"
         ], True
-    if err.strip() != FIFO_EXPECTED_ERR:
+    if err != FIFO_EXPECTED_ERR + "\n":
         return [
-            f"{label}: verify-file stderr {err.strip()!r} != expected {FIFO_EXPECTED_ERR!r}"
+            f"{label}: verify-file stderr differs from the exact FIFO diagnostic"
         ], True
     if dt > 2.0:
-        return [f"{label}: verify-file exceeded 2.0s bound ({dt:.2f}s, err={err.strip()!r})"], False
+        return [f"{label}: verify-file exceeded 2.0s bound ({dt:.2f}s)"], True
     return [], False
 
 
@@ -1266,7 +1266,11 @@ def run_self_tests() -> dict[str, Any]:
         ("fifo_rc2_unrelated_err_must_be_error", 2, "", "broxy: permission denied\n", False, 0.1, True, True),
         ("fifo_rc2_empty_stderr_must_be_error", 2, "", "", False, 0.1, True, True),
         ("fifo_rc2_nonempty_stdout_must_be_error", 2, "MISMATCH\n", FIFO_EXPECTED_ERR + "\n", False, 0.1, True, True),
-        ("fifo_rc2_slow_fail", 2, "", FIFO_EXPECTED_ERR + "\n", False, 2.5, True, False),
+        ("fifo_rc2_extra_space", 2, "", " " + FIFO_EXPECTED_ERR + "\n", False, 0.1, True, True),
+        ("fifo_rc2_no_newline", 2, "", FIFO_EXPECTED_ERR, False, 0.1, True, True),
+        ("fifo_rc2_extra_line", 2, "", FIFO_EXPECTED_ERR + "\n\n", False, 0.1, True, True),
+        ("fifo_rc2_slow_error", 2, "", FIFO_EXPECTED_ERR + "\n", False, 2.5, True, True),
+        ("fifo_rc2_at_bound", 2, "", FIFO_EXPECTED_ERR + "\n", False, 2.0, False, False),
         ("fifo_rc2_exact_ok", 2, "", FIFO_EXPECTED_ERR + "\n", False, 0.1, False, False),
     ):
         ff, fe = classify_fifo_outcome(label, rc, out_s, err_s, to, dt_s)
