@@ -1,7 +1,8 @@
 //! Namespace-aware structural SEMD (HL7 CDA R2) XML header stripping and `effectiveTime` shifting.
 
 use super::error::MedicalError;
-use super::timeline::{TimelineAnchor, parse_any_date};
+use super::timeline::{RelativeDay, TimelineAnchor, parse_any_date};
+use super::timeline_text::write_marker;
 
 const SEMD_STRIP_ELEMENTS: &[&str] = &[
     "recordTarget",
@@ -23,42 +24,76 @@ pub fn looks_like_semd_xml(raw: &str) -> bool {
     if !trimmed.starts_with('<') {
         return false;
     }
-    has_xml_local_tag(trimmed, "ClinicalDocument")
-        || has_xml_local_tag(trimmed, "recordTarget")
+    find_next_open_tag(trimmed, 0, classify_semd_marker).is_some()
         || trimmed.contains("urn:hl7-org:v3")
 }
 
 /// Removes personal/institutional CDA R2 header elements (namespace-aware, fail-closed on
-/// unclosed tags) and shifts `effectiveTime` values.
+/// unclosed tags) and shifts `effectiveTime` values in a single scan.
 /// Returns `(rewritten_xml, stripped_elements, shifted_times)`.
 pub fn strip_semd_headers_and_times(
     raw_xml: &str,
     anchor: TimelineAnchor,
 ) -> Result<(String, usize, usize), MedicalError> {
-    let mut body = raw_xml.to_string();
-    let mut stripped = 0usize;
-
-    for tag in SEMD_STRIP_ELEMENTS {
-        let (next, count) = strip_xml_element(&body, tag)?;
-        body = next;
-        stripped += count;
+    if !raw_xml.contains('<') {
+        return Ok((raw_xml.to_owned(), 0, 0));
     }
-    let (with_times, shifted) = shift_xml_effective_times(&body, anchor);
-    Ok((with_times, stripped, shifted))
+    let mut out = String::with_capacity(raw_xml.len());
+    let mut stripped = 0usize;
+    let mut shifted = 0usize;
+    let mut cursor = 0usize;
+
+    while let Some((open, action)) = find_next_open_tag(raw_xml, cursor, classify_semd_action) {
+        out.push_str(raw_xml.get(cursor..open.start).unwrap_or(""));
+        match action {
+            TagAction::Strip => {
+                cursor = strip_matched_block(raw_xml, &open)?;
+                stripped += 1;
+            }
+            TagAction::EffectiveTime => {
+                let tag_slice = raw_xml.get(open.start..open.tag_end).unwrap_or("");
+                shifted += push_shifted_value_attr(&mut out, tag_slice, anchor);
+                cursor = open.tag_end;
+            }
+        }
+    }
+    out.push_str(raw_xml.get(cursor..).unwrap_or(""));
+    Ok((out, stripped, shifted))
 }
 
-fn has_xml_local_tag(input: &str, local_name: &str) -> bool {
-    find_next_open_tag(input, 0, local_name).is_some()
+#[derive(Clone, Copy)]
+enum TagAction {
+    Strip,
+    EffectiveTime,
 }
 
-struct OpenTagMatch {
+struct OpenTagSpan {
     start: usize,
+    name_start: usize,
+    name_end: usize,
     tag_end: usize,
     self_closing: bool,
-    prefix: String,
 }
 
-fn find_next_open_tag(input: &str, from: usize, local_name: &str) -> Option<OpenTagMatch> {
+fn classify_semd_marker(local: &str) -> Option<()> {
+    matches!(local, "ClinicalDocument" | "recordTarget").then_some(())
+}
+
+fn classify_semd_action(local: &str) -> Option<TagAction> {
+    if local == "effectiveTime" {
+        Some(TagAction::EffectiveTime)
+    } else if SEMD_STRIP_ELEMENTS.contains(&local) {
+        Some(TagAction::Strip)
+    } else {
+        None
+    }
+}
+
+fn find_next_open_tag<T>(
+    input: &str,
+    from: usize,
+    classify: fn(&str) -> Option<T>,
+) -> Option<(OpenTagSpan, T)> {
     let bytes = input.as_bytes();
     let mut cursor = from;
     while let Some(rel) = input.get(cursor..).and_then(|s| s.find('<')) {
@@ -78,7 +113,7 @@ fn find_next_open_tag(input: &str, from: usize, local_name: &str) -> Option<Open
             }
         }
         let full_name = input.get(name_start..name_end)?;
-        let (prefix, local) = match full_name.split_once(':') {
+        let (_, local) = match full_name.split_once(':') {
             Some((p, l)) => (p, l),
             None => ("", full_name),
         };
@@ -86,60 +121,45 @@ fn find_next_open_tag(input: &str, from: usize, local_name: &str) -> Option<Open
             bytes.get(name_end).copied(),
             Some(b'>' | b' ' | b'\n' | b'\r' | b'\t' | b'/')
         );
-        if local == local_name && boundary_ok {
+        if boundary_ok && let Some(matched) = classify(local) {
             let rest = input.get(name_end..)?;
             let gt_rel = rest.find('>')?;
             let tag_end = name_end + gt_rel + 1;
             let self_closing = gt_rel > 0 && rest.as_bytes().get(gt_rel - 1) == Some(&b'/');
-            return Some(OpenTagMatch {
+            let span = OpenTagSpan {
                 start,
+                name_start,
+                name_end,
                 tag_end,
                 self_closing,
-                prefix: prefix.to_owned(),
-            });
+            };
+            return Some((span, matched));
         }
         cursor = name_end;
     }
     None
 }
 
-fn strip_xml_element(input: &str, local_tag: &str) -> Result<(String, usize), MedicalError> {
-    let mut out = String::with_capacity(input.len());
-    let mut count = 0usize;
-    let mut cursor = 0usize;
-
-    while let Some(open) = find_next_open_tag(input, cursor, local_tag) {
-        out.push_str(input.get(cursor..open.start).unwrap_or(""));
-        if open.self_closing {
-            cursor = open.tag_end;
-            count += 1;
-            continue;
-        }
-        let close_qname = if open.prefix.is_empty() {
-            local_tag.to_owned()
-        } else {
-            format!("{}:{local_tag}", open.prefix)
-        };
-        let close_end = find_matching_close(input, open.tag_end, &close_qname)
-            .ok_or_else(|| MedicalError::MalformedXml(format!("unclosed <{close_qname}>")))?;
-        cursor = close_end;
-        count += 1;
+fn strip_matched_block(input: &str, open: &OpenTagSpan) -> Result<usize, MedicalError> {
+    if open.self_closing {
+        return Ok(open.tag_end);
     }
-    out.push_str(input.get(cursor..).unwrap_or(""));
-    Ok((out, count))
+    let qname = input.get(open.name_start..open.name_end).unwrap_or("");
+    find_matching_close(input, open.tag_end, qname)
+        .ok_or_else(|| MedicalError::MalformedXml(format!("unclosed <{qname}>")))
 }
 
 fn find_matching_close(input: &str, after_open: usize, qname: &str) -> Option<usize> {
-    let open_prefix = format!("<{qname}");
-    let close_prefix = format!("</{qname}");
     let bytes = input.as_bytes();
     let mut depth = 1usize;
     let mut pos = after_open;
     while pos < input.len() {
         let rel = input.get(pos..)?.find('<')?;
         let idx = pos + rel;
-        if input.get(idx..)?.starts_with(&close_prefix) {
-            let after = idx + close_prefix.len();
+        if bytes.get(idx + 1) == Some(&b'/')
+            && input.get(idx + 2..).is_some_and(|s| s.starts_with(qname))
+        {
+            let after = idx + 2 + qname.len();
             if matches!(bytes.get(after).copied(), Some(b'>' | b' ' | b'\t' | b'\n' | b'\r')) {
                 let gt = input.get(after..)?.find('>')?;
                 depth -= 1;
@@ -149,9 +169,12 @@ fn find_matching_close(input: &str, after_open: usize, qname: &str) -> Option<us
                 }
                 continue;
             }
-        } else if input.get(idx..)?.starts_with(&open_prefix) {
-            let after = idx + open_prefix.len();
-            if matches!(bytes.get(after).copied(), Some(b'>' | b' ' | b'\t' | b'\n' | b'\r' | b'/')) {
+        } else if input.get(idx + 1..).is_some_and(|s| s.starts_with(qname)) {
+            let after = idx + 1 + qname.len();
+            if matches!(
+                bytes.get(after).copied(),
+                Some(b'>' | b' ' | b'\t' | b'\n' | b'\r' | b'/')
+            ) {
                 let gt = input.get(after..)?.find('>')?;
                 let self_closing = gt > 0 && bytes.get(after + gt - 1) == Some(&b'/');
                 if !self_closing {
@@ -166,46 +189,29 @@ fn find_matching_close(input: &str, after_open: usize, qname: &str) -> Option<us
     None
 }
 
-fn shift_xml_effective_times(input: &str, anchor: TimelineAnchor) -> (String, usize) {
-    let mut out = String::with_capacity(input.len());
-    let mut count = 0usize;
-    let mut cursor = 0usize;
-
-    while let Some(open) = find_next_open_tag(input, cursor, "effectiveTime") {
-        out.push_str(input.get(cursor..open.start).unwrap_or(""));
-        let tag_slice = input.get(open.start..open.tag_end).unwrap_or("");
-        let (rewritten, shifted) = shift_value_attr(tag_slice, anchor);
-        out.push_str(&rewritten);
-        count += shifted;
-        cursor = open.tag_end;
+fn push_shifted_value_attr(out: &mut String, tag: &str, anchor: TimelineAnchor) -> usize {
+    if let Some((val_start, val_end, rel_day)) = find_shifted_value_span(tag, anchor) {
+        out.push_str(tag.get(..val_start).unwrap_or(""));
+        write_marker(out, rel_day);
+        out.push_str(tag.get(val_end..).unwrap_or(""));
+        return 1;
     }
-    out.push_str(input.get(cursor..).unwrap_or(""));
-    (out, count)
+    out.push_str(tag);
+    0
 }
 
-fn shift_value_attr(tag: &str, anchor: TimelineAnchor) -> (String, usize) {
+fn find_shifted_value_span(
+    tag: &str,
+    anchor: TimelineAnchor,
+) -> Option<(usize, usize, RelativeDay)> {
     let needle = "value=\"";
-    let Some(rel) = tag.find(needle) else {
-        return (tag.to_owned(), 0);
-    };
-    let val_start = rel + needle.len();
-    let Some(rest) = tag.get(val_start..) else {
-        return (tag.to_owned(), 0);
-    };
-    let Some(quote) = rest.find('"') else {
-        return (tag.to_owned(), 0);
-    };
-    let raw_val = rest.get(..quote).unwrap_or("");
-    if let Ok(date) = parse_any_date(raw_val)
-        && let Ok(rel_day) = anchor.shift(date)
-    {
-        let mut out = String::with_capacity(tag.len());
-        out.push_str(tag.get(..val_start).unwrap_or(""));
-        out.push_str(&rel_day.format_marker());
-        out.push_str(tag.get(val_start + quote..).unwrap_or(""));
-        return (out, 1);
-    }
-    (tag.to_owned(), 0)
+    let val_start = tag.find(needle)? + needle.len();
+    let rest = tag.get(val_start..)?;
+    let quote = rest.find('"')?;
+    let raw_val = rest.get(..quote)?;
+    let date = parse_any_date(raw_val).ok()?;
+    let rel_day = anchor.shift(date).ok()?;
+    Some((val_start, val_start + quote, rel_day))
 }
 
 fn is_xml_name_start(b: u8) -> bool {

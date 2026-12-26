@@ -1,99 +1,174 @@
 //! Pure text rewriting helpers shifting calendar dates to `T±Nd` and restoring them locally.
 
-use super::timeline::{ClinicalDate, RelativeDay, TimelineAnchor, parse_iso_date, parse_ru_date};
+use std::fmt::Write as _;
+
+use super::timeline::{ClinicalDate, RelativeDay, TimelineAnchor};
 
 /// Replaces all ISO (`YYYY-MM-DD`) and Russian (`DD.MM.YYYY`) dates in `text` with `T±Nd` markers.
 /// Returns the rewritten text and the count of shifted dates.
 #[must_use]
 pub fn shift_text_dates(text: &str, anchor: TimelineAnchor) -> (String, usize) {
+    let bytes = text.as_bytes();
+    let limit = bytes.len().saturating_sub(9);
     let mut out = String::with_capacity(text.len());
     let mut count = 0usize;
+    let mut chunk_start = 0usize;
     let mut idx = 0usize;
-    let bytes = text.as_bytes();
 
-    while idx < text.len() {
-        let left_ok = idx == 0 || bytes.get(idx - 1).is_none_or(|b| !b.is_ascii_digit());
-        if left_ok
-            && let Some((date, consumed)) = try_match_date_at(text, idx)
-            && let Ok(rel) = anchor.shift(date)
-        {
-            out.push_str(&rel.format_marker());
+    while idx < limit {
+        if let Some((rel, consumed)) = match_shiftable_date_at(bytes, idx, anchor) {
+            out.push_str(text.get(chunk_start..idx).unwrap_or(""));
+            write_marker(&mut out, rel);
+            count += 1;
+            idx += consumed;
+            chunk_start = idx;
+            continue;
+        }
+        idx += 1;
+    }
+    out.push_str(text.get(chunk_start..).unwrap_or(""));
+    (out, count)
+}
+
+/// Counts all shiftable ISO (`YYYY-MM-DD`) and Russian (`DD.MM.YYYY`) dates in `text`
+/// without allocating an output buffer.
+#[must_use]
+pub fn count_text_dates(text: &str, anchor: TimelineAnchor) -> usize {
+    let bytes = text.as_bytes();
+    let limit = bytes.len().saturating_sub(9);
+    let mut count = 0usize;
+    let mut idx = 0usize;
+
+    while idx < limit {
+        if let Some((_, consumed)) = match_shiftable_date_at(bytes, idx, anchor) {
             count += 1;
             idx += consumed;
             continue;
         }
-        if let Some(ch) = text.get(idx..).and_then(|s| s.chars().next()) {
-            out.push(ch);
-            idx += ch.len_utf8();
-        } else {
-            break;
-        }
+        idx += 1;
     }
-    (out, count)
+    count
 }
 
 /// Restores `T±Nd` markers back to Russian `DD.MM.YYYY` (or ISO `YYYY-MM-DD`) dates locally.
 #[must_use]
 pub fn relink_markers(text: &str, anchor: TimelineAnchor, use_russian_format: bool) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut idx = 0usize;
     let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut chunk_start = 0usize;
+    let mut cursor = 0usize;
 
-    while idx < text.len() {
-        let left_ok = idx == 0 || bytes.get(idx - 1).is_none_or(|b| !b.is_ascii_alphanumeric());
+    while let Some(rel_pos) = text.get(cursor..).and_then(|s| s.find('T')) {
+        let pos = cursor + rel_pos;
+        let left_ok = pos == 0 || bytes.get(pos - 1).is_none_or(|b| !b.is_ascii_alphanumeric());
         if left_ok
-            && let Some((rel, consumed)) = try_match_marker_at(text, idx)
+            && let Some((rel, consumed)) = try_match_marker_at(text, bytes, pos)
             && let Ok(date) = anchor.unshift(rel)
         {
-            if use_russian_format {
-                out.push_str(&date.to_ru());
-            } else {
-                out.push_str(&date.to_iso());
-            }
-            idx += consumed;
+            out.push_str(text.get(chunk_start..pos).unwrap_or(""));
+            write_date(&mut out, date, use_russian_format);
+            cursor = pos + consumed;
+            chunk_start = cursor;
             continue;
         }
-        if let Some(ch) = text.get(idx..).and_then(|s| s.chars().next()) {
-            out.push(ch);
-            idx += ch.len_utf8();
-        } else {
-            break;
-        }
+        cursor = pos + 1;
     }
+    out.push_str(text.get(chunk_start..).unwrap_or(""));
     out
 }
 
-fn try_match_date_at(text: &str, idx: usize) -> Option<(ClinicalDate, usize)> {
-    let slice = text.get(idx..)?;
-    if slice.len() < 10 {
-        return None;
+pub(crate) fn write_marker(out: &mut String, rel: RelativeDay) {
+    let days = rel.days();
+    if days >= 0 {
+        let _ = write!(out, "T+{days}d");
+    } else {
+        let _ = write!(out, "T{days}d");
     }
-    let after_10 = slice.as_bytes().get(10);
-    if after_10.is_some_and(u8::is_ascii_digit) {
-        return None;
-    }
-    let candidate = slice.get(..10)?;
-    let parsed = parse_iso_date(candidate).or_else(|_| parse_ru_date(candidate)).ok()?;
-    Some((parsed, 10))
 }
 
-fn try_match_marker_at(text: &str, idx: usize) -> Option<(RelativeDay, usize)> {
-    let slice = text.get(idx..)?;
-    if !slice.starts_with("T+") && !slice.starts_with("T-") {
+fn write_date(out: &mut String, date: ClinicalDate, use_russian_format: bool) {
+    if use_russian_format {
+        let _ = write!(out, "{:02}.{:02}.{:04}", date.day(), date.month(), date.year());
+    } else {
+        let _ = write!(out, "{:04}-{:02}-{:02}", date.year(), date.month(), date.day());
+    }
+}
+
+fn match_shiftable_date_at(
+    bytes: &[u8],
+    idx: usize,
+    anchor: TimelineAnchor,
+) -> Option<(RelativeDay, usize)> {
+    if !bytes.get(idx).is_some_and(u8::is_ascii_digit) {
         return None;
     }
-    let mut pos = 2usize;
-    let bytes = slice.as_bytes();
+    let left_ok = idx == 0 || bytes.get(idx - 1).is_none_or(|b| !b.is_ascii_digit());
+    if !left_ok {
+        return None;
+    }
+    let (date, consumed) = try_match_date_at(bytes, idx)?;
+    let rel = anchor.shift(date).ok()?;
+    Some((rel, consumed))
+}
+
+fn try_match_date_at(bytes: &[u8], idx: usize) -> Option<(ClinicalDate, usize)> {
+    let end = idx.checked_add(10)?;
+    let slice = bytes.get(idx..end)?;
+    if bytes.get(end).is_some_and(u8::is_ascii_digit) {
+        return None;
+    }
+    if !slice.first().is_some_and(u8::is_ascii_digit) {
+        return None;
+    }
+    if slice.get(4) == Some(&b'-') && slice.get(7) == Some(&b'-') {
+        let year = parse_4_digits(slice.get(..4)?)?;
+        let month = parse_2_digits(slice.get(5..7)?)?;
+        let day = parse_2_digits(slice.get(8..10)?)?;
+        return ClinicalDate::new(year, month, day).ok().map(|d| (d, 10));
+    }
+    if slice.get(2) == Some(&b'.') && slice.get(5) == Some(&b'.') {
+        let day = parse_2_digits(slice.get(..2)?)?;
+        let month = parse_2_digits(slice.get(3..5)?)?;
+        let year = parse_4_digits(slice.get(6..10)?)?;
+        return ClinicalDate::new(year, month, day).ok().map(|d| (d, 10));
+    }
+    None
+}
+
+fn try_match_marker_at(text: &str, bytes: &[u8], idx: usize) -> Option<(RelativeDay, usize)> {
+    if bytes.get(idx) != Some(&b'T') {
+        return None;
+    }
+    if !matches!(bytes.get(idx + 1), Some(b'+' | b'-')) {
+        return None;
+    }
+    let mut pos = idx + 2;
     while bytes.get(pos).is_some_and(u8::is_ascii_digit) {
         pos += 1;
     }
-    if pos == 2 || bytes.get(pos) != Some(&b'd') {
+    if pos == idx + 2 || bytes.get(pos) != Some(&b'd') {
         return None;
     }
     let end = pos + 1;
     if bytes.get(end).is_some_and(u8::is_ascii_alphanumeric) {
         return None;
     }
-    let marker = RelativeDay::parse_marker(slice.get(..end)?).ok()?;
-    Some((marker, end))
+    let days = text.get(idx + 1..pos)?.parse::<i32>().ok()?;
+    Some((RelativeDay::new(days), end - idx))
+}
+
+fn digit_val(b: u8) -> Option<u8> {
+    b.checked_sub(b'0').filter(|&d| d <= 9)
+}
+
+fn parse_2_digits(slice: &[u8]) -> Option<u8> {
+    let d0 = digit_val(*slice.first()?)?;
+    let d1 = digit_val(*slice.get(1)?)?;
+    Some(d0 * 10 + d1)
+}
+
+fn parse_4_digits(slice: &[u8]) -> Option<i32> {
+    let hi = i32::from(parse_2_digits(slice.get(..2)?)?);
+    let lo = i32::from(parse_2_digits(slice.get(2..4)?)?);
+    Some(hi * 100 + lo)
 }
