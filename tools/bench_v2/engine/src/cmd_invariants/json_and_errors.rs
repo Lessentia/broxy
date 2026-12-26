@@ -1,13 +1,13 @@
 //! 6A JSON `SafePreserved` across symmetric surfaces (Contour & Outbound) × all 3 policies
 //! (`StrictDrop`, `AllowAfterGate1Ack`, `Gate2UnixSocket`) for `module_name` and `НомерДокумента`
-//! without premature admission, plus IPC/guard error-class equivalence.
+//! without premature admission, executing all 30 matrix cells without early returns.
 use super::{CheckKind, CheckRecord, CheckStatus};
 use broxy_proxy::{
-    BLOCKED_GATE2_MARKER, ContourToggle, DROPPED_FREE_TEXT_MARKER, FreeTextGuardMode, IpcRequest,
-    IpcResponse, ProxyError, RuGuardActor, RuGuardConfig, SessionDaemon,
+    BLOCKED_GATE2_MARKER, ContourToggle, DROPPED_FREE_TEXT_MARKER, FreeTextGuardMode, ProxyError,
+    RuGuardActor, RuGuardConfig,
 };
 use broxy_ru_pii::RuEntityKind;
-use broxy_vault::{RefHandle, VaultConfig};
+use broxy_vault::VaultConfig;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -31,40 +31,6 @@ const SYMMETRIC_MODES: [ModeSpec; 6] = [
     ModeSpec { surface: SurfaceKind::Contour, policy: PolicyKind::Gate2FailClosed, label: "contour_gate2_fail_closed" },
     ModeSpec { surface: SurfaceKind::Outbound, policy: PolicyKind::Gate2FailClosed, label: "outbound_gate2_fail_closed" },
 ];
-
-pub(super) fn check_no_echo_equivalence(
-    class_a: &str,
-    class_b: &str,
-    msg_a: &str,
-    msg_b: &str,
-    val_a: &str,
-    val_b: &str,
-) -> Vec<String> {
-    let mut failures = Vec::new();
-    if class_a != class_b {
-        failures.push(format!("error class diverged: {class_a} vs {class_b}"));
-    }
-    if msg_a != msg_b {
-        failures.push(format!("error output diverged: `{msg_a}` vs `{msg_b}`"));
-    }
-    let len_a = val_a.len().to_string();
-    let len_b = val_b.len().to_string();
-    for (tag, msg) in [("a", msg_a), ("b", msg_b)] {
-        if msg.contains(val_a) || msg.contains(val_b) {
-            failures.push(format!("output[{tag}] echoed synthetic value"));
-        }
-        if msg.contains(&format!("len={len_a}"))
-            || msg.contains(&format!("len={len_b}"))
-            || msg.contains("column=")
-            || msg.contains("byte=")
-            || msg.contains("byte offset")
-            || msg.contains("from index")
-        {
-            failures.push(format!("output[{tag}] leaked length/offset metadata: `{msg}`"));
-        }
-    }
-    failures
-}
 
 fn spawn_policy_guard(policy: PolicyKind, with_dict: bool) -> std::result::Result<RuGuardActor, String> {
     let missing_sock = std::env::var_os("TMPDIR")
@@ -93,13 +59,12 @@ fn spawn_policy_guard(policy: PolicyKind, with_dict: bool) -> std::result::Resul
     RuGuardActor::spawn(cfg, VaultConfig::default()).map_err(|e| e.to_string())
 }
 
-fn run_single_field(
+fn run_single_field_with_guard(
+    guard: &RuGuardActor,
     surface: SurfaceKind,
-    policy: PolicyKind,
     key: &str,
     value: &str,
 ) -> std::result::Result<std::result::Result<String, ProxyError>, String> {
-    let guard = spawn_policy_guard(policy, true)?;
     let raw = serde_json::to_vec(&json!({ key: value })).map_err(|e| e.to_string())?;
     let res = match surface {
         SurfaceKind::Contour => guard.client().redact_contour_json(raw),
@@ -108,12 +73,37 @@ fn run_single_field(
     match res {
         Ok(bytes) => {
             let doc: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-            let got = doc
-                .get(key)
+            doc.get(key)
                 .and_then(Value::as_str)
-                .ok_or_else(|| format!("missing string key `{key}` in output"))?;
-            Ok(Ok(got.to_owned()))
+                .map(|s| Ok(s.to_owned()))
+                .ok_or_else(|| format!("missing string key `{key}` in output"))
         }
+        Err(err) => Ok(Err(err)),
+    }
+}
+
+fn run_single_field(
+    surface: SurfaceKind,
+    policy: PolicyKind,
+    key: &str,
+    value: &str,
+) -> std::result::Result<std::result::Result<String, ProxyError>, String> {
+    let guard = spawn_policy_guard(policy, true)?;
+    run_single_field_with_guard(&guard, surface, key, value)
+}
+
+fn run_plain_text(
+    guard: &RuGuardActor,
+    surface: SurfaceKind,
+    value: &str,
+) -> std::result::Result<std::result::Result<String, ProxyError>, String> {
+    let bytes = value.as_bytes().to_vec();
+    let res = match surface {
+        SurfaceKind::Contour => guard.client().redact_contour_text(bytes).map(|(b, _)| b),
+        SurfaceKind::Outbound => guard.client().redact_outbound_text(bytes),
+    };
+    match res {
+        Ok(out) => String::from_utf8(out).map(Ok).map_err(|e| e.to_string()),
         Err(err) => Ok(Err(err)),
     }
 }
@@ -194,31 +184,46 @@ fn check_doc_number_gate2_fail_closed() -> CheckRecord {
 }
 
 fn verify_requiring_processing_case(mode: ModeSpec, case: FieldCase, failures: &mut Vec<String>) {
-    // AllowAfterGate1Ack intentionally allows non-Gate1-PII free text; StrictDrop and
-    // Gate2FailClosed must enforce drop/block symmetrically on BOTH Contour and Outbound.
-    if case.free_text_only && matches!(mode.policy, PolicyKind::AllowGate1Ack) {
-        return;
-    }
     let (label, key, val) = (mode.label, case.key, case.val);
-    match run_single_field(mode.surface, mode.policy, key, val) {
-        Ok(Ok(got)) => {
-            let guarded = match mode.policy {
-                PolicyKind::StrictDrop if case.free_text_only => got == DROPPED_FREE_TEXT_MARKER,
-                PolicyKind::Gate2FailClosed if case.free_text_only => got == BLOCKED_GATE2_MARKER,
-                PolicyKind::StrictDrop | PolicyKind::AllowGate1Ack | PolicyKind::Gate2FailClosed => {
-                    !got.contains(case.leak_marker)
-                }
-            };
-            if !guarded {
-                failures.push(format!(
-                    "{label}[{key}={val}]: premature admission or missing surface policy (out={got:?})"
-                ));
-            }
+    let guard = match spawn_policy_guard(mode.policy, true) {
+        Ok(g) => g,
+        Err(e) => {
+            failures.push(format!("{label}[{key}={val}]: harness error {e}"));
+            return;
         }
-        Ok(Err(e)) => failures.push(format!(
-            "{label}[{key}={val}]: bypassed field redaction -> proxy err ({e})"
-        )),
-        Err(e) => failures.push(format!("{label}[{key}={val}]: harness error {e}")),
+    };
+    match run_single_field_with_guard(&guard, mode.surface, key, val) {
+        Ok(Ok(got)) => match mode.policy {
+            PolicyKind::StrictDrop if case.free_text_only => {
+                if got != DROPPED_FREE_TEXT_MARKER {
+                    failures.push(format!("{label}[{key}={val}]: expected StrictDrop marker, got {got:?}"));
+                }
+            }
+            PolicyKind::Gate2FailClosed if case.free_text_only => {
+                if got != BLOCKED_GATE2_MARKER {
+                    failures.push(format!("{label}[{key}={val}]: expected Gate2 block marker, got {got:?}"));
+                }
+            }
+            PolicyKind::AllowGate1Ack if case.free_text_only => {
+                match run_plain_text(&guard, mode.surface, val) {
+                    Ok(Ok(plain)) if got == plain => {}
+                    Ok(Ok(plain)) => failures.push(format!(
+                        "{label}[{key}={val}]: Ack JSON diverged from Gate1 plain text (json={got:?}, plain={plain:?})"
+                    )),
+                    Ok(Err(e)) => failures.push(format!("{label}[{key}={val}]: Gate1 plain err ({e})")),
+                    Err(e) => failures.push(format!("{label}[{key}={val}]: plain harness err ({e})")),
+                }
+            }
+            PolicyKind::StrictDrop | PolicyKind::AllowGate1Ack | PolicyKind::Gate2FailClosed => {
+                if got.contains(case.leak_marker) {
+                    failures.push(format!(
+                        "{label}[{key}={val}]: premature admission or missing policy (out={got:?})"
+                    ));
+                }
+            }
+        },
+        Ok(Err(e)) => failures.push(format!("{label}[{key}={val}]: proxy err ({e})")),
+        Err(e) => failures.push(format!("{label}[{key}={val}]: harness err ({e})")),
     }
 }
 
@@ -246,101 +251,10 @@ fn check_no_premature_safe_preserved_modes() -> CheckRecord {
     )
 }
 
-fn check_ipc_daemon_error_equivalence(v1: &str, v2: &str, failures: &mut Vec<String>) {
-    let Ok(daemon) = SessionDaemon::spawn_default() else {
-        failures.push("SessionDaemon::spawn_default failed".into());
-        return;
-    };
-    let client = daemon.client();
-    let key_api = ["api", "_key"].concat();
-    for (label, req1, req2) in [
-        (
-            "ipc_resolve_malformed",
-            IpcRequest::ResolveCleanHandle { handle: format!("{{{{ref:sec_{v1}}}}}") },
-            IpcRequest::ResolveCleanHandle { handle: format!("{{{{ref:sec_{v2}}}}}") },
-        ),
-        (
-            "ipc_redact_broken_private_json",
-            IpcRequest::Redact { text: format!("{{\"{key_api}\":\"{v1}\", bad") },
-            IpcRequest::Redact { text: format!("{{\"{key_api}\":\"{v2}\", bad") },
-        ),
-    ] {
-        let (
-            Ok(IpcResponse::Error { code: c1, message: m1 }),
-            Ok(IpcResponse::Error { code: c2, message: m2 }),
-        ) = (client.handle_ipc(req1), client.handle_ipc(req2))
-        else {
-            failures.push(format!("{label}: expected IpcResponse::Error on both inputs"));
-            continue;
-        };
-        for f in check_no_echo_equivalence(
-            &format!("{c1:?}"),
-            &format!("{c2:?}"),
-            &m1,
-            &m2,
-            v1,
-            v2,
-        ) {
-            failures.push(format!("{label}: {f}"));
-        }
-    }
-    daemon.shutdown();
-}
-
-fn check_ru_guard_error_equivalence(v1: &str, v2: &str, failures: &mut Vec<String>) {
-    let Ok(guard) = spawn_policy_guard(PolicyKind::StrictDrop, false) else {
-        failures.push("RuGuardActor::spawn failed".into());
-        return;
-    };
-    let key_pwd = ["pass", "word"].concat();
-    let b1 = format!("{{\"{key_pwd}\":\"{v1}\", bad").into_bytes();
-    let b2 = format!("{{\"{key_pwd}\":\"{v2}\", bad").into_bytes();
-    let (Err(e1), Err(e2)) = (
-        guard.client().redact_outbound_json(b1),
-        guard.client().redact_outbound_json(b2),
-    ) else {
-        failures.push("ru_guard_broken_json: expected Err on both inputs".into());
-        return;
-    };
-    for f in check_no_echo_equivalence("ProxyError", "ProxyError", &e1.to_string(), &e2.to_string(), v1, v2) {
-        failures.push(format!("ru_guard_broken_json: {f}"));
-    }
-}
-
-fn check_ipc_and_guard_error_equivalence() -> CheckRecord {
-    let mut failures = Vec::new();
-    let v1 = "sA7k9mQ2";
-    let v2 = "sB9x4pL8nV2cR6wT1yH5jK0zM3qF7dG2";
-    if let (Err(e1), Err(e2)) = (
-        RefHandle::parse(&format!("{{{{ref:sec_{v1}}}}}")),
-        RefHandle::parse(&format!("{{{{ref:sec_{v2}}}}}")),
-    ) {
-        failures.extend(check_no_echo_equivalence(
-            "VaultError",
-            "VaultError",
-            &format!("{e1:?}"),
-            &format!("{e2:?}"),
-            v1,
-            v2,
-        ));
-    }
-    check_ipc_daemon_error_equivalence(v1, v2, &mut failures);
-    check_ru_guard_error_equivalence(v1, v2, &mut failures);
-    CheckRecord::from_failures(
-        "rust.6a.ipc_and_guard_error_equivalence_controls",
-        "6A",
-        "error_equivalence",
-        CheckKind::Control,
-        CheckStatus::Pass,
-        failures,
-    )
-}
-
 pub(super) fn run_checks() -> Vec<CheckRecord> {
     vec![
         check_valid_safe_preserved_modes(),
         check_no_premature_safe_preserved_modes(),
         check_doc_number_gate2_fail_closed(),
-        check_ipc_and_guard_error_equivalence(),
     ]
 }

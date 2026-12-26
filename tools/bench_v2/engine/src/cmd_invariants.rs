@@ -1,4 +1,5 @@
 //! Offline Track 6D invariant runner (`invariants-6d`) and self-tests for 6A/6B contracts.
+mod error_equiv;
 mod gate2_projection;
 mod gate2_public;
 mod json_and_errors;
@@ -223,6 +224,7 @@ pub fn cmd_invariants_6d() -> Result<Value> {
     checks.extend(utf8_norm::run_checks());
     checks.extend(unterminated_ref::run_checks());
     checks.extend(json_and_errors::run_checks());
+    checks.push(error_equiv::check_ipc_and_guard_error_equivalence());
     checks.extend(gate2_public::run_checks());
     checks.push(gate2_projection::check_span_projection_interfaces());
 
@@ -317,19 +319,19 @@ mod tests {
     fn no_echo_equivalence_verifier_catches_content_length_and_offset_leaks() {
         let v1 = "sA7k9mQ2";
         let v2 = "sB9x4pL8nV2cR6wT1yH5jK0zM3qF7dG2";
-        assert!(json_and_errors::check_no_echo_equivalence(
+        assert!(error_equiv::check_no_echo_equivalence(
             "same", "same", "err: fixed", "err: fixed", v1, v2,
         )
         .is_empty());
-        assert!(!json_and_errors::check_no_echo_equivalence(
+        assert!(!error_equiv::check_no_echo_equivalence(
             "same", "same", "err: sA7k9mQ2", "err: sB9x4pL8nV2cR6wT1yH5jK0zM3qF7dG2", v1, v2,
         )
         .is_empty());
-        assert!(!json_and_errors::check_no_echo_equivalence(
+        assert!(!error_equiv::check_no_echo_equivalence(
             "same", "same", "err col=12", "err col=36", v1, v2,
         )
         .is_empty());
-        assert!(!json_and_errors::check_no_echo_equivalence(
+        assert!(!error_equiv::check_no_echo_equivalence(
             "a", "b", "err", "err", v1, v2,
         )
         .is_empty());

@@ -82,6 +82,7 @@ OFFSET_PATTERNS = (
     "byte offset",
     "from index",
 )
+FIFO_EXPECTED_ERR = "broxy: unsupported directory entry: FIFO"
 
 
 def validated_tmpdir(raw: str | None = None, repo_root: Path = REPO) -> Path:
@@ -451,17 +452,55 @@ def classify_fifo_outcome(
     timed_out: bool,
     dt: float,
 ) -> tuple[list[str], bool]:
-    """FIFO timeout is an expected base invariant failure; signals or unsupported exits are errors."""
+    """Requires CLI rc=2, empty stdout, and exact FIFO node-type stderr within 2.0s.
+
+    Only an unbounded timeout is classified as the expected unpatched base failure;
+    signals, unsupported codes, false MATCH/MISMATCH exits, non-empty stdout, or
+    arbitrary unrelated errors return errored=True so they never masquerade as pass or base hang.
+    """
     if timed_out:
         return [f"{label}: verify-file blocked unboundedly (> {dt:.2f}s)"], False
     if rc is None or rc < 0:
         return [f"{label}: verify-file terminated by signal (rc={rc})"], True
     if rc not in (0, 1, 2):
         return [f"{label}: verify-file unsupported exit code rc={rc} err={err.strip()!r}"], True
-    if rc == 0:
-        return [f"{label}: verify-file returned exit 0 on FIFO (out={out.strip()!r})"], False
+    if rc != 2:
+        return [
+            f"{label}: verify-file returned rc={rc} instead of FIFO node-type error rc=2 "
+            f"(out={out.strip()!r}, err={err.strip()!r})"
+        ], True
+    if out != "":
+        return [
+            f"{label}: verify-file produced non-empty stdout on FIFO error (out={out!r}, err={err.strip()!r})"
+        ], True
+    if err.strip() != FIFO_EXPECTED_ERR:
+        return [
+            f"{label}: verify-file stderr {err.strip()!r} != expected {FIFO_EXPECTED_ERR!r}"
+        ], True
     if dt > 2.0:
         return [f"{label}: verify-file exceeded 2.0s bound ({dt:.2f}s, err={err.strip()!r})"], False
+    return [], False
+
+
+def classify_regular_verify_outcome(
+    label: str,
+    rc: int | None,
+    out: str,
+    err: str,
+    timed_out: bool,
+    exp_rc: int,
+    exp_token: str,
+) -> tuple[list[str], bool]:
+    """Checks exact leading verdict token (MATCH/MISMATCH) so MATCH never matches MISMATCH."""
+    if timed_out or rc is None or rc < 0 or rc not in (0, 1, 2):
+        return [f"{label} tool error: rc={rc} timed_out={timed_out} err={err!r}"], True
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    first_tok = lines[0].split()[0] if len(lines) == 1 and lines[0].split() else None
+    if rc != exp_rc or first_tok != exp_token or err != "":
+        return [
+            f"{label} failed: rc={rc} (exp={exp_rc}) tok={first_tok!r} (exp={exp_token!r}) "
+            f"out={out!r} err={err!r}"
+        ], False
     return [], False
 
 
@@ -740,11 +779,9 @@ def check_verify_file_regular_controls(broxy_bin: Path, tmp_root: Path) -> dict[
             ("regular_mismatch", bad_sha, 1, "MISMATCH"),
         ):
             rc, out, err, to = run_bounded_process([str(broxy_bin), "verify-file", str(sample), digest], cwd=d, env=env, timeout_s=2.0)
-            if to or rc is None or rc < 0 or rc not in (0, 1, 2):
-                errored = True
-                failures.append(f"{label} tool error: rc={rc} timed_out={to} err={err!r}")
-            elif rc != exp_rc or token not in out:
-                failures.append(f"{label} failed: rc={rc} out={out!r} err={err!r}")
+            f, e = classify_regular_verify_outcome(label, rc, out, err, to, exp_rc, token)
+            failures.extend(f)
+            errored = errored or e
     return make_check(
         "fs.6a.verify_file_regular_controls",
         "6A",
@@ -1217,16 +1254,36 @@ def run_self_tests() -> dict[str, Any]:
         f_bad, e_bad = evaluate_equivalence_pair(label, rc1, o1, e1, rc2, o2, e2, t1=t1, t2=t2, allowed_rcs=allowed)
         require(bool(f_bad) and e_bad is exp_err, f"equivalence check mismatch for {label}: f={f_bad} e={e_bad}")
 
-    # FIFO semantics: timeout -> base fail (not error); signal/unsupported -> error; exit 0 -> fail; exit 2 -> pass
-    for label, rc, to, exp_fail, exp_err in (
-        ("fifo_timeout_base_fail", None, True, True, False),
-        ("fifo_signal_error", -9, False, True, True),
-        ("fifo_panic_error", 101, False, True, True),
-        ("fifo_zero_fail", 0, False, True, False),
-        ("fifo_rejected_ok", 2, False, False, False),
+    # FIFO semantics: ONLY exact rc=2 + empty stdout + exact FIFO stderr passes (within 2.0s);
+    # ONLY timeout is expected base fail; MISMATCH/MATCH/wrong rc/non-empty stdout/unrelated stderr -> error.
+    for label, rc, out_s, err_s, to, dt_s, exp_fail, exp_err in (
+        ("fifo_timeout_base_fail", None, "", "", True, 2.01, True, False),
+        ("fifo_signal_error", -9, "", "", False, 0.1, True, True),
+        ("fifo_panic_error", 101, "", "", False, 0.1, True, True),
+        ("fifo_zero_match_error", 0, "MATCH\n", "", False, 0.1, True, True),
+        ("fifo_rc1_mismatch_must_not_pass", 1, "MISMATCH\n", "", False, 0.1, True, True),
+        ("fifo_rc1_empty_must_not_pass", 1, "", "", False, 0.1, True, True),
+        ("fifo_rc2_unrelated_err_must_be_error", 2, "", "broxy: permission denied\n", False, 0.1, True, True),
+        ("fifo_rc2_empty_stderr_must_be_error", 2, "", "", False, 0.1, True, True),
+        ("fifo_rc2_nonempty_stdout_must_be_error", 2, "MISMATCH\n", FIFO_EXPECTED_ERR + "\n", False, 0.1, True, True),
+        ("fifo_rc2_slow_fail", 2, "", FIFO_EXPECTED_ERR + "\n", False, 2.5, True, False),
+        ("fifo_rc2_exact_ok", 2, "", FIFO_EXPECTED_ERR + "\n", False, 0.1, False, False),
     ):
-        ff, fe = classify_fifo_outcome(label, rc, "", "", to, 0.1)
+        ff, fe = classify_fifo_outcome(label, rc, out_s, err_s, to, dt_s)
         require(bool(ff) is exp_fail and fe is exp_err, f"fifo classifier mismatch for {label}: f={ff} e={fe}")
+
+    # Regular verify-file exact token check: "MATCH" MUST NOT accept "MISMATCH ..."
+    for label, rc, out_s, err_s, to, exp_rc, exp_tok, exp_fail, exp_err in (
+        ("reg_match_ok", 0, "MATCH\n", "", False, 0, "MATCH", False, False),
+        ("reg_match_sha_ok", 0, "MATCH sha256=" + "0" * 64 + "\n", "", False, 0, "MATCH", False, False),
+        ("reg_mismatch_ok", 1, "MISMATCH first_diff_hex_char=0\n", "", False, 1, "MISMATCH", False, False),
+        ("reg_match_rejects_mismatch_substring", 0, "MISMATCH first_diff_hex_char=0\n", "", False, 0, "MATCH", True, False),
+        ("reg_match_rejects_unmatched_substring", 0, "UNMATCHED\n", "", False, 0, "MATCH", True, False),
+        ("reg_mismatch_rejects_match", 1, "MATCH\n", "", False, 1, "MISMATCH", True, False),
+        ("reg_signal_error", -9, "", "", False, 0, "MATCH", True, True),
+    ):
+        rf, re_err = classify_regular_verify_outcome(label, rc, out_s, err_s, to, exp_rc, exp_tok)
+        require(bool(rf) is exp_fail and re_err is exp_err, f"regular verify classifier mismatch for {label}: f={rf} e={re_err}")
     checked += 1
 
     # 5. Verify ptrace fsync/fdatasync rules (reg accepts fsync|fdatasync, dir requires fsync only) & fork tracing
