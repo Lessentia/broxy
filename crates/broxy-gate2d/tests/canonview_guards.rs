@@ -17,7 +17,7 @@ use broxy_gate2d::domain::{
         has_suspicious_code_text_token, has_unmasked_digit_sequence, has_unvetted_initial_cap,
         safe_numeric_spans,
     },
-    window::project_canon_spans,
+    window::{project_canon_spans, project_normalized_spans},
     wire::{Hit, Kind},
 };
 
@@ -539,6 +539,7 @@ fn canonview_boundary_and_inverse_projection_edge_cases() -> Result<(), &'static
         let cfg = strict_cascade_cfg();
         for rejected in [
             "Фибрилляция предсердий относится к нарушениям ритма сердца.",
+            "Фибрилляция предсердий относится к распространённым нарушениям ритма сердца и требует оценки риска тромбоэмболических осложнений.",
             "Апелляция подана в установленный срок.",
             "Кварция подала заявление вчера.",
         ] {
@@ -563,6 +564,63 @@ fn canonview_boundary_and_inverse_projection_edge_cases() -> Result<(), &'static
         }
         let approved_b = "Информация предоставляется в соответствии с федеральным законом.";
         assert!(!has_unvetted_initial_cap(approved_b, Genre::Public));
+
+        // Narrow clinical pathology context (without B_surgical or `-яция` changes):
+        // unanchored Medical reference sentence with Base-only `Patient` hit on `Фибрилляция` -> Safe,
+        // while `Person` hit or patient/person anchor MUST stay protected!
+        let cal = fit_dummy_calibration(&priors)?;
+        let e6_med = "Фибрилляция предсердий относится к распространённым нарушениям ритма сердца и требует оценки риска тромбоэмболических осложнений.";
+        let e6_ctx = priors.assess(e6_med);
+        assert_eq!(e6_ctx.genre, Genre::Medical);
+        assert_eq!(e6_ctx.anchor, Anchor::Absent);
+        let pat_hit = vec![Hit {
+            substring: "Фибрилляция предсердий".to_owned(),
+            kind: Kind::Patient,
+        }];
+        let pat_obs = Observation {
+            ctx: e6_ctx,
+            peaks: [0.001, 0.80],
+            kinds: [None, Some(Kind::Patient)],
+        };
+        assert_eq!(
+            decide_guarded_or_precision(e6_med, pat_obs, &pat_hit, &cal),
+            Decision::Safe
+        );
+        let person_hit = vec![Hit {
+            substring: "Фибрилляция".to_owned(),
+            kind: Kind::Person,
+        }];
+        let person_obs = Observation {
+            ctx: e6_ctx,
+            peaks: [0.001, 0.80],
+            kinds: [None, Some(Kind::Person)],
+        };
+        assert_ne!(
+            decide_guarded_or_precision(e6_med, person_obs, &person_hit, &cal),
+            Decision::Safe,
+            "clinical pathology rule must NEVER suppress Kind::Person hits"
+        );
+        for anchored_med in [
+            "У пациента выявлена фибрилляция предсердий.",
+            "Иванов поступил с фибрилляцией предсердий.",
+        ] {
+            let actx = priors.assess(anchored_med);
+            assert_ne!(actx.anchor, Anchor::Absent);
+            assert_ne!(
+                decide_guarded_or_precision(
+                    anchored_med,
+                    Observation {
+                        ctx: actx,
+                        peaks: [0.001, 0.80],
+                        kinds: [None, Some(Kind::Patient)],
+                    },
+                    &pat_hit,
+                    &cal,
+                ),
+                Decision::Safe,
+                "patient/person anchored clinical record must NEVER become Safe: {anchored_med}"
+            );
+        }
     }
 
     // Latin transliterated patronymic particles must survive `prose::assess` narrowing intact!
@@ -641,6 +699,11 @@ fn forms_reject_filled_headers_trailing_names_meta_values_and_never_suppress_per
         "Поле «ФИО»: оставить пустым",
         "Графа «Адрес»: ____",
         "Заголовок таблицы: ФИО, адрес, телефон",
+        "Поле анкеты: адрес проживания и индекс",
+        "Шаблон карточки: ФИО сотрудника и должность",
+        "Заголовок таблицы: Клиент; Адрес; Статус",
+        "Заголовок таблицы: ФИО, Адрес; Телефон и Статус",
+        "Поле анкеты: Фамилия и инициалы, Адрес",
     ] {
         assert!(
             is_empty_form_or_null_header(clean),
@@ -649,6 +712,18 @@ fn forms_reject_filled_headers_trailing_names_meta_values_and_never_suppress_per
         let ctx = priors.assess(clean);
         assert!(!ctx.has_person_name, "empty form triggered person name: {clean}");
         assert_eq!(ctx.anchor, Anchor::Absent, "empty form triggered anchor: {clean}");
+        assert!(
+            is_standalone_public_eponym_doc(clean, &[]),
+            "empty form/table header must clear empty hits: {clean}"
+        );
+        let fake_person = vec![Hit {
+            substring: "Клиент".to_owned(),
+            kind: Kind::Person,
+        }];
+        assert!(
+            !is_standalone_public_eponym_doc(clean, &fake_person),
+            "empty form/table header must NEVER suppress Person hit: {clean}"
+        );
     }
 
     // Filled headers, FIO, appended names after null placeholders, non-template surnames,
@@ -670,6 +745,12 @@ fn forms_reject_filled_headers_trailing_names_meta_values_and_never_suppress_per
         "Поле анкеты: Хайруллин",
         "Поле «Асланбек»: не указано",
         "Поле анкеты: фамилия, Иванов",
+        "Поле анкеты: адрес проживания и Иванов",
+        "Шаблон карточки: ФИО сотрудника Иванов и должность",
+        "Заголовок таблицы: Клиент; Иванов; Статус",
+        "Заголовок таблицы: ФИО, Адрес; Петров и Статус",
+        "Поле анкеты: Фамилия И. Иванов",
+        "ФИО: не указано; Иванов",
         "ФИО — Иванов",
         "ФИО - Петров",
         "**Фамилия**: Иванов",
@@ -707,12 +788,16 @@ fn forms_reject_filled_headers_trailing_names_meta_values_and_never_suppress_per
         );
     }
 
-    // Non-template given names after colon and filled phone digits must also fail closed & escalate!
+    // Non-template given names after colon, malformed delimiters, and filled phone digits must fail closed!
     for filled_escalate in [
         "Номер контактного телефона +79991234567",
         "Поле «Клиент»: Зульфие",
         "Форма заявления: Сания",
         "Образец заполнения: Кварция",
+        "Заголовок таблицы: Клиент; ; Статус",
+        "Заголовок таблицы: Клиент; Адрес;",
+        "Поле анкеты: Клиент; Адрес",
+        "Поле «ФИО»: дата",
     ] {
         assert!(
             !is_empty_form_or_null_header(filled_escalate),
@@ -780,12 +865,17 @@ fn drug_table_rows_distinguish_inn_from_surnames_keep_byte_scoped_numbers_and_pr
     let cfg = strict_cascade_cfg();
     let cal = fit_dummy_calibration(&priors)?;
 
-    // Verified WHO INN Minzdrav rows stay clean AND numeric spans cover ONLY numeric/unit bytes.
+    // Exact dosage-table rows stay clean AND numeric spans cover ONLY numeric/unit bytes.
     for (clean_drug, expected_head) in [
         ("Прегабалин 0,066 мг 300 54 000", "Прегабалин "),
         ("Карбамазепин 0,00088 мг 400 72 000", "Карбамазепин "),
         ("Инсулин лизпро 0,25 МЕ 48 17 520", "Инсулин лизпро "),
+        ("Инсулин-изофан [человеческий генно-инженерный] 0,034 МЕ 30 10 950", "Инсулин-изофан [человеческий генно-инженерный] "),
         ("Амитриптилин 0,00055 мг 100 36 500", "Амитриптилин "),
+        ("Трамадол 0,00055 мг 100 1 400", "Трамадол "),
+        ("Глюкагон 0,12 мг 1 1", "Глюкагон "),
+        ("Фактор роста эпидермальный 0,0005 мкг 75 375", "Фактор роста эпидермальный "),
+        ("Ацетилсалициловая кислота 0,01 мг 100 19 400", "Ацетилсалициловая кислота "),
     ] {
         let ctx = priors.assess(clean_drug);
         assert_eq!(ctx.genre, Genre::Medical, "expected Medical: {clean_drug}");
@@ -829,12 +919,40 @@ fn drug_table_rows_distinguish_inn_from_surnames_keep_byte_scoped_numbers_and_pr
         );
     }
 
-    // Personal names / surnames on drug-table-like numeric lines MUST fail closed!
+    // Multi-line clean medical catalog + dosage-row pairs keep has_person_name=false,
+    // while multi-line surname/patient records remain anchored!
+    for clean_multiline in [
+        "Карбамазепин 0,00088 мг 400 72 000\nКод заболевания: рубрика стандарта E10.2",
+        "Код заболевания: рубрика стандарта E10.2\nАторвастатин 0,22 мг 40 14 600",
+    ] {
+        let mctx = priors.assess(clean_multiline);
+        assert!(!mctx.has_person_name, "clean multi-line dosage control set person name: {clean_multiline}");
+        assert_eq!(mctx.anchor, Anchor::Absent, "clean multi-line dosage control anchored: {clean_multiline}");
+    }
+    for risky_multiline in [
+        "Иванов 0,066 мг 300 54 000\nКод заболевания: рубрика стандарта E10.2",
+        "Карбамазепин 0,00088 мг 400 72 000\nПациент Иванов И.И.",
+        "Карбамазепин 0,00088 мг 400 72 000\nКод заболевания: пациент П-311, диагноз E10.2",
+    ] {
+        assert_ne!(
+            priors.assess(risky_multiline).anchor,
+            Anchor::Absent,
+            "multi-line sensitive record must remain anchored: {risky_multiline}"
+        );
+    }
+
+    // Personal names, hyphenated compounds, suffix traps (`Шабалин`), bare/partial `Фактор`
+    // MUST ALL fail closed!
     for person_row in [
         "Иванов 0,066 мг 300 54 000",
         "Петров 0,25 МЕ 48 17 520",
         "Северин 0,066 мг 300 54 000",
+        "Шабалин 0,066 мг 300 54 000",
+        "Опарин 0,066 мг 300 54 000",
+        "Инсулин-Иванов 0,066 мг 300 54 000",
         "Прегабалин Иванов 0,066 мг 300 54 000",
+        "Фактор роста Иванов 0,0005 мкг 75 375",
+        "Фактор роста эпидермальный Иванов 0,0005 мкг 75 375",
         "A05.10.008 Иванов 0,00036 1",
     ] {
         let ctx = priors.assess(person_row);
@@ -855,12 +973,74 @@ fn drug_table_rows_distinguish_inn_from_surnames_keep_byte_scoped_numbers_and_pr
             "person numeric row MUST NEVER FastSafe: {person_row}"
         );
     }
-    assert!(
-        has_unmasked_digit_sequence("Иванов 0,066 мг 300 54 000"),
-        "non-INN surname row must NOT whitelist trailing dosage integers"
-    );
+    for rejected_dosage in [
+        "Иванов 0,066 мг 300 54 000",
+        "Шабалин 0,066 мг 300 54 000",
+        "Инсулин-Иванов 0,066 мг 300 54 000",
+        "Инсулин-иванов 0,066 мг 300 54 000",
+        "Инсулин иванов 0,066 мг 300 54 000",
+        "Фактор 0,0005 мкг 75 375",
+        "Фактор роста 0,0005 мкг 75 375",
+    ] {
+        assert!(
+            has_unmasked_digit_sequence(rejected_dosage),
+            "rejected dosage row must NOT whitelist trailing dosage integers: {rejected_dosage}"
+        );
+        assert_ne!(
+            evaluate_fast_exit(
+                rejected_dosage,
+                SmallSummary {
+                    ctx: priors.assess(rejected_dosage),
+                    peak_small: 0.0005,
+                    small_hits_empty: true,
+                    session_escalate: false,
+                },
+                &cfg,
+            ),
+            CascadeDecision::FastSafe,
+            "rejected dosage row must NEVER FastSafe: {rejected_dosage}"
+        );
+    }
     assert!(has_unmasked_digit_sequence("Пин-код 1234 записан отдельно."));
     assert!(has_unmasked_digit_sequence("пин 0,066 мг 300 54 000"));
+
+    // Exact scientific eponym declensions vs prefix traps (`Проблему Иванов решил`, `Рядом Иванов сидел`)!
+    for valid_sci in [
+        "Применима проба Манту в плановом скрининге.",
+        "Использована таблица Менделеева.",
+        "Изучен ряд Фурье.",
+        "Применён закон Ома.",
+    ] {
+        assert!(
+            !find_public_place_spans(valid_sci).is_empty(),
+            "valid scientific eponym should match: {valid_sci}"
+        );
+        assert!(is_standalone_public_eponym_doc(valid_sci, &[]));
+    }
+    for prefix_trap in [
+        "Проблему Иванов решил",
+        "Рядом Иванов сидел",
+        "Закончил Иванов работу",
+        "Пробу Иванов сдал утром",
+        "Закон Петров нарушил",
+        "Болезненный Сидоров пришёл",
+    ] {
+        assert!(
+            find_public_place_spans(prefix_trap).is_empty(),
+            "non-eponym prefix/nominative surname MUST NOT match scientific eponym: {prefix_trap}"
+        );
+        let tctx = priors.assess(prefix_trap);
+        assert!(tctx.has_person_name, "missed surname in: {prefix_trap}");
+        assert_ne!(tctx.anchor, Anchor::Absent, "must stay anchored: {prefix_trap}");
+        let p_hit = vec![Hit {
+            substring: "Иванов".to_owned(),
+            kind: Kind::Person,
+        }];
+        assert!(
+            !is_standalone_public_eponym_doc(prefix_trap, &p_hit),
+            "must NEVER clear Person hit on prefix trap: {prefix_trap}"
+        );
+    }
 
     // Global INN suffix exemptions (like `-верин`, `-филин`, `-ронин`, `-амин`, `-азин`) are gone:
     // real surnames MUST trigger `has_person_name` and `Anchor::Individual` globally!
@@ -889,6 +1069,61 @@ fn canonview_p1_and_p3_exact_byte_projection_disambiguates_collisions_and_enforc
     fn hit_pairs(hits: &[Hit]) -> Vec<(&str, Kind)> {
         hits.iter().map(|h| (h.substring.as_str(), h.kind)).collect()
     }
+
+    // 0. P0 Latin/Cyrillic homoglyph collision (`Ивaнов` with Latin 'a' vs `Иванов` Cyrillic 'а').
+    let raw_p0 = "Ивaнов встретил Иванов";
+    let norm_p0 = broxy_ru_pii::domain::orthography::normalize(raw_p0, &[])?;
+    assert_eq!(norm_p0.text(), "Иванов встретил Иванов");
+    let p0_first_end = "Иванов".len();
+    let p0_second_start = norm_p0.text().rfind("Иванов").ok_or("second Ivanov")?;
+    let p0_second_end = p0_second_start + "Иванов".len();
+    let p0_only_first =
+        project_normalized_spans(raw_p0, &norm_p0, vec![(0..p0_first_end, Kind::Person)])?;
+    assert_eq!(
+        hit_pairs(&p0_only_first),
+        vec![("Ивaнов", Kind::Person)],
+        "P0 occurrence 1 must map ONLY to Latin-a Ивaнов, never Cyrillic Иванов"
+    );
+    let p0_only_second = project_normalized_spans(
+        raw_p0,
+        &norm_p0,
+        vec![(p0_second_start..p0_second_end, Kind::Person)],
+    )?;
+    assert_eq!(
+        hit_pairs(&p0_only_second),
+        vec![("Иванов", Kind::Person)],
+        "P0 occurrence 2 must map ONLY to Cyrillic Иванов, never Latin-a Ивaнов"
+    );
+    let p0_lock_raw = "Ивaнов @P1 Иванов";
+    let p0_locks = broxy_proxy::domain::gate2_proto::armored_ranges(p0_lock_raw);
+    let p0_lock_view = broxy_ru_pii::domain::orthography::normalize(p0_lock_raw, &p0_locks)?;
+    let p0_lock_pos = p0_lock_view.text().find("@P1").ok_or("p0 lock pos")?;
+    let p0_lock_second = p0_lock_view.text().rfind("Иванов").ok_or("p0 second pos")?;
+    assert_eq!(
+        hit_pairs(&project_normalized_spans(
+            p0_lock_raw,
+            &p0_lock_view,
+            vec![(0..p0_first_end, Kind::Person)]
+        )?),
+        vec![("Ивaнов", Kind::Person)]
+    );
+    assert_eq!(
+        hit_pairs(&project_normalized_spans(
+            p0_lock_raw,
+            &p0_lock_view,
+            vec![(p0_lock_second..p0_lock_second + "Иванов".len(), Kind::Person)]
+        )?),
+        vec![("Иванов", Kind::Person)]
+    );
+    assert!(
+        project_normalized_spans(
+            p0_lock_raw,
+            &p0_lock_view,
+            vec![(p0_lock_pos..p0_lock_pos + 3, Kind::Person)]
+        )
+        .is_err(),
+        "P0 span touching armored lock must fail closed"
+    );
 
     // 1. P1 collision: `Әлия` and `Алия` both normalize to `Алия` in `CanonView`.
     let raw = "Әлия встретила Алия";

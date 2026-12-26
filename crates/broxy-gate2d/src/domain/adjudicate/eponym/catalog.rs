@@ -2,7 +2,7 @@
 //! (strictly fail-closed against patient, person, or multi-line PII).
 
 use super::super::lexicon::{is_init_surname_or_name, is_short_asian_title};
-use super::inn::is_verified_inn_drug_head;
+use super::inn::is_dosage_table_substance_phrase;
 use std::ops::Range;
 
 const MEDICAL_PATIENT_OR_SECRET_CUES: &[&str] = &[
@@ -156,8 +156,8 @@ fn whitespace_word_spans(text: &str) -> Vec<(usize, usize, &str)> {
 }
 
 /// Returns the UTF-8 byte span of ONLY the numeric/unit dosage tail (`0,066 мг 300 54 000`)
-/// for a verified single-line Minzdrav WHO INN drug dosage row, failing closed on personal
-/// names, non-INN capitalized heads, or patient/secret cues.
+/// for a verified single-line pharmacological dosage-table row, failing closed on personal
+/// names, non-substance capitalized heads, partial factor phrases, or patient/secret cues.
 #[must_use]
 pub(crate) fn minzdrav_drug_table_numeric_range(text: &str) -> Option<Range<usize>> {
     let trimmed = text.trim();
@@ -185,15 +185,19 @@ pub(crate) fn minzdrav_drug_table_numeric_range(text: &str) -> Option<Range<usiz
     if freq_pos == 0 || freq_pos > 9 {
         return None;
     }
-    let second = (freq_pos >= 2).then(|| words.get(1).map(|&(_, _, w)| w)).flatten();
-    if !is_verified_inn_drug_head(first, second) {
-        return None;
-    }
-    // Additional capitalized words before the dose indicate a person name, not an INN drug row.
+    // Additional capitalized words before the dose indicate a person name, not a dosage-table row.
     if words
         .get(1..freq_pos)
         .is_some_and(|mid| mid.iter().any(|&(_, _, w)| w.starts_with(char::is_uppercase)))
     {
+        return None;
+    }
+    let head_words: Vec<&str> = words
+        .get(..freq_pos)?
+        .iter()
+        .map(|&(_, _, w)| w)
+        .collect();
+    if !is_dosage_table_substance_phrase(&head_words) {
         return None;
     }
     let &(_, _, unit) = words.get(freq_pos + 1)?;
@@ -213,7 +217,18 @@ pub(crate) fn minzdrav_drug_table_numeric_range(text: &str) -> Option<Range<usiz
     (freq_start < last_end).then_some(freq_start..last_end)
 }
 
-/// Checks a verified single-line Minzdrav WHO INN drug dosage row (`Инсулин лизпро 0,047 МЕ 70 25 550`).
+/// Returns the end byte offset in `text` of the verified leading substance phrase on the line
+/// beginning at `line_start`, ONLY when that individual line is a verified dosage-table row.
+#[must_use]
+pub(crate) fn line_dosage_head_end(text: &str, line_start: usize) -> Option<usize> {
+    let tail = text.get(line_start..)?;
+    let line_len = tail.find('\n').unwrap_or(tail.len());
+    let line = tail.get(..line_len)?.trim_end_matches('\r');
+    let range = minzdrav_drug_table_numeric_range(line)?;
+    Some(line_start + range.start)
+}
+
+/// Checks a verified single-line pharmacological dosage-table row (`Инсулин лизпро 0,047 МЕ 70 25 550`).
 #[must_use]
 pub(crate) fn is_minzdrav_drug_table_row(text: &str) -> bool {
     minzdrav_drug_table_numeric_range(text).is_some()

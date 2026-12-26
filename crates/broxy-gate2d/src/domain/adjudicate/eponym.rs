@@ -9,7 +9,7 @@ mod spans;
 
 pub(crate) use catalog::{
     is_icd10_token, is_minzdrav_drug_table_row, is_minzdrav_nomenclature_token,
-    is_public_medical_catalog_line, leading_medical_catalog_code_end,
+    is_public_medical_catalog_line, leading_medical_catalog_code_end, line_dosage_head_end,
     minzdrav_drug_table_numeric_range,
 };
 pub(crate) use checks::{
@@ -17,6 +17,7 @@ pub(crate) use checks::{
     is_admin_unit_noun,
 };
 pub use forms::is_empty_form_or_null_header;
+pub(crate) use forms::is_verified_form_column_header;
 pub use spans::find_public_place_spans;
 pub(crate) use spans::blank_public_place_spans;
 
@@ -237,8 +238,6 @@ pub fn is_standalone_public_eponym_doc(text: &str, hits: &[Hit]) -> bool {
         || text.contains("://")
         || !armored_ranges(text).is_empty()
         || has_concrete_house_or_postal(text)
-        || has_private_residence_cue(text)
-        || has_tabular_delimiters(text)
     {
         return false;
     }
@@ -249,6 +248,9 @@ pub fn is_standalone_public_eponym_doc(text: &str, hits: &[Hit]) -> bool {
                 Kind::Person | Kind::Employee | Kind::CommercialSecret | Kind::Patient
             )
         });
+    }
+    if has_private_residence_cue(text) || has_tabular_delimiters(text) {
+        return false;
     }
     let places = find_public_place_spans(text);
     if !places.is_empty() {

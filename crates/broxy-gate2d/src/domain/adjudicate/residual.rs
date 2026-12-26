@@ -2,7 +2,9 @@
 
 mod scan;
 
-use super::eponym::{is_public_medical_catalog_line, minzdrav_drug_table_numeric_range};
+use super::eponym::{
+    is_public_medical_catalog_line, is_verified_form_column_header, line_dosage_head_end,
+};
 use super::leading_medical_catalog_code_end;
 use super::lexicon::{
     at_sentence_start, is_institutional_cap, is_non_name_sentence_starter, is_short_asian_caps,
@@ -64,8 +66,11 @@ fn initial_scan_skip(text: &str, is_code: bool) -> usize {
         }
         return 0;
     }
-    if let Some(num_range) = minzdrav_drug_table_numeric_range(text) {
-        return num_range.start;
+    if is_verified_form_column_header(text) {
+        return text.len();
+    }
+    if let Some(end) = line_dosage_head_end(text, 0) {
+        return end;
     }
     if is_public_medical_catalog_line(text)
         && let Some(cat_end) = leading_medical_catalog_code_end(text)
@@ -147,6 +152,11 @@ pub(crate) fn named(text: &str, locked: &[std::ops::Range<usize>], is_code: bool
         }
         if c == '\n' {
             in_comment = false;
+            if !is_code
+                && let Some(end) = line_dosage_head_end(text, i + 1)
+            {
+                skip_until = end;
+            }
         }
         let next_is_code_char = text
             .get(i + c.len_utf8()..)
@@ -222,46 +232,14 @@ fn code_text_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
 }
 
 const MONTHS: &[&str] = &[
-    "января",
-    "февраля",
-    "марта",
-    "апреля",
-    "мая",
-    "июня",
-    "июля",
-    "августа",
-    "сентября",
-    "октября",
-    "ноября",
-    "декабря",
+    "января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября",
+    "октября", "ноября", "декабря",
 ];
 
 const NON_PERSON_ACRONYMS: &[&str] = &[
-    "ссср",
-    "тасс",
-    "нато",
-    "гбуз",
-    "фгбу",
-    "рсфср",
-    "вгтрк",
-    "мгимо",
-    "вцспс",
-    "кпсс",
-    "юнеско",
-    "фифа",
-    "уефа",
-    "нхл",
-    "кхл",
-    "мчс",
-    "гибдд",
-    "фссп",
-    "росстат",
-    "хмао",
-    "янао",
-    "скфо",
-    "сзфо",
-    "еаэс",
-    "одкб",
+    "ссср", "тасс", "нато", "гбуз", "фгбу", "рсфср", "вгтрк", "мгимо", "вцспс", "кпсс", "юнеско",
+    "фифа", "уефа", "нхл", "кхл", "мчс", "гибдд", "фссп", "росстат", "хмао", "янао", "скфо",
+    "сзфо", "еаэс", "одкб",
 ];
 
 /// Returns `true` when residual text after blanking redacted names holds no

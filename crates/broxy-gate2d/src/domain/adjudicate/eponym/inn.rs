@@ -1,175 +1,235 @@
-//! Verified WHO INN / RF pharmacopoeia drug nomenclature strictly scoped to verified
-//! Minzdrav dosage rows (never applied globally to general name scanning).
+//! Small local exact-match vocabulary of generic pharmacological substances and galenic
+//! modifiers, strictly scoped to verified single-line dosage-table rows
+//! (`<exact substance> [exact galenic modifiers] 0,<digits> <unit> <ints>`).
+//! Uses ZERO suffix guessing and ZERO partial-hyphen prefix matching; never applied globally.
 
-/// Unambiguous WHO INN pharmacological suffixes (`chars >= 7`) with zero surname collisions
-/// (excludes surname-colliding suffixes such as `-верин`, `-амин`, `-филин`, `-ронин`, `-азин`, `-сетин`).
-const VERIFIED_INN_SUFFIXES: &[&str] = &[
-    "статин",
-    "оксетин",
-    "мицин",
-    "циллин",
-    "циклин",
-    "каин",
-    "тропин",
-    "филлин",
-    "триптилин",
-    "прессин",
-    "кристин",
-    "платин",
-    "рубицин",
-    "зепин",
-    "балин",
-    "пентин",
-    "тидин",
-    "золин",
-    "нидин",
-    "празол",
-    "коназол",
-    "нидазол",
-    "сартан",
-    "олол",
-    "дипин",
-    "глифлозин",
-    "глиптин",
-    "глютид",
-    "флоксацин",
-    "пенем",
-    "цетам",
-    "барбитал",
-    "метазон",
-    "низолон",
-    "фенак",
-    "профен",
-    "оксикам",
-    "коксиб",
-    "ксобан",
-    "гатран",
-    "парин",
-    "азепам",
-    "перидон",
-    "пипразол",
-    "запин",
-    "глобулин",
-    "ферон",
-    "поэтин",
-    "карбонат",
-    "хлорид",
-    "сульфат",
-    "фосфат",
-    "цитрат",
-    "глюконат",
-    "лактат",
-    "прил",
-    "вир",
-    "маб",
-    "ниб",
-];
-
-/// Verified WHO INN / RF ЖНВЛП generic drug heads whose INN stems lack a long suffix above.
-const VERIFIED_INN_HEADS: &[&str] = &[
-    "инсулин",
-    "гепарин",
-    "аспирин",
-    "панкреатин",
-    "метформин",
-    "варфарин",
-    "гликлазид",
-    "глибенкламид",
-    "спиронолактон",
-    "фуросемид",
-    "индапамид",
-    "гидрохлоротиазид",
-    "амиодарон",
-    "дигоксин",
-    "верапамил",
-    "клопидогрел",
-    "парацетамол",
-    "ацетилсалициловая",
-    "вальпроевая",
-    "фолиевая",
-    "аскорбиновая",
-    "никотиновая",
-    "урсодезоксихолевая",
-    "аминокапроновая",
-    "транексамовая",
-    "тиоктовая",
-    "алендроновая",
-    "золедроновая",
-    "левотироксин",
-    "метотрексат",
-    "циклоспорин",
-    "такролимус",
+/// Exact lowercase (`ё -> е`) single-word or hyphenated generic pharmacological substance names
+/// permitted ONLY as the leading substance of a verified dosage-table row.
+const EXACT_DOSAGE_SUBSTANCES: &[&str] = &[
     "азатиоприн",
-    "ламотриджин",
-    "топирамат",
+    "азитромицин",
     "аллопуринол",
-    "колхицин",
-    "амброксол",
-    "ацетилцистеин",
-    "сальбутамол",
-    "будесонид",
-    "флутиказон",
-    "монтелукаст",
-    "лоратадин",
-    "цетиризин",
-    "хлоропирамин",
-    "клемастин",
-    "кетотифен",
-    "гидрокортизон",
-    "рифампицин",
-    "изониазид",
-    "этамбутол",
-    "пиразинамид",
-    "фосфомицин",
     "альбумин",
-    "декстроза",
+    "амброксол",
+    "амиодарон",
+    "амитриптилин",
+    "амлодипин",
+    "амоксициллин",
+    "ампициллин",
+    "аспирин",
+    "аторвастатин",
+    "ацетилцистеин",
+    "ацикловир",
+    "беклометазон",
+    "бисопролол",
+    "будесонид",
+    "валацикловир",
+    "валсартан",
+    "варфарин",
+    "верапамил",
+    "габапентин",
+    "галоперидол",
+    "гепарин",
+    "гидрокортизон",
+    "гидрохлоротиазид",
+    "глибенкламид",
+    "гликлазид",
+    "глюкагон",
     "глюкоза",
-    "маннитол",
-    "хлоргексидин",
+    "дапаглифлозин",
+    "дексаметазон",
+    "декстроза",
+    "дигоксин",
+    "диклофенак",
+    "доксициклин",
     "дротаверин",
-    "лоперамид",
-    "лактулоза",
-    "макрогол",
-    "витамин",
-    "тиамин",
-    "рибофлавин",
-    "пиридоксин",
-    "цианокобаламин",
-    "колекальциферол",
-    "вакцина",
-    "сыворотка",
-    "анатоксин",
-    "раствор",
-    "кислота",
-    "леводопа",
+    "дулоксетин",
+    "изониазид",
+    "ибупрофен",
+    "индапамид",
+    "инсулин",
+    "инсулин-изофан",
+    "карбамазепин",
     "карбидопа",
+    "карведилол",
+    "кетопрофен",
+    "кетотифен",
+    "кларитромицин",
+    "клемастин",
+    "клопидогрел",
+    "колекальциферол",
+    "колхицин",
+    "лактулоза",
+    "ламотриджин",
+    "леветирацетам",
+    "леводопа",
+    "левотироксин",
+    "левофлоксацин",
+    "лидокаин",
+    "лизиноприл",
+    "лираглутид",
+    "лозартан",
+    "лоперамид",
+    "лоратадин",
+    "макрогол",
+    "маннитол",
+    "мелоксикам",
+    "метформин",
+    "метилпреднизолон",
+    "метопролол",
+    "метотрексат",
+    "метронидазол",
+    "мометазон",
+    "монтелукаст",
+    "надропарин",
+    "нифедипин",
+    "окскарбазепин",
+    "омепразол",
+    "осельтамивир",
+    "панкреатин",
+    "пантопразол",
+    "парацетамол",
+    "периндоприл",
+    "пиразинамид",
+    "пиридоксин",
+    "преднизолон",
+    "прегабалин",
+    "рамиприл",
+    "рибофлавин",
+    "ривароксабан",
+    "рифампицин",
+    "розувастатин",
+    "сальбутамол",
+    "семаглутид",
+    "симвастатин",
+    "ситаглиптин",
+    "спиронолактон",
+    "такролимус",
+    "тапентадол",
+    "тиамин",
+    "топирамат",
+    "трамадол",
+    "фамотидин",
+    "фенобарбитал",
+    "флуконазол",
+    "флуоксетин",
+    "флутиказон",
+    "фосфомицин",
+    "фуросемид",
+    "хлоргексидин",
+    "хлоропирамин",
+    "цетиризин",
+    "цефтриаксон",
+    "цианокобаламин",
+    "циклоспорин",
+    "ципрофлоксацин",
+    "эмпаглифлозин",
+    "эналаприл",
+    "эноксапарин",
+    "этамбутол",
 ];
 
-const CHEMICAL_SALT_ELEMENTS: &[&str] = &[
+/// Exact lowercase galenic/analogue modifier tokens permitted after an exact substance name
+/// (e.g. `Инсулин лизпро`, `Инсулин-изофан [человеческий генно-инженерный]`).
+const EXACT_GALENIC_MODIFIERS: &[&str] = &[
+    "лизпро",
+    "аспарт",
+    "глулизин",
+    "детемир",
+    "гларгин",
+    "деглудек",
+    "растворимый",
+    "двухфазный",
+    "изофан",
+    "[человеческий",
+    "человеческий",
+    "генно-инженерный]",
+    "генно-инженерный",
+    "биосинтетический]",
+    "биосинтетический",
+    "[свиной",
+    "монокомпонентный]",
     "натрия",
     "калия",
     "кальция",
-    "магния",
-    "железа",
-    "цинка",
-    "ипратропия",
-    "тиотропия",
-    "микофенолата",
+    "гидрохлорид",
+    "сульфат",
+    "фосфат",
+    "малеат",
+    "тартрат",
+    "сукцинат",
+    "фумарат",
+    "мезилат",
+    "дигидрат",
+    "моногидрат",
 ];
 
-/// Returns `true` ONLY when `first` (optionally with a lowercase chemical modifier `second`)
-/// matches verified WHO INN / RF pharmacopoeia drug nomenclature inside a verified dosing row.
-pub(super) fn is_verified_inn_drug_head(first: &str, second: Option<&str>) -> bool {
-    let low = first.to_lowercase().replace('ё', "е");
-    let head = low.split(['-', '‑', '–']).next().unwrap_or(&low);
-    if head.chars().count() < 5 {
+/// Exact full multi-word dosage-table phrases (acids, chemical salts, biological factors).
+/// Every word before the frequency column must match the complete phrase exactly.
+const EXACT_MULTIWORD_PHRASES: &[&[&str]] = &[
+    &["ацетилсалициловая", "кислота"],
+    &["вальпроевая", "кислота"],
+    &["фолиевая", "кислота"],
+    &["аскорбиновая", "кислота"],
+    &["никотиновая", "кислота"],
+    &["урсодезоксихолевая", "кислота"],
+    &["аминокапроновая", "кислота"],
+    &["транексамовая", "кислота"],
+    &["тиоктовая", "кислота"],
+    &["алендроновая", "кислота"],
+    &["золедроновая", "кислота"],
+    &["натрия", "хлорид"],
+    &["калия", "хлорид"],
+    &["кальция", "глюконат"],
+    &["магния", "сульфат"],
+    &["ипратропия", "бромид"],
+    &["тиотропия", "бромид"],
+    &["микофенолата", "мофетил"],
+    &["фактор", "роста", "эпидермальный"],
+    &["фактор", "роста", "фибробластов"],
+    &["фактор", "роста", "эндотелия", "сосудов"],
+    &["фактор", "свертывания", "крови"],
+];
+
+fn fold_ru_word(word: &str) -> String {
+    word.to_lowercase().replace('ё', "е")
+}
+
+fn has_interior_uppercase(word: &str) -> bool {
+    word.chars().skip(1).any(char::is_uppercase)
+}
+
+/// Returns `true` ONLY when EVERY token in `before_freq` before the dosage column matches
+/// an exact generic pharmacological substance (with optional exact lowercase galenic modifiers)
+/// or an exact complete multi-word phrase. Zero suffix guessing; rejects `Шабалин`, `Инсулин-Иванов`,
+/// bare `Фактор`, or any unrecognized modifier.
+pub(super) fn is_dosage_table_substance_phrase(before_freq: &[&str]) -> bool {
+    let Some((&first, rest)) = before_freq.split_first() else {
+        return false;
+    };
+    if has_interior_uppercase(first) {
         return false;
     }
-    if VERIFIED_INN_HEADS.contains(&head) {
+    if rest.iter().any(|w| w.chars().any(char::is_uppercase)) {
+        return false;
+    }
+    let folded: Vec<String> = before_freq.iter().copied().map(fold_ru_word).collect();
+    if EXACT_MULTIWORD_PHRASES.iter().any(|phrase| {
+        phrase.len() == folded.len()
+            && phrase
+                .iter()
+                .zip(&folded)
+                .all(|(&expected, actual)| actual.as_str() == expected)
+    }) {
         return true;
     }
-    if CHEMICAL_SALT_ELEMENTS.contains(&head) {
-        return second.is_some_and(|w| w.chars().next().is_some_and(char::is_lowercase));
-    }
-    head.chars().count() >= 7 && VERIFIED_INN_SUFFIXES.iter().any(|s| head.ends_with(s))
+    let Some(first_low) = folded.first() else {
+        return false;
+    };
+    EXACT_DOSAGE_SUBSTANCES.contains(&first_low.as_str())
+        && folded
+            .get(1..)
+            .unwrap_or(&[])
+            .iter()
+            .all(|m| EXACT_GALENIC_MODIFIERS.contains(&m.as_str()))
 }

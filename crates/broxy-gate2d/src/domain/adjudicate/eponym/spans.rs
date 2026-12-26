@@ -10,42 +10,47 @@ use super::{
     is_initial_tok, tokenize_words,
 };
 
-const VENUE_STEMS: &[&str] = &[
-    "театр",
-    "парк",
-    "университет",
-    "библиотек",
-    "аэропорт",
-    "филармони",
-    "музе",
-    "институт",
-    "дворц",
-    "дворец",
-    "ансамбл",
-    "колледж",
-    "сад",
-    "памятник",
-    "набережн",
-    "сквер",
+const VENUE_NOUNS: &[&str] = &[
+    "театр", "театра", "театру", "театром", "театре", "парк", "парка", "парку", "парком", "парке",
+    "университет", "университета", "университету", "университетом", "университете", "библиотека",
+    "библиотеки", "библиотеке", "библиотеку", "библиотекой", "аэропорт", "аэропорта", "аэропорту",
+    "аэропортом", "аэропорте", "филармония", "филармонии", "филармонию", "филармонией", "музей",
+    "музея", "музею", "музеем", "музее", "институт", "института", "институту", "институтом",
+    "институте", "дворец", "дворца", "дворцу", "дворцом", "дворце", "ансамбль", "ансамбля",
+    "ансамблю", "ансамблем", "ансамбле", "колледж", "колледжа", "колледжу", "колледжем",
+    "колледже", "сад", "сада", "саду", "садом", "саде", "памятник", "памятника", "памятнику",
+    "памятником", "памятнике", "набережная", "набережной", "набережную", "сквер", "сквера",
+    "скверу", "сквером", "сквере",
 ];
 
-const SCIENTIFIC_EPONYM_STEMS: &[&str] = &[
-    "синдром",
-    "болезн",
-    "теорем",
-    "закон",
-    "шкал",
-    "таблиц",
-    "ряд",
-    "проб",
-    "триад",
-    "преобразовани",
-    "неравенств",
+/// Exact Russian inflected noun forms of scientific/medical eponym heads (NEVER prefix matching:
+/// explicitly excludes `проблема`/`проблему`, `рядом`, `закончил`, `болезненный`, etc.).
+const SCIENTIFIC_EPONYM_NOUNS: &[&str] = &[
+    "синдром", "синдрома", "синдрому", "синдромом", "синдроме", "болезнь", "болезни", "болезнью",
+    "теорема", "теоремы", "теореме", "теорему", "теоремой", "закон", "закона", "закону", "законом",
+    "законе", "шкала", "шкалы", "шкале", "шкалу", "шкалой", "таблица", "таблицы", "таблице",
+    "таблицу", "таблицей", "ряд", "ряда", "ряду", "ряде", "проба", "пробы", "пробе", "пробу",
+    "пробой", "триада", "триады", "триаде", "триаду", "триадой", "преобразование",
+    "преобразования", "преобразованию", "преобразованием", "преобразовании", "неравенство",
+    "неравенства", "неравенству", "неравенством", "неравенстве",
 ];
 
 const ADMIN_HEAD_NOUNS: &[&str] = &[
-    "наслег", "сумон", "арбан", "сомон", "улус", "кожуун", "аймак", "аул", "станиц",
+    "наслег", "наслега", "наслегу", "наслегом", "наслеге", "сумон", "сумона", "сумону", "сумоном",
+    "сумоне", "арбан", "арбана", "арбану", "арбаном", "арбане", "сомон", "сомона", "сомону",
+    "сомоном", "сомоне", "улус", "улуса", "улусу", "улусом", "улусе", "кожуун", "кожууна",
+    "кожууну", "кожууном", "кожууне", "аймак", "аймака", "аймаку", "аймаком", "аймаке", "аул",
+    "аула", "аулу", "аулом", "ауле", "станица", "станицы", "станице", "станицу", "станицей",
 ];
+
+/// Rejects nominative masculine Russian surnames (`Иванов`, `Петров`, `Хайруллин`, `Смирнов`)
+/// that cannot serve as a Russian genitive scientific eponym (`Марфана`, `Менделеева`, `Ома`).
+fn is_nominative_ru_masculine_surname(word: &str) -> bool {
+    let low = fold_ru(word.trim_end_matches('.'));
+    ["ов", "ев", "ин", "ский", "цкий"]
+        .iter()
+        .any(|suf| low.ends_with(suf))
+}
 
 fn try_hodonym(text: &str, toks: &[WordTok], idx: usize) -> Option<PublicPlaceSpan> {
     let head = toks.get(idx)?;
@@ -124,17 +129,18 @@ fn try_eponym(text: &str, toks: &[WordTok], idx: usize) -> Option<PublicPlaceSpa
             range: head.start..end,
         });
     }
-    if SCIENTIFIC_EPONYM_STEMS.iter().any(|st| low.starts_with(st))
+    if SCIENTIFIC_EPONYM_NOUNS.contains(&low.as_str())
         && let Some(t1) = toks.get(idx + 1)
         && !gap_has_break(text, head.end, t1.start)
         && is_cap_name_word(t1.raw(text))
+        && !is_nominative_ru_masculine_surname(t1.raw(text))
     {
         return Some(PublicPlaceSpan {
             kind: PublicPlaceKind::Eponym,
             range: head.start..t1.end,
         });
     }
-    if VENUE_STEMS.iter().any(|st| low.starts_with(st)) {
+    if VENUE_NOUNS.contains(&low.as_str()) {
         return try_venue_eponym(text, toks, idx);
     }
     None
@@ -153,9 +159,7 @@ fn try_admin_toponym(text: &str, toks: &[WordTok], idx: usize) -> Option<PublicP
         });
     }
     let head_low = fold_ru(head.raw(text).trim_end_matches('.'));
-    if ADMIN_HEAD_NOUNS.iter().any(|st| head_low.starts_with(st))
-        && is_cap_name_word(next.raw(text))
-    {
+    if ADMIN_HEAD_NOUNS.contains(&head_low.as_str()) && is_cap_name_word(next.raw(text)) {
         return Some(PublicPlaceSpan {
             kind: PublicPlaceKind::AdminToponym,
             range: head.start..next.end,

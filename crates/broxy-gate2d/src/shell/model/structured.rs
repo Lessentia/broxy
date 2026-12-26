@@ -1,13 +1,45 @@
 //! Structured span-preserving ONNX inference helpers for `Model`.
 
 use super::{Deadline, Model, Result};
-use crate::domain::{tag::Policy, window::KindSpan};
+use crate::domain::{
+    canonview::{extend_postal_index_and_particles, normalize_p0_p1},
+    tag::Policy,
+    window::{KindSpan, map_canon_spans, map_normalized_spans, merge_exact_spans, prefer},
+    wire::Hit,
+};
+use broxy_ru_pii::domain::orthography::Normalized;
 use ort::value::Tensor;
 use std::ops::Range;
 
 pub(super) type ChunkWindow = (Vec<i64>, Vec<(usize, usize)>);
 
 impl Model {
+    pub(super) fn timed_structured(
+        &mut self,
+        text: &str,
+        locked: &[Range<usize>],
+        view: &Normalized,
+        limit: &Deadline,
+    ) -> Result<Option<Vec<Hit>>> {
+        let Some(view_spans) = self.encoded_structured_spans(view.text(), limit)? else {
+            return Ok(None);
+        };
+        let mut orig_spans = map_normalized_spans(view, view_spans)?;
+        let peak0 = self.peak;
+        let canon = normalize_p0_p1(text, locked)?;
+        if canon.text() != view.text() {
+            self.peak = 0.;
+            if let Some(canon_spans) = self.encoded_structured_spans(canon.text(), limit)? {
+                orig_spans.extend(map_canon_spans(&canon, canon_spans)?);
+            }
+            self.peak = peak0.max(self.peak);
+        }
+        let combined = merge_exact_spans(text, locked, orig_spans, prefer)?;
+        Ok(Some(extend_postal_index_and_particles(
+            text, combined, locked,
+        )))
+    }
+
     pub(crate) fn encoded_structured_spans(
         &mut self,
         text: &str,

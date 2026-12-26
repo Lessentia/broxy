@@ -76,21 +76,21 @@ pub(crate) fn project_with(
     merge_with(source, spans, resolve)
 }
 
-/// Projects exact UTF-8 byte spans from a `CanonView` back to original `source` byte spans
-/// without substring search, disambiguating P1 script collisions (`Әлия` vs `Алия`) by position.
-pub fn project_canon_spans(
+/// Projects exact UTF-8 byte spans from a P0 `Normalized` view back to original `source` bytes
+/// without substring search, disambiguating Latin/Cyrillic homoglyph collisions (`Ивaнов` vs `Иванов`).
+pub fn project_normalized_spans(
     source: &str,
-    view: &CanonView,
+    view: &Normalized,
     spans: Vec<(Range<usize>, Kind)>,
 ) -> Result<Vec<Hit>, &'static str> {
-    let mapped = map_canon_spans(view, spans)?;
+    let mapped = map_normalized_spans(view, spans)?;
     merge_with(source, mapped, Kind::combine)
 }
 
-pub(crate) fn map_canon_spans(
-    view: &CanonView,
-    spans: Vec<(Range<usize>, Kind)>,
-) -> Result<Vec<(Range<usize>, Kind)>, &'static str> {
+pub(crate) fn map_normalized_spans(
+    view: &Normalized,
+    spans: Vec<KindSpan>,
+) -> Result<Vec<KindSpan>, &'static str> {
     if spans.len() > 8192 {
         return Err("too many spans");
     }
@@ -104,35 +104,49 @@ pub(crate) fn map_canon_spans(
     Ok(mapped)
 }
 
-/// Merges pass-1 normalized `Hit`s with pass-2 exact `CanonView`-projected byte spans,
-/// preserving exact pass-2 byte coordinates without re-searching by substring.
-pub(crate) fn merge_dual_spans(
+/// Projects exact UTF-8 byte spans from a `CanonView` back to original `source` byte spans
+/// without substring search, disambiguating P1 script collisions (`Әлия` vs `Алия`) by position.
+pub fn project_canon_spans(
+    source: &str,
+    view: &CanonView,
+    spans: Vec<(Range<usize>, Kind)>,
+) -> Result<Vec<Hit>, &'static str> {
+    let mapped = map_canon_spans(view, spans)?;
+    merge_with(source, mapped, Kind::combine)
+}
+
+pub(crate) fn map_canon_spans(
+    view: &CanonView,
+    spans: Vec<KindSpan>,
+) -> Result<Vec<KindSpan>, &'static str> {
+    if spans.len() > 8192 {
+        return Err("too many spans");
+    }
+    let mut mapped = Vec::with_capacity(spans.len());
+    for (range, kind) in spans {
+        let original = view
+            .original(range)
+            .map_err(|_| "armored lock violation in gate2 span")?;
+        mapped.push((original, kind));
+    }
+    Ok(mapped)
+}
+
+/// Merges exact original-text byte spans from P0 and P1 passes while rejecting any armored lock
+/// overlap, preserving distinct original spellings without substring re-search.
+pub(crate) fn merge_exact_spans(
     source: &str,
     locked: &[Range<usize>],
-    first: Vec<Hit>,
-    exact_second: Vec<(Range<usize>, Kind)>,
+    spans: Vec<KindSpan>,
     resolve: Resolve,
 ) -> Result<Vec<Hit>, &'static str> {
-    let mut spans = Vec::with_capacity(first.len() + exact_second.len());
-    for hit in first {
-        if hit.substring.is_empty() {
-            continue;
-        }
-        for (start, slice) in source.match_indices(&hit.substring) {
-            let end = start + slice.len();
-            if !locked.iter().any(|r| r.start < end && start < r.end) {
-                spans.push((start..end, hit.kind));
-            }
-        }
-    }
-    for (range, kind) in exact_second {
+    for (range, _) in &spans {
         if locked
             .iter()
             .any(|r| r.start < range.end && range.start < r.end)
         {
             return Err("armored lock violation in gate2 span");
         }
-        spans.push((range, kind));
     }
     merge_with(source, spans, resolve)
 }

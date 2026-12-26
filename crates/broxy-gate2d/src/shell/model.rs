@@ -6,9 +6,8 @@ use structured::build_chunk_window;
 
 use super::{Result, deadline::Deadline};
 use crate::domain::{
-    canonview::{extend_postal_index_and_particles, normalize_p0_p1},
     tag::{Policy, tag},
-    window::{KindSpan, map_canon_spans, merge_dual_spans, prefer, project_with},
+    window::{KindSpan, prefer, project_with},
     wire::Hit,
 };
 use ort::{session::Session, value::Tensor};
@@ -158,31 +157,19 @@ impl Model {
         }
         let locked = broxy_proxy::domain::gate2_proto::armored_ranges(text);
         let view = broxy_ru_pii::domain::orthography::normalize(text, &locked)?;
-        match self.encoded(view.text(), variant, limit)? {
-            Some(hits) if matches!(variant, Variant::Structured) => {
-                let mut combined = project_with(text, &view, hits, prefer)?;
-                let peak0 = self.peak;
-                let canon = normalize_p0_p1(text, &locked)?;
-                if canon.text() != view.text() {
-                    self.peak = 0.;
-                    if let Some(canon_spans) =
-                        self.encoded_structured_spans(canon.text(), limit)?
-                    {
-                        let projected = map_canon_spans(&canon, canon_spans)?;
-                        self.peak = peak0.max(self.peak);
-                        combined = merge_dual_spans(text, &locked, combined, projected, prefer)?;
-                    } else {
-                        self.peak = peak0.max(self.peak);
-                    }
+        let out = if matches!(variant, Variant::Structured) {
+            self.timed_structured(text, &locked, &view, limit)?
+        } else {
+            match self.encoded(view.text(), variant, limit)? {
+                Some(hits) if matches!(variant, Variant::Union) => {
+                    Some(project_with(text, &view, hits, prefer)?)
                 }
-                Ok(Some(extend_postal_index_and_particles(
-                    text, combined, &locked,
-                )))
+                Some(hits) => Some(crate::domain::window::project(text, &view, hits)?),
+                None => None,
             }
-            Some(hits) if matches!(variant, Variant::Union) => {
-                Ok(Some(project_with(text, &view, hits, prefer)?))
-            }
-            Some(hits) => Ok(Some(crate::domain::window::project(text, &view, hits)?)),
+        };
+        match out {
+            Some(hits) => Ok(Some(hits)),
             None => match escalation {
                 Some(socket) if start.elapsed().as_millis() < 250 => {
                     Ok(super::eval::escalate(socket, text).ok())
