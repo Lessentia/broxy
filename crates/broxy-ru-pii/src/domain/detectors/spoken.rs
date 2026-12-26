@@ -96,77 +96,73 @@ const ANCHORS: &[(&str, RuEntityKind, usize, bool)] = &[
     ("пин", RuEntityKind::IdentityDocument, 3, true),
 ];
 
-struct WordSlice {
-    start: usize,
-    end: usize,
-    folded: String,
-}
-
 /// Scans `text` for spoken Russian numeral-word sequences immediately after explicit PII anchors.
 pub(super) fn scan(text: &str, out: &mut Vec<DetectedRuSpan>) {
-    if text.len() < 9 {
+    if text.len() < 9 || text.is_ascii() {
         return;
     }
-    let words = collect_words(text);
-    if words.len() < 2 {
-        return;
-    }
-    let mut i = 0usize;
-    while let Some(w) = words.get(i) {
-        let Some((kind, min_digits)) = classify_prefix(text, w.start) else {
-            i += 1;
+    let mut buf = [0u8; 32];
+    let mut cursor = 0usize;
+    while let Some((w_start, w_end)) = next_word(text, cursor) {
+        let Some(slice) = text.get(w_start..w_end) else {
+            break;
+        };
+        if !(6..=24).contains(&slice.len()) || slice.as_bytes().first().is_some_and(u8::is_ascii) {
+            cursor = w_end;
+            continue;
+        }
+        let Some(folded) = fold_word_stack(slice, &mut buf) else {
+            cursor = w_end;
             continue;
         };
-        let Some(first_kind) = classify_numeral(&w.folded) else {
-            i += 1;
+        let Some(first_kind) = classify_numeral(folded) else {
+            cursor = w_end;
             continue;
         };
-        let Some((end_idx, numeral_words, digits)) = extend_spoken_run(text, &words, i) else {
-            i += 1;
+        let Some((kind, min_digits)) = classify_prefix(text, w_start) else {
+            cursor = w_end;
             continue;
         };
+        let (last_end, numeral_words, digits) = extend_spoken_run(text, w_end, first_kind);
         let single_hundred_cvc =
             min_digits == 3 && numeral_words == 1 && first_kind == NumeralKind::Hundred;
-        if (numeral_words >= 2 || single_hundred_cvc)
-            && digits >= min_digits
-            && let Some(last) = words.get(end_idx)
-        {
+        if (numeral_words >= 2 || single_hundred_cvc) && digits >= min_digits {
             out.push(DetectedRuSpan {
-                start: w.start,
-                end: last.end,
+                start: w_start,
+                end: last_end,
                 kind,
                 basis: DetectionBasis::ContextVerified,
                 canonical_key: None,
             });
-            i = end_idx + 1;
+            cursor = last_end;
             continue;
         }
-        i += 1;
+        cursor = w_end;
     }
 }
 
-fn collect_words(text: &str) -> Vec<WordSlice> {
-    let mut words = Vec::new();
-    let mut start = None;
-    for (idx, ch) in text
-        .char_indices()
-        .chain(std::iter::once((text.len(), ' ')))
-    {
-        if ch.is_alphabetic() {
-            start.get_or_insert(idx);
-            continue;
-        }
-        if let Some(a) = start.take()
-            && let Some(slice) = text.get(a..idx)
-        {
-            words.push(WordSlice {
-                start: a,
-                end: idx,
-                folded: fold_lower_ru(slice),
-            });
+fn next_word(text: &str, from: usize) -> Option<(usize, usize)> {
+    let tail = text.get(from..)?;
+    let mut iter = tail.char_indices();
+    let (rel_start, _) = iter.find(|&(_, ch)| ch.is_alphabetic())?;
+    let rel_end = iter
+        .find(|&(_, ch)| !ch.is_alphabetic())
+        .map_or(tail.len(), |(idx, _)| idx);
+    Some((from + rel_start, from + rel_end))
+}
+
+fn fold_word_stack<'a>(slice: &str, buf: &'a mut [u8; 32]) -> Option<&'a str> {
+    let mut len = 0usize;
+    for ch in slice.chars() {
+        for lower in ch.to_lowercase() {
+            let folded = if lower == 'ё' { 'е' } else { lower };
+            let n = folded.len_utf8();
+            let dst = buf.get_mut(len..len + n)?;
+            let _ = folded.encode_utf8(dst);
+            len += n;
         }
     }
-    words
+    std::str::from_utf8(buf.get(..len)?).ok()
 }
 
 fn classify_prefix(text: &str, pos: usize) -> Option<(RuEntityKind, usize)> {
@@ -202,31 +198,38 @@ fn has_anchor(folded: &str, anchor: &str, word_bounded: bool) -> bool {
     false
 }
 
-fn extend_spoken_run(
-    text: &str,
-    words: &[WordSlice],
-    start: usize,
-) -> Option<(usize, usize, usize)> {
-    let first = classify_numeral(&words.get(start)?.folded)?;
+fn extend_spoken_run(text: &str, first_end: usize, first: NumeralKind) -> (usize, usize, usize) {
     let mut kinds = vec![first];
-    let mut last_numeral_idx = start;
-    let mut cur = start;
-    while let (Some(prev), Some(next)) = (words.get(cur), words.get(cur + 1)) {
-        let gap = text.get(prev.end..next.start)?;
+    let mut last_numeral_end = first_end;
+    let mut cur_end = first_end;
+    let mut buf = [0u8; 32];
+    while let Some((next_start, next_end)) = next_word(text, cur_end) {
+        let Some(gap) = text.get(cur_end..next_start) else {
+            break;
+        };
         if !allowed_inner_gap(gap) {
             break;
         }
-        if let Some(kind) = classify_numeral(&next.folded) {
+        let Some(slice) = text.get(next_start..next_end) else {
+            break;
+        };
+        if slice.len() > 24 || slice.as_bytes().first().is_some_and(u8::is_ascii) {
+            break;
+        }
+        let Some(folded) = fold_word_stack(slice, &mut buf) else {
+            break;
+        };
+        if let Some(kind) = classify_numeral(folded) {
             kinds.push(kind);
-            last_numeral_idx = cur + 1;
-            cur += 1;
-        } else if is_single_cyrillic_letter(&next.folded) {
-            cur += 1;
+            last_numeral_end = next_end;
+            cur_end = next_end;
+        } else if is_single_cyrillic_letter(folded) {
+            cur_end = next_end;
         } else {
             break;
         }
     }
-    Some((last_numeral_idx, kinds.len(), spoken_digit_count(&kinds)))
+    (last_numeral_end, kinds.len(), spoken_digit_count(&kinds))
 }
 
 fn spoken_digit_count(kinds: &[NumeralKind]) -> usize {

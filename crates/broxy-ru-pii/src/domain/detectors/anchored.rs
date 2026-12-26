@@ -1,5 +1,7 @@
 //! A number in an explicitly named field is sensitive even when a digit is mistyped.
 //! Never infer a valid checksum or a legal identity from this fallback.
+mod gate;
+
 use crate::domain::detectors::context::{is_left_boundary, is_right_boundary};
 use crate::domain::types::{DetectedRuSpan, DetectionBasis, RuEntityKind};
 use RuEntityKind::*;
@@ -145,13 +147,24 @@ static FORMATTED_PHONES: LazyLock<Result<Regex, regex::Error>> = LazyLock::new(|
 
 pub(super) fn scan(text: &str, out: &mut Vec<DetectedRuSpan>) {
     super::ip::scan(text, out);
-    if !text.contains(|c: char| c.is_ascii_digit()) {
+    if !text.as_bytes().iter().any(u8::is_ascii_digit) {
         return;
     }
-    super::confusable::scan(text, out);
-    scan_bare_military_id(text, out);
     scan_formatted_phones(text, out);
-    if let Ok(pair) = &*SERIES_PAIR {
+    if !text.is_ascii() {
+        scan_bare_military_id(text, out);
+    }
+    let mask = gate::match_mask(text);
+    if mask == 0 {
+        return;
+    }
+    if (mask & gate::BIT_CONFUSABLE) != 0 {
+        super::confusable::scan(text, out);
+    }
+    if (mask & gate::BIT_SERIES_PAIR) != 0
+        && let Ok(pair) = &*SERIES_PAIR
+        && pair.is_match(text)
+    {
         for cap in pair.captures_iter(text) {
             for name in ["s4", "n6"] {
                 if let Some(m) = cap.name(name) {
@@ -160,7 +173,10 @@ pub(super) fn scan(text: &str, out: &mut Vec<DetectedRuSpan>) {
             }
         }
     }
-    if let Ok(pair) = &*MIL_SPLIT_PAIR {
+    if (mask & gate::BIT_MIL_SPLIT_PAIR) != 0
+        && let Ok(pair) = &*MIL_SPLIT_PAIR
+        && pair.is_match(text)
+    {
         for cap in pair.captures_iter(text) {
             for name in ["n7", "s2"] {
                 if let Some(m) = cap.name(name) {
@@ -170,7 +186,10 @@ pub(super) fn scan(text: &str, out: &mut Vec<DetectedRuSpan>) {
         }
     }
     let Ok(rules) = &*PATTERNS else { return };
-    for (kind, pattern) in rules {
+    for (idx, (kind, pattern)) in rules.iter().enumerate() {
+        if (mask & gate::rule_bit(idx)) == 0 || !pattern.is_match(text) {
+            continue;
+        }
         for value in pattern.captures_iter(text).filter_map(|c| c.name("value")) {
             let mut end = value.end();
             let raw = value.as_str();
@@ -186,37 +205,79 @@ pub(super) fn scan(text: &str, out: &mut Vec<DetectedRuSpan>) {
 }
 
 fn scan_bare_military_id(text: &str, out: &mut Vec<DetectedRuSpan>) {
+    if text.is_ascii() || text.len() < 11 {
+        return;
+    }
+    let bytes = text.as_bytes();
     for (start, ch) in text.char_indices() {
-        if !is_upper_cyrillic(ch) || !is_left_boundary(text, start) {
+        if !is_upper_cyrillic(ch) {
             continue;
         }
-        let Some(rest) = text.get(start..) else {
-            continue;
-        };
-        let mut chars = rest.chars();
-        let (Some(c0), Some(c1)) = (chars.next(), chars.next()) else {
-            continue;
-        };
-        if !is_upper_cyrillic(c0) || !is_upper_cyrillic(c1) {
-            continue;
-        }
-        let digits_start = start + c0.len_utf8() + c1.len_utf8();
+        let digits_start = start + 4;
         let end = digits_start + 7;
-        let Some(digits) = text.get(digits_start..end) else {
+        let Some(digit_bytes) = bytes.get(digits_start..end) else {
+            break;
+        };
+        if !digit_bytes.iter().all(u8::is_ascii_digit) {
+            continue;
+        }
+        let Some(c1) = text.get(start + 2..).and_then(|s| s.chars().next()) else {
             continue;
         };
-        if digits.bytes().all(|b| b.is_ascii_digit()) && is_right_boundary(text, end) {
+        if is_upper_cyrillic(c1) && is_left_boundary(text, start) && is_right_boundary(text, end) {
             push_context(out, start, end, IdentityDocument);
         }
     }
 }
 
 fn scan_formatted_phones(text: &str, out: &mut Vec<DetectedRuSpan>) {
+    if !has_formatted_phone_candidate(text) {
+        return;
+    }
     let Ok(re) = &*FORMATTED_PHONES else { return };
     for m in re.find_iter(text) {
         if is_left_boundary(text, m.start()) && is_right_boundary(text, m.end()) {
             push_context(out, m.start(), m.end(), PhoneRf);
         }
+    }
+}
+
+fn has_formatted_phone_candidate(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    if bytes.len() < 13 {
+        return false;
+    }
+    for (idx, &b) in bytes.iter().enumerate() {
+        let rem = bytes.len().saturating_sub(idx);
+        if b == b'+'
+            && rem >= 15
+            && bytes
+                .get(idx + 1)
+                .is_some_and(|d| matches!(d, b'1'..=b'9'))
+        {
+            return true;
+        }
+        if matches!(b, b'3' | b'4' | b'8' | b'9')
+            && rem >= 13
+            && bytes.get(idx + 1).is_some_and(u8::is_ascii_digit)
+            && bytes.get(idx + 2).is_some_and(u8::is_ascii_digit)
+            && has_phone_sep_then_digit(bytes, idx + 3)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_phone_sep_then_digit(bytes: &[u8], pos: usize) -> bool {
+    match bytes.get(pos).copied() {
+        Some(b' ' | b'-') => bytes.get(pos + 1).is_some_and(u8::is_ascii_digit),
+        Some(0xE2) => {
+            bytes.get(pos + 1).copied() == Some(0x80)
+                && matches!(bytes.get(pos + 2).copied(), Some(0x93 | 0x94))
+                && bytes.get(pos + 3).is_some_and(u8::is_ascii_digit)
+        }
+        _ => false,
     }
 }
 
