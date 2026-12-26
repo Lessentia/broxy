@@ -155,7 +155,7 @@ impl StreamRedactor {
     {
         let (line, has_nl) = input;
         let (store, redact_doc) = hooks;
-        let (body, line_ending) = split_line_ending(line);
+        let (body, _) = split_line_ending(line);
         if self.just_omitted {
             if body.trim().is_empty() {
                 return self.scan_into(line, rules, ctx, store, out);
