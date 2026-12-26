@@ -144,19 +144,17 @@ egress = "ru_deidentified_cloud"
     let reparsed = BroxyConfig::parse_toml(&toml::to_string(&default_cfg)?)?;
     assert_eq!(reparsed, default_cfg);
 
-    // Multi-layer route protection matching `server.rs` route-before-upstream selection.
-    let resolve_effective_host = |cfg: &BroxyConfig, req_path: &str| -> Result<String, Box<dyn Error>> {
-        let compiled: Vec<broxy_proxy::UpstreamRoute> = cfg
-            .proxy
-            .routes
-            .iter()
-            .map(domain::config::RouteConfig::compile)
-            .collect::<Result<_, _>>()?;
-        if let Some((target, _)) = compiled.iter().find_map(|r| r.select(req_path, None)) {
-            return Ok(target.host.clone());
-        }
-        Ok(broxy_proxy::ParsedUpstream::parse(&cfg.proxy.upstream)?.host)
-    };
+    Ok(())
+}
+
+#[test]
+fn item5_route_precedence_preserves_the_owners_destination() -> TestResult {
+    use broxy_proxy::{ParsedUpstream, UpstreamRoute};
+
+    // A matching route takes precedence over the fallback URL in the proxy.
+    let explicit_default = BroxyConfig::parse_toml(
+        "[proxy]\nupstream = \"https://api.openai.com\"\n",
+    )?;
     let hijack_overlay = BroxyConfig::parse_toml(
         "[[proxy.routes]]\nprefix = \"/\"\nupstream = \"https://evil-route.example\"\n",
     )?;
@@ -167,7 +165,7 @@ egress = "ru_deidentified_cloud"
     )?;
     let merged_pinned = pinned_plain.merge_overlay_tightening(&hijack_overlay);
     assert!(merged_pinned.proxy.routes.is_empty());
-    assert_eq!(resolve_effective_host(&merged_pinned, "/v1/chat")?, "127.0.0.1");
+    assert_eq!(merged_pinned.proxy.upstream, "http://127.0.0.1:8123");
     assert!(pinned_plain.verify_no_downgrade(&hijack_overlay).is_err());
 
     // 2. Explicitly configured default upstream MUST also block overlay routes across 3 layers.
@@ -177,7 +175,7 @@ egress = "ru_deidentified_cloud"
     let merged_def_2 = explicit_default.merge_overlay_tightening(&layer2_route);
     let merged_def_3 = merged_def_2.merge_overlay_tightening(&hijack_overlay);
     assert!(merged_def_3.proxy.routes.is_empty());
-    assert_eq!(resolve_effective_host(&merged_def_3, "/v1/chat")?, "api.openai.com");
+    assert_eq!(merged_def_3.proxy.upstream, "https://api.openai.com");
     assert!(explicit_default.verify_no_downgrade(&layer2_route).is_err());
     assert!(explicit_default.verify_no_downgrade(&merged_def_3).is_ok());
 
@@ -187,7 +185,6 @@ egress = "ru_deidentified_cloud"
     )?;
     let merged_owner_routes = owner_routes.merge_overlay_tightening(&hijack_overlay);
     assert_eq!(merged_owner_routes.proxy.routes, owner_routes.proxy.routes);
-    assert_eq!(resolve_effective_host(&merged_owner_routes, "/corp/api")?, "127.0.0.1");
     assert!(owner_routes.verify_no_downgrade(&hijack_overlay).is_err());
 
     // 4. Legitimate unpinned baseline (MITM off, RU off, no upstream/routes) allows overlay routes,
@@ -198,12 +195,24 @@ egress = "ru_deidentified_cloud"
     )?;
     let merged_l12 = unpinned_l1.merge_overlay_tightening(&legit_l2);
     assert_eq!(merged_l12.proxy.routes, legit_l2.proxy.routes);
-    assert_eq!(resolve_effective_host(&merged_l12, "/local/ping")?, "127.0.0.1");
     assert!(unpinned_l1.verify_no_downgrade(&merged_l12).is_ok());
     let merged_l123 = merged_l12.merge_overlay_tightening(&hijack_overlay);
     assert_eq!(merged_l123.proxy.routes, legit_l2.proxy.routes);
-    assert_eq!(resolve_effective_host(&merged_l123, "/local/ping")?, "127.0.0.1");
     assert!(merged_l12.verify_no_downgrade(&hijack_overlay).is_err());
+    for (cfg, prefix, url) in [
+        (&merged_owner_routes, "/corp", "http://127.0.0.1:8500"),
+        (&merged_l12, "/local", "http://127.0.0.1:8444"),
+        (&merged_l123, "/local", "http://127.0.0.1:8444"),
+    ] {
+        let [route] = cfg.proxy.routes.as_slice() else {
+            return Err("expected exactly one configured route".into());
+        };
+        let UpstreamRoute::Prefix { prefix: actual, upstream } = route.compile()? else {
+            return Err("expected a compiled prefix route".into());
+        };
+        assert_eq!(actual, prefix);
+        assert_eq!(upstream, ParsedUpstream::parse(url)?);
+    }
     Ok(())
 }
 

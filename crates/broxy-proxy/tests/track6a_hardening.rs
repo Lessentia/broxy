@@ -872,8 +872,9 @@ fn item7_proxy_http_and_ipc_errors_are_static_without_echo_lengths_or_offsets() 
     );
 
     // IPC client connect errors on distinct missing socket paths produce identical static text (zero path echo).
-    let sock_a = tmp.path().join("canary_ipc_alpha.sock");
-    let sock_b = tmp.path().join("canary_ipc_beta.sock");
+    // Keep these paths shorter than the bound socket so both reach the missing-file check.
+    let sock_a = tmp.path().join("a.sock");
+    let sock_b = tmp.path().join("b.sock");
     let conn_err_a = broxy_proxy::send_ipc_request(&sock_a, &IpcRequest::Stats)
         .expect_err("missing sock a")
         .to_string();
@@ -883,7 +884,7 @@ fn item7_proxy_http_and_ipc_errors_are_static_without_echo_lengths_or_offsets() 
     assert_eq!(conn_err_a, conn_err_b);
     assert!(
         conn_err_a.contains("IPC socket not found")
-            && !conn_err_a.contains("canary_ipc_alpha")
+            && !conn_err_a.contains("a.sock")
             && !conn_err_a.contains(&tmp.path().display().to_string()),
         "IPC connect error echoed socket path: {conn_err_a}"
     );
