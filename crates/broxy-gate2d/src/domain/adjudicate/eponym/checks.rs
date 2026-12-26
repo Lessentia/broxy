@@ -3,7 +3,8 @@
 use super::{WordTok, fold_ru, gap_has_break, is_cap_name_word, tokenize_words};
 
 const HOUSE_NUM_MARKERS: &[&str] = &[
-    "д.", "дом", "кв.", "корп.", "стр.", "оф.", "каб.", "подъезд",
+    "д.", "д", "дом", "кв.", "кв", "корп.", "корп", "стр.", "стр", "оф.", "оф", "каб.", "каб",
+    "подъезд",
 ];
 
 const PRIVATE_RESIDENCE_STEMS: &[&str] = &[
@@ -146,7 +147,10 @@ fn has_house_marker_number(low: &str) -> bool {
                     .and_then(|s| s.chars().next_back())
                     .is_some_and(|c| c.is_whitespace() || matches!(c, ',' | ';' | '('));
             let after = low.get(pos + marker.len()..).unwrap_or("");
-            let right_ws_or_dot = marker.ends_with('.') || after.starts_with(char::is_whitespace);
+            let attached_short = matches!(*marker, "д" | "кв")
+                && after.chars().next().is_some_and(|c| c.is_ascii_digit());
+            let right_ws_or_dot =
+                marker.ends_with('.') || after.starts_with(char::is_whitespace) || attached_short;
             if left_ok
                 && right_ws_or_dot
                 && after
@@ -201,12 +205,33 @@ pub(super) fn hodonym_name_start(text: &str, words: &[WordTok], idx: usize) -> O
     (!gap_has_break(text, prev_end, first_name.start)).then_some(name_start)
 }
 
-fn has_hodonym_bare_house_number(text: &str) -> bool {
+fn has_place_bare_house_number(text: &str) -> bool {
     let words = tokenize_words(text);
     (0..words.len()).any(|idx| {
-        hodonym_name_start(text, &words, idx)
+        let hodonym_hit = hodonym_name_start(text, &words, idx)
             .and_then(|name_start| consume_cap_run(text, &words, name_start, 3))
-            .is_some_and(|end| followed_by_bare_house_number(text, end))
+            .is_some_and(|end| followed_by_bare_house_number(text, end));
+        if hodonym_hit {
+            return true;
+        }
+        let (Some(head), Some(next)) = (words.get(idx), words.get(idx + 1)) else {
+            return false;
+        };
+        if gap_has_break(text, head.end, next.start) {
+            return false;
+        }
+        let next_end = if next.raw(text).ends_with('.') {
+            next.end.saturating_sub(1)
+        } else {
+            next.end
+        };
+        let adj_toponym = is_admin_toponym_modifier(head.raw(text), Some(next.raw(text)))
+            && followed_by_bare_house_number(text, next_end);
+        let head_low = fold_ru(head.raw(text).trim_end_matches('.'));
+        let settlement_hit = is_admin_unit_noun(&head_low)
+            && consume_cap_run(text, &words, idx + 1, 2)
+                .is_some_and(|end| followed_by_bare_house_number(text, end));
+        adj_toponym || settlement_hit
     })
 }
 
@@ -215,7 +240,7 @@ fn has_hodonym_bare_house_number(text: &str) -> bool {
 pub(crate) fn has_concrete_house_or_postal(text: &str) -> bool {
     has_house_marker_number(&fold_ru(text))
         || has_six_digit_postal(text)
-        || has_hodonym_bare_house_number(text)
+        || has_place_bare_house_number(text)
 }
 
 /// Returns `true` when `text` carries private residence, patient, client, or employee attribution cues.

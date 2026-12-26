@@ -61,20 +61,22 @@ fn is_valid_bsl_date_args(inner: &str) -> bool {
 }
 
 fn scan_bsl_epoch(text: &str, out: &mut Vec<SafeNumericSpan>) {
-    let mut cur = 0usize;
-    while let Some(rel) = text.get(cur..).and_then(|s| s.find("Дата(")) {
-        let pos = cur + rel;
-        let body = text.get(pos + "Дата(".len()..).unwrap_or("");
-        if let Some(close) = body.find(')')
-            && let Some(inner) = body.get(..close)
-            && is_valid_bsl_date_args(inner)
-        {
-            out.push(SafeNumericSpan {
-                kind: SafeNumericKind::BslEpochDate,
-                range: pos..pos + "Дата(".len() + close + 1,
-            });
+    for prefix in ["Дата(", "ДатаВремя("] {
+        let mut cur = 0usize;
+        while let Some(rel) = text.get(cur..).and_then(|s| s.find(prefix)) {
+            let pos = cur + rel;
+            let body = text.get(pos + prefix.len()..).unwrap_or("");
+            if let Some(close) = body.find(')')
+                && let Some(inner) = body.get(..close)
+                && is_valid_bsl_date_args(inner)
+            {
+                out.push(SafeNumericSpan {
+                    kind: SafeNumericKind::BslEpochDate,
+                    range: pos..pos + prefix.len() + close + 1,
+                });
+            }
+            cur = pos + prefix.len();
         }
-        cur = pos + "Дата(".len();
     }
 }
 
@@ -103,8 +105,17 @@ fn match_clinical_unit_end(text: &str, num_end: usize, has_comma_frac: bool) -> 
         if w > 0 {
             let seg = tail.get(w..).unwrap_or("");
             let d = seg.bytes().take_while(u8::is_ascii_digit).count();
-            if (1..=2).contains(&d) && !seg.starts_with('0') && is_word_right(tail, w + d) {
+            if (1..=3).contains(&d) && !seg.starts_with('0') && is_word_right(tail, w + d) {
                 end += w + d;
+                if d == 1 {
+                    let tail2 = text.get(end..).unwrap_or("");
+                    let w2 = skip_inline_ws(tail2);
+                    let seg2 = tail2.get(w2..).unwrap_or("");
+                    let d2 = seg2.bytes().take_while(u8::is_ascii_digit).count();
+                    if w2 > 0 && d2 == 3 && is_word_right(tail2, w2 + d2) {
+                        end += w2 + d2;
+                    }
+                }
             }
         }
         return Some(end);

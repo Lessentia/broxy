@@ -19,6 +19,18 @@ fn has_secret_word(folded: &str) -> bool {
     })
 }
 
+fn contains_direct_term(folded: &str, term: &str) -> bool {
+    if !matches!(term, "ул." | "кв." | "г.р." | "моб." | "тел.:" | "ф.и.о" | "фио") {
+        return folded.contains(term);
+    }
+    folded.match_indices(term).any(|(pos, _)| {
+        !folded
+            .get(..pos)
+            .and_then(|p| p.chars().next_back())
+            .is_some_and(char::is_alphabetic)
+    })
+}
+
 pub(super) fn adjust_place_votes(
     folded: &str,
     place_spans: &[PublicPlaceSpan],
@@ -28,7 +40,7 @@ pub(super) fn adjust_place_votes(
     if !place_spans.is_empty() {
         votes[3] = TERMS.get(3).map_or(0, |w| {
             w.iter()
-                .filter(|&&term| term != "ул." && folded.contains(term))
+                .filter(|&&term| term != "ул." && contains_direct_term(folded, term))
                 .count()
         });
     } else if empty_form {

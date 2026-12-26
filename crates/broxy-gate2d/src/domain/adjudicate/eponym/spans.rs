@@ -5,6 +5,7 @@ use super::checks::{
     consume_cap_run, followed_by_bare_house_number, has_concrete_house_or_postal,
     has_private_residence_cue, hodonym_name_start, is_admin_toponym_modifier,
 };
+use super::rural::is_safe_rural_settlement_toponym;
 use super::{
     PublicPlaceKind, PublicPlaceSpan, WordTok, fold_ru, gap_has_break, is_cap_name_word,
     is_initial_tok, tokenize_words,
@@ -30,14 +31,24 @@ const FIXED_SCIENTIFIC_EPONYMS: &[(&[&str], &str)] = &[
     (&["синдром", "синдрома", "синдрому", "синдромом", "синдроме"], "марфана"),
     (&["синдром", "синдрома", "синдрому", "синдромом", "синдроме"], "жильбера"),
     (&["болезнь", "болезни", "болезнью"], "паркинсона"),
+    (&["болезнь", "болезни", "болезнью"], "альцгеймера"),
     (&["проба", "пробы", "пробе", "пробу", "пробой"], "манту"),
     (&["проба", "пробы", "пробе", "пробу", "пробой"], "вальсальвы"),
+    (&["проба", "пробы", "пробе", "пробу", "пробой"], "кумбса"),
     (&["таблица", "таблицы", "таблице", "таблицу", "таблицей"], "менделеева"),
     (&["ряд", "ряда", "ряду", "ряде"], "фурье"),
     (&["закон", "закона", "закону", "законом", "законе"], "ома"),
+    (&["закон", "закона", "закону", "законом", "законе"], "архимеда"),
+    (&["закон", "закона", "закону", "законом", "законе"], "ньютона"),
     (&["теорема", "теоремы", "теореме", "теорему", "теоремой"], "пифагора"),
+    (&["теорема", "теоремы", "теореме", "теорему", "теоремой"], "виета"),
     (&["шкала", "шкалы", "шкале", "шкалу", "шкалой"], "апгар"),
     (&["триада", "триады", "триаде", "триаду", "триадой"], "вирхова"),
+    (&["неравенство", "неравенства", "неравенству", "неравенством", "неравенстве"], "коши"),
+    (
+        &["неравенство", "неравенства", "неравенству", "неравенством", "неравенстве"],
+        "коши-буняковского",
+    ),
     (
         &[
             "преобразование", "преобразования", "преобразованию", "преобразованием",
@@ -117,6 +128,79 @@ fn try_venue_eponym(text: &str, toks: &[WordTok], idx: usize) -> Option<PublicPl
     None
 }
 
+const MONUMENT_STATE_PREDICATES: &[&str] = &[
+    "включен", "установлен", "расположен", "находится", "посвящен", "возведен", "сооружен",
+    "отреставрирован", "обновлен", "украшен", "подсвечен", "признан", "внесен", "является",
+];
+
+fn is_dative_surname(raw: &str) -> bool {
+    let w = fold_ru(raw.trim_end_matches('.'));
+    w.chars().count() >= 5
+        && ["ову", "еву", "ину", "скому", "цкому"]
+            .iter()
+            .any(|s| w.ends_with(s))
+}
+
+fn has_monument_state_predicate(text: &str, toks: &[WordTok], name_idx: usize) -> bool {
+    let (Some(name_tok), Some(pred_tok)) = (toks.get(name_idx), toks.get(name_idx + 1)) else {
+        return false;
+    };
+    if name_tok.raw(text).ends_with('.') || gap_has_break(text, name_tok.end, pred_tok.start) {
+        return false;
+    }
+    let raw = pred_tok.raw(text).trim_end_matches('.');
+    raw.chars().all(char::is_lowercase)
+        && MONUMENT_STATE_PREDICATES.contains(&fold_ru(raw).as_str())
+}
+
+fn try_monument_eponym(text: &str, toks: &[WordTok], idx: usize) -> Option<PublicPlaceSpan> {
+    let head = toks.get(idx)?;
+    let t1 = toks.get(idx + 1)?;
+    if gap_has_break(text, head.end, t1.start) {
+        return None;
+    }
+    let raw1 = t1.raw(text);
+    if !is_cap_name_word(raw1) {
+        return None;
+    }
+    let (end_tok, end_idx) = if !raw1.ends_with('.')
+        && let Some(t2) = toks.get(idx + 2)
+        && !gap_has_break(text, t1.end, t2.start)
+        && is_cap_name_word(t2.raw(text))
+        && fold_ru(raw1).ends_with(['у', 'ю'])
+        && is_dative_surname(t2.raw(text))
+    {
+        (t2, idx + 2)
+    } else if is_dative_surname(raw1) {
+        (t1, idx + 1)
+    } else {
+        return None;
+    };
+    if !has_monument_state_predicate(text, toks, end_idx) {
+        return None;
+    }
+    let end = if end_tok.raw(text).ends_with('.') {
+        end_tok.end.saturating_sub(1)
+    } else {
+        end_tok.end
+    };
+    (!followed_by_bare_house_number(text, end)).then_some(PublicPlaceSpan {
+        kind: PublicPlaceKind::Eponym,
+        range: head.start..end,
+    })
+}
+
+fn is_venue_head(low: &str) -> bool {
+    VENUE_NOUNS.contains(&low)
+        || low.split_once(['-', '‑', '–']).is_some_and(|(left, right)| {
+            !right.is_empty()
+                && right
+                    .chars()
+                    .all(|c| c.is_lowercase() || matches!(c, '-' | '‑' | '–'))
+                && VENUE_NOUNS.contains(&left)
+        })
+}
+
 fn try_eponym(text: &str, toks: &[WordTok], idx: usize) -> Option<PublicPlaceSpan> {
     let head = toks.get(idx)?;
     let head_raw = head.raw(text);
@@ -141,8 +225,14 @@ fn try_eponym(text: &str, toks: &[WordTok], idx: usize) -> Option<PublicPlaceSpa
             });
         }
     }
-    if VENUE_NOUNS.contains(&low.as_str()) {
-        return try_venue_eponym(text, toks, idx);
+    if low == "памятник"
+        && let Some(span) = try_monument_eponym(text, toks, idx)
+    {
+        return Some(span);
+    }
+    if is_venue_head(&low) {
+        return try_venue_eponym(text, toks, idx)
+            .filter(|sp| !followed_by_bare_house_number(text, sp.range.end));
     }
     None
 }
@@ -159,7 +249,12 @@ fn try_admin_toponym(text: &str, toks: &[WordTok], idx: usize) -> Option<PublicP
     } else {
         next.end
     };
-    is_admin_toponym_modifier(head.raw(text), Some(next_raw)).then_some(PublicPlaceSpan {
+    if followed_by_bare_house_number(text, end) {
+        return None;
+    }
+    let ok = is_admin_toponym_modifier(head.raw(text), Some(next_raw))
+        || is_safe_rural_settlement_toponym(text, toks, idx);
+    ok.then_some(PublicPlaceSpan {
         kind: PublicPlaceKind::AdminToponym,
         range: head.start..end,
     })
@@ -170,13 +265,13 @@ fn try_admin_toponym(text: &str, toks: &[WordTok], idx: usize) -> Option<PublicP
 /// identity docs, armored refs, or arbitrary adjacent personal names).
 #[must_use]
 pub fn find_public_place_spans(text: &str) -> Vec<PublicPlaceSpan> {
-    if has_concrete_house_or_postal(text)
+    if text.contains("://")
         || has_private_residence_cue(text)
-        || has_ru_identity_document(text)
+        || has_concrete_house_or_postal(text)
         || super::super::super::defense::quasi(text)
         || super::super::super::cascade::has_unmasked_digit_sequence(text)
-        || !broxy_proxy::domain::gate2_proto::armored_ranges(text).is_empty()
-        || text.contains("://")
+        || (text.contains(['@', '{', '<'])
+            && !broxy_proxy::domain::gate2_proto::armored_ranges(text).is_empty())
     {
         return Vec::new();
     }
@@ -195,6 +290,9 @@ pub fn find_public_place_spans(text: &str) -> Vec<PublicPlaceSpan> {
                 found.push(span);
             }
         }
+    }
+    if !found.is_empty() && has_ru_identity_document(text) {
+        return Vec::new();
     }
     found
 }

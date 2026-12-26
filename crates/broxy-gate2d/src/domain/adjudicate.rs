@@ -103,6 +103,18 @@ impl Priors {
             if let Some(&i) = self.labels.get(m.value())
                 && let Some(n) = votes.get_mut(i)
             {
+                let needs_left_boundary = i == 3
+                    && folded.get(m.start()..m.end()).is_some_and(|s| {
+                        matches!(s, "ул." | "кв." | "г.р." | "моб." | "тел.:" | "ф.и.о" | "фио")
+                    });
+                if needs_left_boundary
+                    && folded
+                        .get(..m.start())
+                        .and_then(|p| p.chars().next_back())
+                        .is_some_and(char::is_alphabetic)
+                {
+                    continue;
+                }
                 *n += 1;
             }
         }
