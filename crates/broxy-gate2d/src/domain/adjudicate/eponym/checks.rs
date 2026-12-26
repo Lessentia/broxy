@@ -1,6 +1,19 @@
 //! Fail-closed house/postal number, private residence cue, and admin-toponym modifier checks.
 
-use super::{WordTok, fold_ru, gap_has_break, is_cap_name_word, tokenize_words};
+use super::super::lexicon::{
+    is_geo_non_person, is_init_surname_or_name, is_patronymic_word, is_short_asian_title,
+};
+use super::{REPUBLIC_ABBREVS, WordTok, fold_ru, gap_has_break, is_cap_name_word, tokenize_words};
+
+const MUNICIPAL_SVO_VERBS: &[&str] = &[
+    "обновил", "получил", "провел", "завершил", "подготовил", "утвердил", "открыл", "запустил",
+    "ввел", "приступил", "расширил", "представил",
+];
+
+const PREPOSITIONS: &[&str] = &[
+    "в", "во", "на", "за", "до", "от", "по", "при", "под", "без", "для", "про", "над", "через",
+    "после", "перед", "около", "вместе", "рядом", "возле", "среди",
+];
 
 const HOUSE_NUM_MARKERS: &[&str] = &[
     "д.", "дом", "кв.", "корп.", "стр.", "оф.", "каб.", "подъезд",
@@ -216,6 +229,94 @@ pub(crate) fn has_concrete_house_or_postal(text: &str) -> bool {
     has_house_marker_number(&fold_ru(text))
         || has_six_digit_postal(text)
         || has_hodonym_bare_house_number(text)
+}
+
+/// Returns `true` when `words[idx..]` is a nominative republic rural settlement toponym
+/// (`Станица Вешенская`, `Наслег Хатырык подключили...`, `Сумон Баян-Кол обновил оборудование...`)
+/// whose grammatical frame rejects OVS person-subject traps (`Аул Иванова посетила`,
+/// `Наслег Дзуццати осмотрел`).
+pub(super) fn is_safe_rural_settlement_toponym(text: &str, toks: &[WordTok], idx: usize) -> bool {
+    let (Some(head), Some(next)) = (toks.get(idx), toks.get(idx + 1)) else {
+        return false;
+    };
+    let (head_raw, next_raw) = (head.raw(text), next.raw(text));
+    if head_raw.ends_with('.') || gap_has_break(text, head.end, next.start) {
+        return false;
+    }
+    let head_low = fold_ru(head_raw);
+    if head_low == "станица" && is_cap_name_word(next_raw) {
+        let next_low = fold_ru(next_raw.trim_end_matches('.'));
+        return (next_low.ends_with("ская") || next_low.ends_with("цкая"))
+            && !["овская", "евская", "инская"]
+                .iter()
+                .any(|s| next_low.ends_with(s))
+            && !is_init_surname_or_name(&next_low);
+    }
+    matches!(
+        head_low.as_str(),
+        "наслег" | "сумон" | "арбан" | "сомон" | "аул"
+    ) && is_non_surname_settlement_name(next_raw)
+        && has_svo_municipal_predicate(text, toks, idx + 2)
+}
+
+fn is_non_surname_settlement_name(raw: &str) -> bool {
+    if !is_cap_name_word(raw) || raw.ends_with('.') {
+        return false;
+    }
+    raw.split(['-', '‑', '–'])
+        .filter(|seg| !seg.is_empty())
+        .all(|seg| {
+            let low = fold_ru(seg);
+            !is_init_surname_or_name(&low)
+                && !is_short_asian_title(seg)
+                && !is_patronymic_word(&low)
+                && ![
+                    "ов", "ова", "ев", "ева", "ин", "ина", "енко", "ский", "ская", "цкий", "цкая",
+                ]
+                .iter()
+                .any(|s| low.ends_with(s))
+        })
+}
+
+fn has_svo_municipal_predicate(text: &str, toks: &[WordTok], after_name_idx: usize) -> bool {
+    let mut pred_idx = after_name_idx;
+    if let (Some(prep), Some(geo)) = (toks.get(pred_idx), toks.get(pred_idx + 1))
+        && let Some(prev) = toks.get(pred_idx.saturating_sub(1))
+        && !gap_has_break(text, prev.end, prep.start)
+        && !gap_has_break(text, prep.end, geo.start)
+        && matches!(fold_ru(prep.raw(text)).as_str(), "в" | "во")
+    {
+        let geo_core = geo.raw(text).trim_end_matches('.');
+        if REPUBLIC_ABBREVS.contains(&geo_core) || is_geo_non_person(&fold_ru(geo_core)) {
+            pred_idx += 2;
+        }
+    }
+    let (Some(prev), Some(verb), Some(next_tok)) = (
+        toks.get(pred_idx.saturating_sub(1)),
+        toks.get(pred_idx),
+        toks.get(pred_idx + 1),
+    ) else {
+        return false;
+    };
+    if gap_has_break(text, prev.end, verb.start) || gap_has_break(text, verb.end, next_tok.start) {
+        return false;
+    }
+    let v_raw = verb.raw(text);
+    if v_raw.ends_with('.') || !v_raw.chars().all(char::is_lowercase) {
+        return false;
+    }
+    let v_low = fold_ru(v_raw);
+    let n_raw = next_tok.raw(text);
+    if !n_raw.trim_end_matches('.').chars().all(char::is_lowercase) {
+        return false;
+    }
+    if v_low.chars().count() >= 6 && v_low.ends_with("ли") {
+        return true;
+    }
+    let n_low = fold_ru(n_raw.trim_end_matches('.'));
+    MUNICIPAL_SVO_VERBS.contains(&v_low.as_str())
+        && n_low.chars().count() >= 4
+        && !PREPOSITIONS.contains(&n_low.as_str())
 }
 
 /// Returns `true` when `text` carries private residence, patient, client, or employee attribution cues.

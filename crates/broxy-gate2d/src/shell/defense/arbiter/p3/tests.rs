@@ -58,6 +58,10 @@ impl CascadeModels for CountingModels {
         }
         Ok(())
     }
+
+    fn has_translit_budget(&self) -> bool {
+        true
+    }
 }
 
 fn test_cfg() -> CascadeConfig {

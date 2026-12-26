@@ -51,7 +51,7 @@ pub struct PublicPlaceSpan {
     pub range: Range<usize>,
 }
 
-const REPUBLIC_ABBREVS: &[&str] = &[
+pub(super) const REPUBLIC_ABBREVS: &[&str] = &[
     "РС", "Я", "РСО", "КЧР", "КБР", "РД", "ЧР", "РТ", "РБ", "РИ",
 ];
 

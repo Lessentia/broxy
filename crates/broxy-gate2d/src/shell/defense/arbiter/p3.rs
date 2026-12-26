@@ -36,6 +36,7 @@ pub(super) trait CascadeModels {
     fn run_base(&mut self, text: &str) -> Result<(Vec<Hit>, f32)>;
     fn run_base_spans(&mut self, text: &str) -> Result<(Vec<KindSpan>, f32)>;
     fn check_deadline(&self) -> Result<()>;
+    fn has_translit_budget(&self) -> bool;
 }
 
 impl CascadeModels for (&mut [Member], &Deadline) {
@@ -78,6 +79,13 @@ impl CascadeModels for (&mut [Member], &Deadline) {
     fn check_deadline(&self) -> Result<()> {
         self.1.check()
     }
+
+    fn has_translit_budget(&self) -> bool {
+        self.1
+            .until
+            .saturating_duration_since(std::time::Instant::now())
+            >= std::time::Duration::from_millis(500)
+    }
 }
 
 /// Probes non-code Latin proper-name pairs via Cyrillic transliteration on `Small` then `Base`,
@@ -88,12 +96,15 @@ fn probe_translit<M: CascadeModels + ?Sized>(
     genre: Genre,
     locked: &[Range<usize>],
 ) -> Result<P3Outcome> {
+    if !models.has_translit_budget() {
+        return Ok(P3Outcome::BaseUnused);
+    }
     let Some(view) = build_p3_translit_view(text, genre, locked) else {
         return Ok(P3Outcome::BaseUnused);
     };
     let (s_spans, p_small) = models.run_small_spans(&view.cyrillic_text)?;
     models.check_deadline()?;
-    if p_small < 0.25 && s_spans.is_empty() {
+    if (p_small < 0.25 && s_spans.is_empty()) || !models.has_translit_budget() {
         return Ok(P3Outcome::BaseUnused);
     }
     let (b_spans, p_base) = models.run_base_spans(&view.cyrillic_text)?;

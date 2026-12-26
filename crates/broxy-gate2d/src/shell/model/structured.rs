@@ -2,16 +2,52 @@
 
 use super::{Deadline, Model, Result};
 use crate::domain::{
-    canonview::{extend_postal_index_and_particles, normalize_p0_p1},
+    canonview::{extend_postal_index_and_particles, normalize_p0_p1, republic_p1_map},
     tag::Policy,
     window::{KindSpan, map_canon_spans, map_normalized_spans, merge_exact_spans, prefer},
     wire::Hit,
 };
-use broxy_ru_pii::domain::orthography::Normalized;
+use broxy_ru_pii::{
+    domain::orthography::Normalized, fold_confusable_to_cyrillic, is_invisible, normalize_space,
+};
 use ort::value::Tensor;
 use std::ops::Range;
 
 pub(super) type ChunkWindow = (Vec<i64>, Vec<(usize, usize)>);
+
+fn may_differ_in_canon(text: &str) -> bool {
+    let mut has_cyr = false;
+    let mut has_non_cyr_confusable = false;
+    for ch in text.chars() {
+        if republic_p1_map(ch).is_some()
+            || is_invisible(ch)
+            || normalize_space(ch) != ch
+            || matches!(ch, '\u{2014}' | '\u{2013}' | '\u{2011}' | '\u{2010}')
+        {
+            return true;
+        }
+        if ch.is_whitespace()
+            || matches!(
+                ch,
+                '.' | ',' | ';' | ':' | '(' | ')' | '[' | ']' | '{' | '}' | '=' | '/' | '\\' | '<'
+                    | '>' | '"' | '\'' | '|'
+            )
+        {
+            has_cyr = false;
+            has_non_cyr_confusable = false;
+            continue;
+        }
+        if matches!(ch, '\u{0400}'..='\u{052F}') {
+            has_cyr = true;
+        } else if ch.is_ascii_alphanumeric() || fold_confusable_to_cyrillic(ch).1 {
+            has_non_cyr_confusable = true;
+        }
+        if has_cyr && has_non_cyr_confusable {
+            return true;
+        }
+    }
+    false
+}
 
 impl Model {
     pub(super) fn timed_structured(
@@ -26,13 +62,15 @@ impl Model {
         };
         let mut orig_spans = map_normalized_spans(view, view_spans)?;
         let peak0 = self.peak;
-        let canon = normalize_p0_p1(text, locked)?;
-        if canon.text() != view.text() {
-            self.peak = 0.;
-            if let Some(canon_spans) = self.encoded_structured_spans(canon.text(), limit)? {
-                orig_spans.extend(map_canon_spans(&canon, canon_spans)?);
+        if may_differ_in_canon(text) {
+            let canon = normalize_p0_p1(text, locked)?;
+            if canon.text() != view.text() {
+                self.peak = 0.;
+                if let Some(canon_spans) = self.encoded_structured_spans(canon.text(), limit)? {
+                    orig_spans.extend(map_canon_spans(&canon, canon_spans)?);
+                }
+                self.peak = peak0.max(self.peak);
             }
-            self.peak = peak0.max(self.peak);
         }
         let combined = merge_exact_spans(text, locked, orig_spans, prefer)?;
         Ok(Some(extend_postal_index_and_particles(

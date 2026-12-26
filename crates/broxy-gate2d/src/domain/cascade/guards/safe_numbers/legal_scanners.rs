@@ -166,10 +166,18 @@ fn parse_clause_num(s: &str) -> Option<usize> {
 
 fn parse_clause_item(s: &str) -> Option<usize> {
     let mut p = parse_clause_num(s)?;
-    if s.as_bytes().get(p) == Some(&b'-') {
-        let rhs = parse_clause_num(s.get(p + 1..)?)?;
-        p += 1 + rhs;
-        if s.as_bytes().get(p) == Some(&b'-') {
+    let w1 = skip_inline_ws(s.get(p..).unwrap_or(""));
+    if s.as_bytes().get(p + w1) == Some(&b'-') {
+        let after_dash = p + w1 + 1;
+        let w2 = skip_inline_ws(s.get(after_dash..).unwrap_or(""));
+        if let Some(rhs) = s.get(after_dash + w2..).and_then(parse_clause_num) {
+            let end = after_dash + w2 + rhs;
+            let w3 = skip_inline_ws(s.get(end..).unwrap_or(""));
+            if s.as_bytes().get(end + w3) == Some(&b'-') {
+                return None;
+            }
+            p = end;
+        } else if w1 == 0 {
             return None;
         }
     }
@@ -181,7 +189,7 @@ fn consume_clause_number_list(text: &str, start: usize) -> usize {
         return start;
     };
     let mut end = start + first_len;
-    for _ in 0..3 {
+    for _ in 0..15 {
         let tail = text.get(end..).unwrap_or("");
         let sep_len = if let Some(after_comma) = tail.strip_prefix(',') {
             1 + skip_inline_ws(after_comma)

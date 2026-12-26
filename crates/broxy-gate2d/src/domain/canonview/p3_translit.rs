@@ -174,7 +174,81 @@ fn pair_has_stopword(slice: &str) -> bool {
     checked < 2
 }
 
+const WINDOW_THRESHOLD_BYTES: usize = 512;
+const WINDOW_CONTEXT_BYTES: usize = 80;
+const MAX_TRANSLIT_SPANS: usize = 16;
+
+fn merge_translit_windows(text: &str, matches: &[Range<usize>]) -> Vec<(usize, usize)> {
+    let mut windows: Vec<(usize, usize)> = Vec::new();
+    for range in matches {
+        let ws = text.floor_char_boundary(range.start.saturating_sub(WINDOW_CONTEXT_BYTES));
+        let we = text
+            .ceil_char_boundary(range.end.saturating_add(WINDOW_CONTEXT_BYTES).min(text.len()));
+        if let Some((_, last_end)) = windows.last_mut()
+            && ws <= *last_end
+        {
+            *last_end = (*last_end).max(we);
+        } else {
+            windows.push((ws, we));
+        }
+    }
+    windows
+}
+
+fn push_translit_span(
+    text: &str,
+    range: &Range<usize>,
+    cyrillic_text: &mut String,
+    spans: &mut Vec<TranslitSpan>,
+) {
+    if let Some(orig) = text.get(range.clone()) {
+        let cyr = translit_latin_span(orig);
+        let cyr_start = cyrillic_text.len();
+        cyrillic_text.push_str(&cyr);
+        let cyr_end = cyrillic_text.len();
+        spans.push(TranslitSpan {
+            orig_sub: orig.to_owned(),
+            cyr_sub: cyr,
+            orig_range: range.clone(),
+            cyr_range: cyr_start..cyr_end,
+        });
+    }
+}
+
+fn build_windowed_translit_view(text: &str, matches: &[Range<usize>]) -> P3TranslitView {
+    let windows = merge_translit_windows(text, matches);
+    let cap: usize = windows.iter().map(|(a, b)| (b - a) * 2).sum();
+    let mut cyrillic_text = String::with_capacity(cap);
+    let mut spans = Vec::with_capacity(matches.len());
+    let mut match_idx = 0usize;
+    for (win_i, (ws, we)) in windows.into_iter().enumerate() {
+        if win_i > 0 {
+            cyrillic_text.push('\n');
+        }
+        let mut pos = ws;
+        while let Some(range) = matches.get(match_idx)
+            && range.start < we
+        {
+            if let Some(head) = text.get(pos..range.start) {
+                cyrillic_text.push_str(head);
+            }
+            push_translit_span(text, range, &mut cyrillic_text, &mut spans);
+            pos = range.end;
+            match_idx += 1;
+        }
+        if let Some(tail) = text.get(pos..we) {
+            cyrillic_text.push_str(tail);
+        }
+    }
+    P3TranslitView {
+        cyrillic_text,
+        spans,
+    }
+}
+
 /// Builds a gated Selective-P3 transliteration view for non-code Latin proper-name pairs.
+/// On long texts (`> 512` bytes), projects merged `±80`-byte context windows around candidate pairs
+/// so P3 inference never multiplies ONNX chunks across unrelated log/template text.
 #[must_use]
 pub fn build_p3_translit_view(
     text: &str,
@@ -186,32 +260,26 @@ pub fn build_p3_translit_view(
     }
     let mut matches = Vec::new();
     let mut cur = 0usize;
-    while let Some(range) = next_translit_pair(text, cur, locked) {
+    while matches.len() < MAX_TRANSLIT_SPANS
+        && let Some(range) = next_translit_pair(text, cur, locked)
+    {
         cur = range.end;
         matches.push(range);
     }
     if matches.is_empty() {
         return None;
     }
+    if text.len() > WINDOW_THRESHOLD_BYTES {
+        return Some(build_windowed_translit_view(text, &matches));
+    }
     let mut cyrillic_text = String::with_capacity(text.len() * 2);
     let mut spans = Vec::with_capacity(matches.len());
     let mut pos = 0usize;
-    for range in matches {
+    for range in &matches {
         if let Some(head) = text.get(pos..range.start) {
             cyrillic_text.push_str(head);
         }
-        if let Some(orig) = text.get(range.clone()) {
-            let cyr = translit_latin_span(orig);
-            let cyr_start = cyrillic_text.len();
-            cyrillic_text.push_str(&cyr);
-            let cyr_end = cyrillic_text.len();
-            spans.push(TranslitSpan {
-                orig_sub: orig.to_owned(),
-                cyr_sub: cyr,
-                orig_range: range.clone(),
-                cyr_range: cyr_start..cyr_end,
-            });
-        }
+        push_translit_span(text, range, &mut cyrillic_text, &mut spans);
         pos = range.end;
     }
     if let Some(tail) = text.get(pos..) {
