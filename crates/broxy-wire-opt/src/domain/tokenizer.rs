@@ -95,112 +95,164 @@ pub fn common_byte_prefix_len(a: &str, b: &str) -> usize {
 /// Token count of the longest common prefix of two token sequences.
 #[must_use]
 pub fn common_token_prefix_len(a: &[String], b: &[String]) -> usize {
+    common_prefix_len(a, b)
+}
+
+fn common_prefix_len<T: PartialEq>(a: &[T], b: &[T]) -> usize {
     a.iter().zip(b.iter()).take_while(|(x, y)| x == y).count()
 }
 
 /// Returns the calibrated token count for `text` under `profile`.
 #[must_use]
 pub fn estimate_tokens(text: &str, profile: TokenizationProfile) -> usize {
-    tokenize_calibrated(text, profile).len()
+    let mut count = 0usize;
+    for_each_token(text, profile, |_| count += 1);
+    count
 }
 
 /// Tokenizes `text` into deterministic pseudo-tokens whose concatenation equals `text`.
 #[must_use]
 pub fn tokenize_calibrated(text: &str, profile: TokenizationProfile) -> Vec<String> {
     let mut tokens = Vec::new();
-    let mut idx = 0;
-    while idx < text.len() {
-        let Some(rest) = text.get(idx..) else {
-            break;
-        };
-        let Some(ch) = rest.chars().next() else {
-            break;
-        };
-        if ch == ' ' {
-            let space_run = count_while(rest, |c| c == ' ');
-            if space_run == 1 && rest.len() > 1 {
-                let next_idx = idx + 1;
-                if let Some(after) = text.get(next_idx..) {
-                    let next_len = next_token_byte_len(after, profile);
-                    if let Some(tok) = text.get(idx..next_idx + next_len) {
-                        tokens.push(tok.to_string());
-                        idx = next_idx + next_len;
-                        continue;
-                    }
-                }
-            }
-            if let Some(tok) = text.get(idx..idx + space_run) {
-                tokens.push(tok.to_string());
-            }
-            idx += space_run;
-            continue;
-        }
-        let step = next_token_byte_len(rest, profile);
-        if let Some(tok) = text.get(idx..idx + step) {
-            tokens.push(tok.to_string());
-        }
-        idx += step;
-    }
+    for_each_token(text, profile, |tok| tokens.push(tok.to_string()));
     tokens
 }
 
-fn next_token_byte_len(rest: &str, profile: TokenizationProfile) -> usize {
-    let Some(ch) = rest.chars().next() else {
-        return 0;
-    };
-    if ch == '\n' || ch == '\r' || ch == '\t' {
-        return ch.len_utf8();
-    }
-    if ch == '{' && rest.starts_with("{{") {
-        return 2;
-    }
-    if ch == '}' && rest.starts_with("}}") {
-        return 2;
-    }
-    if ch.is_ascii_alphanumeric() {
-        let run_len = count_while(rest, |c| c.is_ascii_alphanumeric());
-        let run = rest.get(..run_len).unwrap_or("");
-        if is_hex_shatter_run(run) {
-            return run_len.min(2);
+fn for_each_token<'a>(text: &'a str, profile: TokenizationProfile, mut emit: impl FnMut(&'a str)) {
+    let mut idx = 0usize;
+    while let Some(rest) = text.get(idx..).filter(|s| !s.is_empty()) {
+        let Some(ch) = rest.chars().next() else { return };
+        if ch == ' ' {
+            idx = emit_space_step(text, idx, rest, profile, &mut emit);
+        } else if ch.is_ascii_alphanumeric() {
+            idx = emit_alnum_run(text, idx, idx, profile, &mut emit);
+        } else {
+            let step = non_alnum_token_len(rest, ch, profile);
+            if let Some(tok) = text.get(idx..idx + step) {
+                emit(tok);
+            }
+            idx += step;
         }
-        if ch.is_ascii_digit() {
-            return count_while(rest, |c| c.is_ascii_digit()).min(3);
+    }
+}
+
+fn emit_space_step<'a>(
+    text: &'a str,
+    idx: usize,
+    rest: &'a str,
+    profile: TokenizationProfile,
+    emit: &mut impl FnMut(&'a str),
+) -> usize {
+    let space_run = rest.bytes().take_while(|&b| b == b' ').count();
+    if space_run == 1
+        && let Some(after) = text.get(idx + 1..)
+        && let Some(next_ch) = after.chars().next()
+    {
+        if next_ch.is_ascii_alphanumeric() {
+            return emit_alnum_run(text, idx, idx + 1, profile, emit);
         }
-        return count_while(rest, |c| c.is_ascii_alphabetic())
-            .min(profile.ascii_word_chunk_chars());
+        let end = idx + 1 + non_alnum_token_len(after, next_ch, profile);
+        if let Some(tok) = text.get(idx..end) {
+            emit(tok);
+            return end;
+        }
+    }
+    if let Some(tok) = text.get(idx..idx + space_run) {
+        emit(tok);
+    }
+    idx + space_run
+}
+
+struct AlnumRunSummary {
+    len: usize,
+    last_non_hex: Option<usize>,
+    last_digit: Option<usize>,
+    last_hex_letter: Option<usize>,
+}
+
+impl AlnumRunSummary {
+    fn scan(bytes: &[u8]) -> Self {
+        let (mut len, mut last_non_hex, mut last_digit, mut last_hex_letter) =
+            (0usize, None, None, None);
+        for (pos, &byte) in bytes.iter().enumerate() {
+            if !byte.is_ascii_alphanumeric() {
+                break;
+            }
+            len = pos + 1;
+            if byte.is_ascii_digit() {
+                last_digit = Some(pos);
+            } else if matches!(byte, b'a'..=b'f' | b'A'..=b'F') {
+                last_hex_letter = Some(pos);
+            } else {
+                last_non_hex = Some(pos);
+            }
+        }
+        Self { len, last_non_hex, last_digit, last_hex_letter }
+    }
+
+    fn is_hex_shatter_at(&self, offset: usize) -> bool {
+        let rem = self.len.saturating_sub(offset);
+        let all_hex = self.last_non_hex.is_none_or(|pos| pos < offset);
+        let has_digit = self.last_digit.is_some_and(|pos| pos >= offset);
+        let has_hex_letter = self.last_hex_letter.is_some_and(|pos| pos >= offset);
+        rem >= 8 && all_hex && ((has_digit && has_hex_letter) || rem >= 24)
+    }
+}
+
+fn emit_alnum_run<'a>(
+    text: &'a str,
+    lead_start: usize,
+    run_start: usize,
+    profile: TokenizationProfile,
+    emit: &mut impl FnMut(&'a str),
+) -> usize {
+    let Some(bytes) = text.get(run_start..).map(str::as_bytes) else { return run_start };
+    let summary = AlnumRunSummary::scan(bytes);
+    let Some(run_bytes) = bytes.get(..summary.len) else { return run_start };
+    let word_chunk = profile.ascii_word_chunk_chars();
+    let mut offset = 0usize;
+    while let Some(rest_bytes) = run_bytes.get(offset..).filter(|s| !s.is_empty()) {
+        let step = alnum_step(rest_bytes, &summary, offset, word_chunk);
+        let tok_start = if offset == 0 { lead_start } else { run_start + offset };
+        let next_offset = offset + step;
+        if let Some(tok) = text.get(tok_start..run_start + next_offset) {
+            emit(tok);
+        }
+        offset = next_offset;
+    }
+    run_start + summary.len
+}
+
+fn alnum_step(rest: &[u8], summary: &AlnumRunSummary, offset: usize, word_chunk: usize) -> usize {
+    if summary.is_hex_shatter_at(offset) {
+        return rest.len().min(2);
+    }
+    match rest.first() {
+        Some(b) if b.is_ascii_digit() => {
+            rest.iter().take(3).take_while(|b| b.is_ascii_digit()).count()
+        }
+        Some(_) => rest.iter().take(word_chunk).take_while(|b| b.is_ascii_alphabetic()).count(),
+        None => 0,
+    }
+}
+
+fn non_alnum_token_len(rest: &str, ch: char, profile: TokenizationProfile) -> usize {
+    if (ch == '{' && rest.starts_with("{{")) || (ch == '}' && rest.starts_with("}}")) {
+        return 2;
     }
     if is_cyrillic(ch) {
-        return take_chars_byte_len(rest, is_cyrillic, profile.cyrillic_chunk_chars());
+        return rest
+            .chars()
+            .take(profile.cyrillic_chunk_chars())
+            .take_while(|c| is_cyrillic(*c))
+            .map(char::len_utf8)
+            .sum();
     }
     ch.len_utf8()
 }
 
-fn is_hex_shatter_run(run: &str) -> bool {
-    if run.len() < 8 || !run.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return false;
-    }
-    let has_digit = run.bytes().any(|b| b.is_ascii_digit());
-    let has_hex_letter = run.bytes().any(|b| matches!(b, b'a'..=b'f' | b'A'..=b'F'));
-    (has_digit && has_hex_letter) || run.len() >= 24
-}
-
 fn is_cyrillic(ch: char) -> bool {
     ('\u{0400}'..='\u{04FF}').contains(&ch)
-}
-
-fn count_while(s: &str, pred: impl Fn(char) -> bool) -> usize {
-    s.chars()
-        .take_while(|c| pred(*c))
-        .map(char::len_utf8)
-        .sum()
-}
-
-fn take_chars_byte_len(s: &str, pred: impl Fn(char) -> bool, max_chars: usize) -> usize {
-    s.chars()
-        .take(max_chars)
-        .take_while(|c| pred(*c))
-        .map(char::len_utf8)
-        .sum()
 }
 
 /// Computes exact byte- and token-level prefix-cache statistics across cumulative turn prompts.
@@ -211,73 +263,71 @@ pub fn compute_prefix_cache_metrics(
     if turn_prompts.is_empty() {
         return Err(WireOptError::EmptyTranscript);
     }
-    let mut per_turn = Vec::with_capacity(turn_prompts.len());
     let mut prev_text: Option<&str> = None;
-    let mut prev_tokens: Vec<String> = Vec::new();
-    let mut total_wire_bytes = 0usize;
-    let mut total_tokens = 0usize;
-    let mut total_cached_tokens = 0usize;
-    let mut total_uncached_tokens = 0usize;
-    let mut total_block_aligned_cached_tokens = 0usize;
-    let mut total_billable_cost_tenths = 0usize;
+    let mut prev_tokens: Vec<&str> = Vec::new();
+    let mut curr_tokens: Vec<&str> = Vec::new();
     let mut followup_total = 0usize;
     let mut followup_cached = 0usize;
+    let mut out = PrefixCacheMetrics {
+        profile,
+        total_wire_bytes: 0,
+        total_tokens: 0,
+        total_cached_tokens: 0,
+        total_uncached_tokens: 0,
+        total_block_aligned_cached_tokens: 0,
+        total_billable_cost_tenths: 0,
+        followup_cache_hit_bps: 0,
+        overall_cache_hit_bps: 0,
+        per_turn: Vec::with_capacity(turn_prompts.len()),
+    };
 
     for (idx, prompt) in turn_prompts.iter().enumerate() {
-        let tokens = tokenize_calibrated(prompt, profile);
-        let (byte_lcp, cached_tokens) = match prev_text {
+        curr_tokens.clear();
+        for_each_token(prompt.as_str(), profile, |tok| curr_tokens.push(tok));
+        let (byte_lcp, cached) = match prev_text {
             Some(prev) => (
                 common_byte_prefix_len(prev, prompt),
-                common_token_prefix_len(&prev_tokens, &tokens),
+                common_prefix_len(&prev_tokens, &curr_tokens),
             ),
             None => (0, 0),
         };
-        let block_aligned = if cached_tokens >= MIN_CACHE_BLOCK_PREFIX_TOKENS {
-            (cached_tokens / CACHE_BLOCK_SIZE_TOKENS) * CACHE_BLOCK_SIZE_TOKENS
+        let block_aligned = if cached >= MIN_CACHE_BLOCK_PREFIX_TOKENS {
+            (cached / CACHE_BLOCK_SIZE_TOKENS) * CACHE_BLOCK_SIZE_TOKENS
         } else {
             0
         };
-        let turn_total = tokens.len();
-        let uncached = turn_total.saturating_sub(cached_tokens);
-        let cost_tenths = uncached.saturating_mul(10).saturating_add(cached_tokens);
+        let total = curr_tokens.len();
+        let uncached = total.saturating_sub(cached);
+        let cost = uncached.saturating_mul(10).saturating_add(cached);
         if idx > 0 {
-            followup_total = followup_total.saturating_add(turn_total);
-            followup_cached = followup_cached.saturating_add(cached_tokens);
+            followup_total = followup_total.saturating_add(total);
+            followup_cached = followup_cached.saturating_add(cached);
         }
-        total_wire_bytes = total_wire_bytes.saturating_add(prompt.len());
-        total_tokens = total_tokens.saturating_add(turn_total);
-        total_cached_tokens = total_cached_tokens.saturating_add(cached_tokens);
-        total_uncached_tokens = total_uncached_tokens.saturating_add(uncached);
-        total_block_aligned_cached_tokens =
-            total_block_aligned_cached_tokens.saturating_add(block_aligned);
-        total_billable_cost_tenths = total_billable_cost_tenths.saturating_add(cost_tenths);
-        let turn_num = u32::try_from(idx + 1).map_err(|_| WireOptError::CounterExhausted('T'))?;
-        per_turn.push(TurnCacheStat {
-            turn: turn_num,
+        out.total_wire_bytes = out.total_wire_bytes.saturating_add(prompt.len());
+        out.total_tokens = out.total_tokens.saturating_add(total);
+        out.total_cached_tokens = out.total_cached_tokens.saturating_add(cached);
+        out.total_uncached_tokens = out.total_uncached_tokens.saturating_add(uncached);
+        out.total_block_aligned_cached_tokens =
+            out.total_block_aligned_cached_tokens.saturating_add(block_aligned);
+        out.total_billable_cost_tenths = out.total_billable_cost_tenths.saturating_add(cost);
+        let turn = u32::try_from(idx + 1).map_err(|_| WireOptError::CounterExhausted('T'))?;
+        out.per_turn.push(TurnCacheStat {
+            turn,
             wire_bytes: prompt.len(),
-            total_tokens: turn_total,
+            total_tokens: total,
             byte_lcp,
-            cached_tokens,
+            cached_tokens: cached,
             uncached_tokens: uncached,
             block_aligned_cached_tokens: block_aligned,
-            billable_cost_tenths: cost_tenths,
+            billable_cost_tenths: cost,
         });
         prev_text = Some(prompt.as_str());
-        prev_tokens = tokens;
+        std::mem::swap(&mut prev_tokens, &mut curr_tokens);
     }
 
-    Ok(PrefixCacheMetrics {
-        profile,
-        total_wire_bytes,
-        total_tokens,
-        total_cached_tokens,
-        total_uncached_tokens,
-        total_block_aligned_cached_tokens,
-        total_billable_cost_tenths,
-        followup_cache_hit_bps: ratio_bps(followup_cached, followup_total),
-        overall_cache_hit_bps: ratio_bps(total_cached_tokens, total_tokens),
-        per_turn,
-    })
+    out.followup_cache_hit_bps = ratio_bps(followup_cached, followup_total);
+    out.overall_cache_hit_bps = ratio_bps(out.total_cached_tokens, out.total_tokens);
+    Ok(out)
 }
 
 fn ratio_bps(numerator: usize, denominator: usize) -> u32 {

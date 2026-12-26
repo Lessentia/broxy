@@ -350,3 +350,468 @@ proptest! {
         }
     }
 }
+
+mod linear_tokenizer_fastpath_tests {
+    use broxy_vault::{HANDLE_PREFIX, HANDLE_SUFFIX};
+    use broxy_wire_opt::domain::tokenizer::{
+        CACHE_BLOCK_SIZE_TOKENS, MIN_CACHE_BLOCK_PREFIX_TOKENS,
+    };
+    use broxy_wire_opt::{
+        PrefixCacheMetrics, TokenizationProfile, TurnCacheStat, WireOptError,
+        common_byte_prefix_len, common_token_prefix_len, compute_prefix_cache_metrics,
+        estimate_tokens, tokenize_calibrated,
+    };
+
+    const PROFILES: [TokenizationProfile; 2] = [
+        TokenizationProfile::O200kCalibrated,
+        TokenizationProfile::Cl100kCalibrated,
+    ];
+
+    fn ref_cyrillic_chunk(profile: TokenizationProfile) -> usize {
+        match profile {
+            TokenizationProfile::O200kCalibrated => 3,
+            TokenizationProfile::Cl100kCalibrated => 2,
+        }
+    }
+
+    fn ref_ascii_word_chunk(profile: TokenizationProfile) -> usize {
+        match profile {
+            TokenizationProfile::O200kCalibrated => 8,
+            TokenizationProfile::Cl100kCalibrated => 5,
+        }
+    }
+
+    fn ref_is_cyrillic(ch: char) -> bool {
+        ('\u{0400}'..='\u{04FF}').contains(&ch)
+    }
+
+    fn ref_count_while(s: &str, pred: impl Fn(char) -> bool) -> usize {
+        s.chars().take_while(|c| pred(*c)).map(char::len_utf8).sum()
+    }
+
+    fn ref_take_chars_byte_len(s: &str, pred: impl Fn(char) -> bool, max_chars: usize) -> usize {
+        s.chars()
+            .take(max_chars)
+            .take_while(|c| pred(*c))
+            .map(char::len_utf8)
+            .sum()
+    }
+
+    fn ref_is_hex_shatter_run(run: &str) -> bool {
+        if run.len() < 8 || !run.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return false;
+        }
+        let has_digit = run.bytes().any(|b| b.is_ascii_digit());
+        let has_hex_letter = run.bytes().any(|b| matches!(b, b'a'..=b'f' | b'A'..=b'F'));
+        (has_digit && has_hex_letter) || run.len() >= 24
+    }
+
+    fn ref_next_token_byte_len(rest: &str, profile: TokenizationProfile) -> usize {
+        let Some(ch) = rest.chars().next() else {
+            return 0;
+        };
+        if ch == '\n' || ch == '\r' || ch == '\t' {
+            return ch.len_utf8();
+        }
+        if ch == '{' && rest.starts_with("{{") {
+            return 2;
+        }
+        if ch == '}' && rest.starts_with("}}") {
+            return 2;
+        }
+        if ch.is_ascii_alphanumeric() {
+            let run_len = ref_count_while(rest, |c| c.is_ascii_alphanumeric());
+            let run = rest.get(..run_len).unwrap_or("");
+            if ref_is_hex_shatter_run(run) {
+                return run_len.min(2);
+            }
+            if ch.is_ascii_digit() {
+                return ref_count_while(rest, |c| c.is_ascii_digit()).min(3);
+            }
+            return ref_count_while(rest, |c| c.is_ascii_alphabetic())
+                .min(ref_ascii_word_chunk(profile));
+        }
+        if ref_is_cyrillic(ch) {
+            return ref_take_chars_byte_len(rest, ref_is_cyrillic, ref_cyrillic_chunk(profile));
+        }
+        ch.len_utf8()
+    }
+
+    fn ref_tokenize_calibrated(text: &str, profile: TokenizationProfile) -> Vec<String> {
+        let mut tokens = Vec::new();
+        let mut idx = 0;
+        while idx < text.len() {
+            let Some(rest) = text.get(idx..) else {
+                break;
+            };
+            let Some(ch) = rest.chars().next() else {
+                break;
+            };
+            if ch == ' ' {
+                let space_run = ref_count_while(rest, |c| c == ' ');
+                if space_run == 1 && rest.len() > 1 {
+                    let next_idx = idx + 1;
+                    if let Some(after) = text.get(next_idx..) {
+                        let next_len = ref_next_token_byte_len(after, profile);
+                        if let Some(tok) = text.get(idx..next_idx + next_len) {
+                            tokens.push(tok.to_string());
+                            idx = next_idx + next_len;
+                            continue;
+                        }
+                    }
+                }
+                if let Some(tok) = text.get(idx..idx + space_run) {
+                    tokens.push(tok.to_string());
+                }
+                idx += space_run;
+                continue;
+            }
+            let step = ref_next_token_byte_len(rest, profile);
+            if let Some(tok) = text.get(idx..idx + step) {
+                tokens.push(tok.to_string());
+            }
+            idx += step;
+        }
+        tokens
+    }
+
+    fn ref_ratio_bps(numerator: usize, denominator: usize) -> u32 {
+        if denominator == 0 {
+            return 0;
+        }
+        let num = u128::try_from(numerator).unwrap_or(0);
+        let den = u128::try_from(denominator).unwrap_or(1);
+        let scaled = num.saturating_mul(10_000) / den;
+        u32::try_from(scaled).unwrap_or(10_000)
+    }
+
+    fn ref_compute_prefix_cache_metrics(
+        turn_prompts: &[String],
+        profile: TokenizationProfile,
+    ) -> Result<PrefixCacheMetrics, WireOptError> {
+        if turn_prompts.is_empty() {
+            return Err(WireOptError::EmptyTranscript);
+        }
+        let mut per_turn = Vec::with_capacity(turn_prompts.len());
+        let mut prev_text: Option<&str> = None;
+        let mut prev_tokens: Vec<String> = Vec::new();
+        let mut total_wire_bytes = 0usize;
+        let mut total_tokens = 0usize;
+        let mut total_cached_tokens = 0usize;
+        let mut total_uncached_tokens = 0usize;
+        let mut total_block_aligned_cached_tokens = 0usize;
+        let mut total_billable_cost_tenths = 0usize;
+        let mut followup_total = 0usize;
+        let mut followup_cached = 0usize;
+
+        for (idx, prompt) in turn_prompts.iter().enumerate() {
+            let tokens = ref_tokenize_calibrated(prompt, profile);
+            let (byte_lcp, cached_tokens) = match prev_text {
+                Some(prev) => (
+                    common_byte_prefix_len(prev, prompt),
+                    common_token_prefix_len(&prev_tokens, &tokens),
+                ),
+                None => (0, 0),
+            };
+            let block_aligned = if cached_tokens >= MIN_CACHE_BLOCK_PREFIX_TOKENS {
+                (cached_tokens / CACHE_BLOCK_SIZE_TOKENS) * CACHE_BLOCK_SIZE_TOKENS
+            } else {
+                0
+            };
+            let turn_total = tokens.len();
+            let uncached = turn_total.saturating_sub(cached_tokens);
+            let cost_tenths = uncached.saturating_mul(10).saturating_add(cached_tokens);
+            if idx > 0 {
+                followup_total = followup_total.saturating_add(turn_total);
+                followup_cached = followup_cached.saturating_add(cached_tokens);
+            }
+            total_wire_bytes = total_wire_bytes.saturating_add(prompt.len());
+            total_tokens = total_tokens.saturating_add(turn_total);
+            total_cached_tokens = total_cached_tokens.saturating_add(cached_tokens);
+            total_uncached_tokens = total_uncached_tokens.saturating_add(uncached);
+            total_block_aligned_cached_tokens =
+                total_block_aligned_cached_tokens.saturating_add(block_aligned);
+            total_billable_cost_tenths = total_billable_cost_tenths.saturating_add(cost_tenths);
+            let turn_num =
+                u32::try_from(idx + 1).map_err(|_| WireOptError::CounterExhausted('T'))?;
+            per_turn.push(TurnCacheStat {
+                turn: turn_num,
+                wire_bytes: prompt.len(),
+                total_tokens: turn_total,
+                byte_lcp,
+                cached_tokens,
+                uncached_tokens: uncached,
+                block_aligned_cached_tokens: block_aligned,
+                billable_cost_tenths: cost_tenths,
+            });
+            prev_text = Some(prompt.as_str());
+            prev_tokens = tokens;
+        }
+
+        Ok(PrefixCacheMetrics {
+            profile,
+            total_wire_bytes,
+            total_tokens,
+            total_cached_tokens,
+            total_uncached_tokens,
+            total_block_aligned_cached_tokens,
+            total_billable_cost_tenths,
+            followup_cache_hit_bps: ref_ratio_bps(followup_cached, followup_total),
+            overall_cache_hit_bps: ref_ratio_bps(total_cached_tokens, total_tokens),
+            per_turn,
+        })
+    }
+
+    fn repeat_to_len(pattern: &str, len: usize) -> String {
+        pattern.chars().cycle().take(len).collect()
+    }
+
+    fn push_hex_family_cases(out: &mut Vec<String>) {
+        let lengths = [
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 16, 22, 23, 24, 25, 26, 27, 32, 64,
+        ];
+        for len in lengths {
+            out.push(repeat_to_len("deadbeef01234567", len));
+            out.push(repeat_to_len("DEADBEEF01234567", len));
+            out.push(repeat_to_len("0123456789", len));
+            out.push(repeat_to_len("abcdefABCDEF", len));
+            if len >= 2 {
+                out.push(format!("a{}", "0".repeat(len - 1)));
+                out.push(format!("{}f", "0".repeat(len - 1)));
+                out.push(format!("0{}", "a".repeat(len - 1)));
+                out.push(format!("{}9", "a".repeat(len - 1)));
+            }
+        }
+    }
+
+    fn push_non_hex_and_space_cases(out: &mut Vec<String>) {
+        for len in [7, 8, 9, 10, 23, 24, 25, 32, 64] {
+            let hex = repeat_to_len("deadbeef01234567", len);
+            let digits = repeat_to_len("0123456789", len);
+            let letters = repeat_to_len("abcdef", len);
+            out.push(format!("z{hex}"));
+            out.push(format!("zzzz{hex}"));
+            out.push(format!("{hex}z"));
+            out.push(format!("z{hex}z"));
+            out.push(format!(" {hex}"));
+            out.push(format!("  {hex}"));
+            out.push(format!(" z{hex}"));
+            out.push(format!(" {digits}"));
+            out.push(format!(" {letters}"));
+            for split in [len / 2, len.saturating_sub(8), len.saturating_sub(7)] {
+                if let (Some(head), Some(tail)) = (hex.get(..split), hex.get(split..)) {
+                    out.push(format!("{head}g{tail}"));
+                    out.push(format!(" {head}Z{tail}"));
+                }
+            }
+        }
+    }
+
+    fn push_unicode_and_control_cases(out: &mut Vec<String>) {
+        let fixed = [
+            "",
+            " ",
+            "  ",
+            "   ",
+            "\n",
+            "\r",
+            "\t",
+            " \n",
+            " \r",
+            " \t",
+            "  \n",
+            " \r\n\t ",
+            "{{",
+            "}}",
+            "{{{",
+            "}}}",
+            "{",
+            "}",
+            " {",
+            " {{",
+            " }}",
+            " }",
+            "  {{",
+            "  }}",
+            "a",
+            "1",
+            " a",
+            " 1",
+            "  a",
+            "  1",
+            "a ",
+            "1 ",
+            "deadbeef01",
+            " deadbeef01",
+            "  deadbeef01",
+            "🚀",
+            " 🚀",
+            "  🚀",
+            "日本語",
+            " 日本語",
+            "cafédeadbeef01",
+            "\u{03FF}\u{0400}\u{04FF}\u{0500}",
+            " \u{0400}\u{0401}\u{0402}\u{04FF}",
+            "приветdeadbeef01мир",
+            " deadbeef01привет",
+        ];
+        for sample in fixed {
+            out.push(sample.to_string());
+        }
+        let hex32 = repeat_to_len("0123456789abcdef", 32);
+        out.push(format!("{HANDLE_PREFIX}sha_deadbeef01{HANDLE_SUFFIX}"));
+        out.push(format!(" {HANDLE_PREFIX}sha_deadbeef01{HANDLE_SUFFIX} "));
+        out.push(format!(
+            "{HANDLE_PREFIX}sha_{hex32}{HANDLE_SUFFIX}  сверка\r\n\t@O123"
+        ));
+        let cyr = "абвгдежзийклмнопрстуфхцчшщ";
+        for count in 1..=10 {
+            let word: String = cyr.chars().take(count).collect();
+            out.push(word.clone());
+            out.push(format!(" {word}"));
+            out.push(format!("  {word}"));
+        }
+    }
+
+    fn push_pseudo_random_cases(out: &mut Vec<String>) {
+        let alphabet: [char; 32] = [
+            ' ', ' ', '0', '1', '9', 'a', 'b', 'f', 'A', 'F', 'g', 'z', 'Z', '{', '}', '\n', '\r',
+            '\t', 'а', 'б', 'в', 'г', 'д', 'е', 'ж', 'з', '@', '_', ':', '-', '🚀', '日',
+        ];
+        let mut state: u64 = 0x5EED_CAFE_1234_5678;
+        for case_idx in 0..80usize {
+            let len = (case_idx * 7 + 5) % 96 + 1;
+            let mut s = String::new();
+            for _ in 0..len {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                let idx = usize::try_from((state >> 32) % 32).unwrap_or(0);
+                if let Some(&ch) = alphabet.get(idx) {
+                    s.push(ch);
+                }
+            }
+            out.push(s);
+        }
+    }
+
+    fn build_oracle_corpus() -> Vec<String> {
+        let mut out = Vec::new();
+        push_hex_family_cases(&mut out);
+        push_non_hex_and_space_cases(&mut out);
+        push_unicode_and_control_cases(&mut out);
+        push_pseudo_random_cases(&mut out);
+        out
+    }
+
+    #[test]
+    fn oracle_equivalence_across_300_plus_diverse_inputs() {
+        let corpus = build_oracle_corpus();
+        assert!(
+            corpus.len() >= 300,
+            "oracle corpus must have >=300 inputs, got {}",
+            corpus.len()
+        );
+        for profile in PROFILES {
+            for sample in &corpus {
+                let expected = ref_tokenize_calibrated(sample, profile);
+                let actual = tokenize_calibrated(sample, profile);
+                assert_eq!(
+                    actual, expected,
+                    "token mismatch for profile={profile:?} input={sample:?}"
+                );
+                assert_eq!(
+                    estimate_tokens(sample, profile),
+                    expected.len(),
+                    "estimate_tokens mismatch for profile={profile:?} input={sample:?}"
+                );
+                assert_eq!(
+                    actual.concat(),
+                    *sample,
+                    "concat mismatch for profile={profile:?} input={sample:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn prefix_cache_metrics_matches_reference_oracle() {
+        let sha = repeat_to_len("deadbeef01234567", 64);
+        let hex24 = repeat_to_len("deadbeef01234567", 24);
+        let zeros24 = "0".repeat(24);
+        let big_block =
+            format!("{HANDLE_PREFIX}sha_{sha}{HANDLE_SUFFIX} сверка реестра 1234567890 ").repeat(32);
+        let transcripts: [Vec<String>; 6] = [
+            vec![],
+            vec!["".to_string()],
+            vec![format!(" deadbeef01 {sha} привет\n\t\r{{{{}}}}")],
+            vec![
+                format!("T1 {big_block}"),
+                format!("T1 {big_block}\nT2  zzzz{hex24} {zeros24}"),
+                format!("T1 {big_block}\nT2  zzzz{hex24} {zeros24}\nT3 🚀 日本語"),
+            ],
+            vec![
+                "prefix deadbeef01234567 alpha".to_string(),
+                "prefix deadbeef01234567 beta".to_string(),
+                "diverged  completely   разный".to_string(),
+            ],
+            vec![
+                "a1b2c3d4e5f60718 ".repeat(10),
+                "a1b2c3d4e5f60718".to_string(),
+                "a1b2c3d4e5f60718 short".to_string(),
+                "".to_string(),
+            ],
+        ];
+        for profile in PROFILES {
+            for turns in &transcripts {
+                let expected = ref_compute_prefix_cache_metrics(turns, profile);
+                let actual = compute_prefix_cache_metrics(turns, profile);
+                assert_eq!(actual, expected, "metrics mismatch for profile={profile:?}");
+            }
+        }
+        let left = tokenize_calibrated(" deadbeef01 alpha", TokenizationProfile::O200kCalibrated);
+        let right = tokenize_calibrated(" deadbeef01 beta", TokenizationProfile::O200kCalibrated);
+        assert_eq!(common_token_prefix_len(&left, &right), 4);
+    }
+
+    #[test]
+    fn linear_stress_test_65536_bytes_hex_and_alnum() {
+        let hex_64k = "a1b2c3d4".repeat(8192);
+        let spaced_hex_64k = format!(" {hex_64k}");
+        let digits_64k = format!("{}012345", "0123456789".repeat(6553));
+        let alpha_64k = "abcdefgh".repeat(8192);
+        let mixed_alnum_64k = "xyz01234".repeat(8192);
+
+        assert_eq!(hex_64k.len(), 65_536);
+        assert_eq!(digits_64k.len(), 65_536);
+        assert_eq!(alpha_64k.len(), 65_536);
+        assert_eq!(mixed_alnum_64k.len(), 65_536);
+
+        for profile in PROFILES {
+            let expected_alpha = match profile {
+                TokenizationProfile::O200kCalibrated => 8192,
+                TokenizationProfile::Cl100kCalibrated => 13_108,
+            };
+            let cases: [(&str, &str, usize); 5] = [
+                ("hex_64k", &hex_64k, 32_771),
+                ("spaced_hex_64k", &spaced_hex_64k, 32_771),
+                ("digits_64k", &digits_64k, 32_765),
+                ("alpha_64k", &alpha_64k, expected_alpha),
+                ("mixed_alnum_64k", &mixed_alnum_64k, 24_576),
+            ];
+            for (name, input, expected_len) in cases {
+                let est = estimate_tokens(input, profile);
+                let toks = tokenize_calibrated(input, profile);
+                assert_eq!(est, expected_len, "{name} estimate ({profile:?})");
+                assert_eq!(toks.len(), expected_len, "{name} len ({profile:?})");
+                assert_eq!(toks.concat(), input, "{name} concat ({profile:?})");
+            }
+            let turns = [hex_64k.clone(), format!("{hex_64k} tail")];
+            let metrics = compute_prefix_cache_metrics(&turns, profile).expect("64k cache metrics");
+            assert_eq!(metrics.per_turn.len(), 2);
+            assert_eq!(metrics.per_turn.first().map(|t| t.total_tokens), Some(32_771));
+            assert_eq!(metrics.per_turn.get(1).map(|t| t.cached_tokens), Some(32_771));
+            assert_eq!(metrics.per_turn.get(1).map(|t| t.total_tokens), Some(32_772));
+        }
+    }
+}
