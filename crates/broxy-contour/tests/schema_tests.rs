@@ -159,3 +159,654 @@ fn rejects_malformed_metadata_and_invalid_deserialized_descriptors() {
     let nul_json = "{\"name\":\"ok\\u0000bad\",\"field_type\":\"text\"}";
     assert!(serde_json::from_str::<FieldDescriptor>(nul_json).is_err());
 }
+
+mod oracle_reference {
+    use broxy_contour::{
+        ClassificationPolicy, ClassificationRule, FieldDescriptor, FieldType, SecurityClass,
+    };
+
+    pub const DIRECT_PII_ID_EXACT: &[&str] = &[
+        "инн",
+        "снилс",
+        "фио",
+        "фамилия",
+        "имя",
+        "отчество",
+        "паспорт",
+        "полис",
+        "омс",
+        "дмс",
+        "inn",
+        "snils",
+        "fio",
+        "passport",
+        "ssn",
+        "oms",
+        "dms",
+        "taxpayer",
+    ];
+
+    pub const DIRECT_PII_ID_SUBSTR: &[&str] = &[
+        "паспорт",
+        "снилс",
+        "фио",
+        "фамили",
+        "отчеств",
+        "полисомс",
+        "номерудостовер",
+        "patient_name",
+        "full_name",
+        "first_name",
+        "last_name",
+        "middle_name",
+        "passport",
+        "oms_policy",
+        "policy_number",
+        "snils",
+        "employee_name",
+        "сотрудникфио",
+        "физлицо",
+    ];
+
+    pub const DIRECT_PII_CONTACT_SUBSTR: &[&str] = &[
+        "телефон",
+        "phone",
+        "mobile",
+        "email",
+        "почт",
+        "адрес",
+        "address",
+        "расчетныйсчет",
+        "расчётныйсчёт",
+        "банковскийсчет",
+        "номерсчета",
+        "bank_account",
+        "iban",
+        "card_number",
+        "номеркарты",
+        "контактнаяинформация",
+        "contact_info",
+    ];
+
+    pub const FREE_TEXT_SUBSTR: &[&str] = &[
+        "комментар",
+        "назначениеплатежа",
+        "анамнез",
+        "жалоб",
+        "примечан",
+        "описан",
+        "заключен",
+        "эпикриз",
+        "рекомендац",
+        "comment",
+        "payment_purpose",
+        "anamnesis",
+        "complaint",
+        "clinical_note",
+        "diagnosis_text",
+        "free_text",
+        "memo",
+        "notes",
+        "note",
+        "description",
+        "remarks",
+        "summary_text",
+    ];
+
+    pub const QUASI_DEMOGRAPHIC_EXACT: &[&str] = &["пол", "sex"];
+
+    pub const QUASI_DEMOGRAPHIC_SUBSTR: &[&str] = &[
+        "датарождения",
+        "birth_date",
+        "birthdate",
+        "dob",
+        "возраст",
+        "age",
+        "gender",
+        "отделение",
+        "department",
+        "должность",
+        "position",
+    ];
+
+    pub const QUASI_TEMPORAL_GEO_SUBSTR: &[&str] = &[
+        "город",
+        "city",
+        "индекс",
+        "postal",
+        "zip_code",
+        "zipcode",
+        "район",
+        "district",
+        "датадокумента",
+        "created_at",
+        "updated_at",
+        "visit_date",
+        "admission_date",
+    ];
+
+    pub const COMMERCIAL_SUBSTR: &[&str] = &[
+        "цена",
+        "себестоим",
+        "маржа",
+        "скидк",
+        "контрагент",
+        "поставщик",
+        "покупатель",
+        "оклад",
+        "зарплат",
+        "сумма",
+        "выручк",
+        "прибыль",
+        "price",
+        "cost",
+        "margin",
+        "discount",
+        "counterparty",
+        "supplier",
+        "vendor",
+        "customer",
+        "salary",
+        "wage",
+        "revenue",
+        "amount",
+    ];
+
+    pub const STRUCTURAL_CODE_SUBSTR: &[&str] = &[
+        "счетдт",
+        "счеткт",
+        "плансчетов",
+        "ставкандс",
+        "видоперации",
+        "валют",
+        "мкб10",
+        "мкб",
+        "account_code",
+        "gl_account",
+        "vat_rate",
+        "tax_rate",
+        "currency",
+        "icd10",
+        "icd_10",
+        "mkb10",
+        "loinc",
+        "snomed",
+        "lab_unit",
+        "reference_range",
+        "uom",
+        "unit_of_measure",
+        "operation_kind",
+        "doc_type",
+    ];
+
+    pub const STRUCTURAL_FLAG_EXACT: &[&str] = &[
+        "код",
+        "code",
+        "status",
+        "статус",
+        "posted",
+        "проведен",
+        "deletionmark",
+        "пометкаудаления",
+        "dataversion",
+        "isfolder",
+        "этогруппа",
+        "ref_key",
+        "id",
+        "счет",
+        "ндс",
+        "vat",
+    ];
+
+    pub const ALL_LEXICONS: &[&[&str]] = &[
+        DIRECT_PII_ID_EXACT,
+        DIRECT_PII_ID_SUBSTR,
+        DIRECT_PII_CONTACT_SUBSTR,
+        FREE_TEXT_SUBSTR,
+        QUASI_DEMOGRAPHIC_EXACT,
+        QUASI_DEMOGRAPHIC_SUBSTR,
+        QUASI_TEMPORAL_GEO_SUBSTR,
+        COMMERCIAL_SUBSTR,
+        STRUCTURAL_CODE_SUBSTR,
+        STRUCTURAL_FLAG_EXACT,
+    ];
+
+    pub fn evaluate(
+        entity_name: &str,
+        field: &FieldDescriptor,
+        policy: ClassificationPolicy,
+    ) -> (SecurityClass, ClassificationRule, Option<String>) {
+        let raw_lower = field.name().to_lowercase();
+        let compact = compact_alnum(&raw_lower);
+        let tokens = split_tokens(field.name());
+
+        if let Some(hit) = match_exact(&tokens, &compact, DIRECT_PII_ID_EXACT)
+            .or_else(|| match_substr(&raw_lower, &compact, DIRECT_PII_ID_SUBSTR))
+        {
+            return (
+                SecurityClass::DirectPii,
+                ClassificationRule::DirectPiiIdentifier,
+                Some(hit),
+            );
+        }
+        if let Some(hit) = match_substr(&raw_lower, &compact, DIRECT_PII_CONTACT_SUBSTR) {
+            return (
+                SecurityClass::DirectPii,
+                ClassificationRule::DirectPiiContactOrBank,
+                Some(hit),
+            );
+        }
+        if let Some(hit) = match_substr(&raw_lower, &compact, FREE_TEXT_SUBSTR) {
+            return (
+                SecurityClass::FreeTextDanger,
+                ClassificationRule::FreeTextNarrative,
+                Some(hit),
+            );
+        }
+        if let Some(hit) = match_exact(&tokens, &compact, QUASI_DEMOGRAPHIC_EXACT)
+            .or_else(|| match_substr(&raw_lower, &compact, QUASI_DEMOGRAPHIC_SUBSTR))
+        {
+            return (
+                SecurityClass::QuasiId,
+                ClassificationRule::QuasiIdentifierDemographic,
+                Some(hit),
+            );
+        }
+        if let Some(hit) = match_substr(&raw_lower, &compact, QUASI_TEMPORAL_GEO_SUBSTR) {
+            return (
+                SecurityClass::QuasiId,
+                ClassificationRule::QuasiIdentifierTemporalOrGeo,
+                Some(hit),
+            );
+        }
+        if let Some(hit) = match_substr(&raw_lower, &compact, COMMERCIAL_SUBSTR) {
+            return (
+                SecurityClass::Commercial,
+                ClassificationRule::CommercialPricingOrCounterparty,
+                Some(hit),
+            );
+        }
+        if let Some(hit) = match_substr(&raw_lower, &compact, STRUCTURAL_CODE_SUBSTR) {
+            return (
+                SecurityClass::StructuralSafe,
+                ClassificationRule::StructuralCodeOrLedger,
+                Some(hit),
+            );
+        }
+        if let Some(hit) = match_exact(&tokens, &compact, STRUCTURAL_FLAG_EXACT) {
+            return (
+                SecurityClass::StructuralSafe,
+                ClassificationRule::StructuralMetadataFlag,
+                Some(hit),
+            );
+        }
+        evaluate_fallback(entity_name, field.field_type(), policy)
+    }
+
+    fn evaluate_fallback(
+        entity_name: &str,
+        field_type: FieldType,
+        policy: ClassificationPolicy,
+    ) -> (SecurityClass, ClassificationRule, Option<String>) {
+        match field_type {
+            FieldType::Boolean | FieldType::Enum => (
+                SecurityClass::StructuralSafe,
+                ClassificationRule::StructuralMetadataFlag,
+                None,
+            ),
+            FieldType::Date | FieldType::DateTime => (
+                SecurityClass::QuasiId,
+                ClassificationRule::QuasiIdentifierTemporalOrGeo,
+                None,
+            ),
+            FieldType::Binary => (
+                SecurityClass::DirectPii,
+                ClassificationRule::UnknownBinaryRedacted,
+                None,
+            ),
+            FieldType::Text | FieldType::String { .. } => {
+                if policy.fail_closed_unknown_strings || is_patient_or_hr_entity(entity_name) {
+                    (
+                        SecurityClass::FreeTextDanger,
+                        ClassificationRule::UnknownTextFailClosed,
+                        None,
+                    )
+                } else {
+                    (
+                        SecurityClass::QuasiId,
+                        ClassificationRule::UnknownNonTextConservative,
+                        None,
+                    )
+                }
+            }
+            FieldType::Integer | FieldType::Decimal | FieldType::Guid | FieldType::Unknown => (
+                SecurityClass::QuasiId,
+                ClassificationRule::UnknownNonTextConservative,
+                None,
+            ),
+        }
+    }
+
+    fn is_patient_or_hr_entity(entity_name: &str) -> bool {
+        let lower = entity_name.to_lowercase();
+        ["patient", "пациент", "employee", "сотрудник", "физлиц"]
+            .iter()
+            .any(|&needle| lower.contains(needle))
+    }
+
+    fn compact_alnum(input: &str) -> String {
+        input.chars().filter(|c| c.is_alphanumeric()).collect()
+    }
+
+    fn split_tokens(input: &str) -> Vec<String> {
+        let chars: Vec<char> = input.chars().collect();
+        let mut out = Vec::new();
+        let mut current = String::new();
+        for (idx, &ch) in chars.iter().enumerate() {
+            if !ch.is_alphanumeric() {
+                if !current.is_empty() {
+                    out.push(std::mem::take(&mut current));
+                }
+                continue;
+            }
+            let prev = idx.checked_sub(1).and_then(|i| chars.get(i).copied());
+            let next = chars.get(idx + 1).copied();
+            let camel_break = prev.is_some_and(char::is_lowercase) && ch.is_uppercase();
+            let acronym_break = prev.is_some_and(char::is_uppercase)
+                && ch.is_uppercase()
+                && next.is_some_and(char::is_lowercase);
+            if (camel_break || acronym_break) && !current.is_empty() {
+                out.push(std::mem::take(&mut current));
+            }
+            for lc in ch.to_lowercase() {
+                current.push(lc);
+            }
+        }
+        if !current.is_empty() {
+            out.push(current);
+        }
+        out
+    }
+
+    fn match_exact(tokens: &[String], compact: &str, needles: &[&str]) -> Option<String> {
+        for needle in needles {
+            let needle_compact = compact_alnum(needle);
+            if compact == needle_compact || tokens.iter().any(|t| t == needle) {
+                return Some((*needle).to_owned());
+            }
+        }
+        None
+    }
+
+    fn match_substr(raw_lower: &str, compact: &str, needles: &[&str]) -> Option<String> {
+        for needle in needles {
+            let needle_compact = compact_alnum(needle);
+            if raw_lower.contains(needle) || compact.contains(&needle_compact) {
+                return Some((*needle).to_owned());
+            }
+        }
+        None
+    }
+}
+
+fn to_pascal_case(needle: &str) -> String {
+    let mut out = String::new();
+    for part in needle.split('_') {
+        let mut chars = part.chars();
+        if let Some(first) = chars.next() {
+            for uc in first.to_uppercase() {
+                out.push(uc);
+            }
+            out.push_str(chars.as_str());
+        }
+    }
+    out
+}
+
+fn assert_matches_oracle(
+    entity_name: &str,
+    field_name: &str,
+    field_type: FieldType,
+    policy: ClassificationPolicy,
+) {
+    let field = FieldDescriptor::new(field_name, field_type, true).expect("valid descriptor");
+    let actual = classify_field(entity_name, &field, policy);
+    let expected = oracle_reference::evaluate(entity_name, &field, policy);
+    assert_eq!(
+        (actual.class, actual.rule, actual.matched_token),
+        expected,
+        "mismatch on entity={entity_name:?} field={field_name:?} type={field_type:?} policy={policy:?}"
+    );
+}
+
+#[test]
+fn compiled_matcher_matches_oracle_across_all_lexicons_and_forms() {
+    let policy = ClassificationPolicy::standard();
+    for lexicon in oracle_reference::ALL_LEXICONS {
+        for &needle in *lexicon {
+            let pascal = to_pascal_case(needle);
+            let upper = needle.to_uppercase();
+            let forms = [
+                needle.to_owned(),
+                pascal.clone(),
+                upper.clone(),
+                format!("prefix_{needle}_suffix"),
+                format!("{needle}-value"),
+                format!("field {needle} v2"),
+                format!("Поле{pascal}Значение"),
+                format!("Document_ПриемПациента_{pascal}_Доп"),
+                format!("mis_fhir_observation_{needle}_raw"),
+                format!("dbo_t_{upper}_col_v2"),
+            ];
+            for form in &forms {
+                assert_matches_oracle(
+                    "Catalog_General",
+                    form,
+                    FieldType::String { max_len: Some(128) },
+                    policy,
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn compiled_matcher_matches_oracle_on_conflicts_precedence_and_edge_cases() {
+    let conflict_fields = [
+        // DirectPii + Commercial / FreeText / Structural
+        "ИННКонтрагента",
+        "price_passport",
+        "salary_phone",
+        "sum_snils",
+        "комментарий_телефон",
+        "icd10_patient_name",
+        // Exact + Substr of the same tier
+        "паспорт",
+        "серияпаспорта",
+        "снилс",
+        "фио",
+        "passport",
+        "snils",
+        "пол_возраст",
+        "sex_gender",
+        // Reverse lexicon order for multiple Exact tokens
+        "fio_inn",
+        "inn_fio",
+        "taxpayer_oms_snils_инн",
+        "инн_snils_oms_taxpayer",
+        "vat_code_код",
+        "код_code_vat",
+        "sex_пол",
+        "пол_sex",
+        // Reverse lexicon order for multiple Substr tokens
+        "адрес_телефон",
+        "телефон_адрес",
+        "note_notes",
+        "notes_note",
+        "note_clinical_note_notes",
+        "мкб_мкб10",
+        "мкб10_мкб",
+        "icd_10",
+        "icd10",
+        "icd__10",
+        "amount_price",
+        "price_amount",
+        // Cross-tier Exact vs Substr priority traps
+        "sex_phone",
+        "пол_комментарий",
+        "код_цена",
+        "id_uom",
+        "status_price",
+        // Exact needle with underscore (`ref_key`) must NOT match as token `refkey`
+        "ref_key",
+        "Ref_Key",
+        "RefKey",
+        "refkey",
+        "other_ref_key",
+        "other_refkey",
+        "OtherRefKey",
+        // Acronym CamelCase boundaries
+        "HTTPServerID",
+        "XMLParserFIO",
+        "ODataINNNumber",
+        "СНИЛСКлиента",
+        // Unicode, punctuation-only, digits, and very long names
+        "Σ_unknown",
+        "fieldΣ",
+        "ΟΣ",
+        "İ_code",
+        "İnn",
+        "İD",
+        "straße_note",
+        "GROẞ",
+        "---",
+        "___",
+        "...",
+        "12345",
+        "unmatched_column_alpha_beta_gamma",
+        "НеизвестноеПолеБезКлючевыхСлов",
+    ];
+    let long_unmatched = "x_unmatched_segment_".repeat(30);
+    let long_tail_hit = format!("{}phone", "x_unmatched_segment_".repeat(25));
+
+    let policies = [
+        ClassificationPolicy::standard(),
+        ClassificationPolicy::high_compliance(),
+        ClassificationPolicy {
+            protect_commercial: false,
+            strict_drop_free_text: false,
+            fail_closed_unknown_strings: false,
+        },
+    ];
+    let entities = [
+        "Catalog_Nomenclature",
+        "PatientRecords",
+        "Справочник_Пациенты",
+        "hr_employee_card",
+        "Регистр_Сотрудники",
+        "ФизЛица",
+    ];
+    let field_types = [
+        FieldType::Boolean,
+        FieldType::Enum,
+        FieldType::Date,
+        FieldType::DateTime,
+        FieldType::Binary,
+        FieldType::Text,
+        FieldType::String { max_len: Some(64) },
+        FieldType::String { max_len: None },
+        FieldType::Integer,
+        FieldType::Decimal,
+        FieldType::Guid,
+        FieldType::Unknown,
+    ];
+
+    for policy in policies {
+        for name in conflict_fields
+            .iter()
+            .copied()
+            .chain([long_unmatched.as_str(), long_tail_hit.as_str()])
+        {
+            assert_matches_oracle(
+                "Catalog_Контрагенты",
+                name,
+                FieldType::String { max_len: Some(64) },
+                policy,
+            );
+        }
+        for entity in entities {
+            for field_type in field_types {
+                assert_matches_oracle(entity, "unmatched_custom_attr_42", field_type, policy);
+                assert_matches_oracle(entity, "НеизвестныйРеквизит42", field_type, policy);
+            }
+        }
+    }
+}
+
+#[test]
+fn stress_classifies_five_thousand_mixed_schema_fields_with_oracle_parity() {
+    let field_templates = [
+        ("unmatched_col", FieldType::String { max_len: Some(64) }),
+        ("ДопРеквизитУчета", FieldType::String { max_len: Some(128) }),
+        ("metric_bucket_v", FieldType::Integer),
+        ("ИННКонтрагента", FieldType::String { max_len: Some(12) }),
+        ("patient_name_ext", FieldType::String { max_len: Some(120) }),
+        ("КомментарийОператора", FieldType::Text),
+        ("ДатаДокумента", FieldType::DateTime),
+        ("СуммаДокумента", FieldType::Decimal),
+        ("icd_10_primary", FieldType::String { max_len: Some(16) }),
+        ("Ref_Key", FieldType::Guid),
+    ];
+    let sources = [
+        ("Document_Реализация", SchemaSource::OneCOData),
+        ("mis_fhir_observation", SchemaSource::MisFhir),
+        ("sql_ledger_fact", SchemaSource::SqlInformationSchema),
+    ];
+
+    let mut entities = Vec::with_capacity(50);
+    for entity_idx in 0usize..50 {
+        let (prefix, source) = sources[entity_idx % sources.len()];
+        let mut fields = Vec::with_capacity(100);
+        for field_idx in 0usize..100 {
+            let (base, field_type) =
+                field_templates[(entity_idx + field_idx) % field_templates.len()];
+            let name = if base == "Ref_Key" && field_idx.is_multiple_of(2) {
+                base.to_owned()
+            } else {
+                format!("{base}_{entity_idx}_{field_idx}")
+            };
+            fields.push(
+                FieldDescriptor::new(name, field_type, field_idx.is_multiple_of(3)).unwrap(),
+            );
+        }
+        entities.push(EntitySchema {
+            name: format!("{prefix}_{entity_idx}"),
+            source,
+            fields,
+        });
+    }
+
+    let policy = ClassificationPolicy::standard();
+    let report = classify_schema(&entities, policy);
+    assert_eq!(report.entity_count, 50);
+    assert_eq!(report.field_count, 5_000);
+    assert_eq!(report.classifications.len(), 5_000);
+    let total_counted: usize = report.counts_by_class.values().sum();
+    assert_eq!(total_counted, 5_000);
+
+    let mut actual_iter = report.classifications.iter().enumerate();
+    for entity in &entities {
+        for field in &entity.fields {
+            let (idx, actual) = actual_iter.next().expect("classification entry");
+            let expected = oracle_reference::evaluate(&entity.name, field, policy);
+            assert_eq!(
+                (actual.class, actual.rule, actual.matched_token.clone()),
+                expected,
+                "stress parity mismatch at index {idx} ({}.{})",
+                entity.name,
+                field.name()
+            );
+        }
+    }
+    assert!(actual_iter.next().is_none());
+}
