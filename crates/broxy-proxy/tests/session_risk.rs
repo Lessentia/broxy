@@ -239,3 +239,166 @@ fn same_scope_listeners_share_risk_and_burn() -> Result {
     assert_eq!(harness.count(), 2);
     Ok(())
 }
+
+#[test]
+fn access_or_try_init_calls_make_salt_once_per_live_namespace_and_reinitializes_on_burn_or_ttl()
+-> Result {
+    use broxy_proxy::domain::session_risk::{SessionRiskConfig, SessionRiskTable, Verdict};
+
+    let mut table = SessionRiskTable::new(2usize.try_into()?, 50, SessionRiskConfig::default());
+    let mut salt_calls = 0usize;
+
+    for tick in 0..100u64 {
+        let acc = table.access_or_try_init(
+            10,
+            tick,
+            || -> std::result::Result<[u8; 32], &'static str> {
+                salt_calls = salt_calls.saturating_add(1);
+                Ok([7; 32])
+            },
+        )??;
+        assert_eq!(acc.observe_turn("user", "фельдшер"), Verdict::Normal);
+    }
+    assert_eq!(salt_calls, 1);
+    let live = table.summary(10, 99).ok_or("missing live namespace")?;
+    assert_eq!((live.cumulative_bits, live.unique_turns), (9, 1));
+
+    // After burn, make_salt MUST be invoked again and state MUST be reset.
+    table.burn(10);
+    for tick in 100..110u64 {
+        let acc = table.access_or_try_init(
+            10,
+            tick,
+            || -> std::result::Result<[u8; 32], &'static str> {
+                salt_calls = salt_calls.saturating_add(1);
+                Ok([8; 32])
+            },
+        )??;
+        if tick == 100 {
+            assert_eq!(acc.summary().cumulative_bits, 0);
+        }
+        assert_eq!(acc.observe_turn("user", "Москва"), Verdict::Normal);
+    }
+    assert_eq!(salt_calls, 2);
+    assert_eq!(
+        table
+            .summary(10, 109)
+            .ok_or("missing post-burn")?
+            .cumulative_bits,
+        6
+    );
+
+    // After TTL expiry (last expires = 109 + 50 = 159 <= 159), make_salt MUST be invoked again.
+    let acc = table.access_or_try_init(
+        10,
+        159,
+        || -> std::result::Result<[u8; 32], &'static str> {
+            salt_calls = salt_calls.saturating_add(1);
+            Ok([9; 32])
+        },
+    )??;
+    assert_eq!(salt_calls, 3);
+    assert_eq!(acc.summary().cumulative_bits, 0);
+
+    // Fill capacity (2) with namespace 20 and verify error paths never evict live namespaces.
+    let _ = table.access_or_try_init(
+        20,
+        159,
+        || -> std::result::Result<[u8; 32], &'static str> {
+            salt_calls = salt_calls.saturating_add(1);
+            Ok([10; 32])
+        },
+    )??;
+    assert_eq!(salt_calls, 4);
+
+    assert!(
+        table
+            .access_or_try_init(
+                30,
+                159,
+                || -> std::result::Result<[u8; 32], &'static str> { Err("entropy unavailable") }
+            )
+            .is_err()
+    );
+    assert!(
+        table
+            .access_or_try_init(
+                30,
+                159,
+                || -> std::result::Result<[u8; 32], &'static str> { Ok([0; 32]) }
+            )?
+            .is_err()
+    );
+    assert!(table.summary(10, 159).is_some());
+    assert!(table.summary(20, 159).is_some());
+
+    // Live namespace must never invoke make_salt even when make_salt would fail.
+    let _ = table.access_or_try_init(
+        20,
+        159,
+        || -> std::result::Result<[u8; 32], &'static str> {
+            Err("must not run for live namespace")
+        },
+    )??;
+    assert_eq!(salt_calls, 4);
+    Ok(())
+}
+
+#[test]
+fn turn_index_tracks_1024_unique_turns_replays_and_latches_saturated_on_1025th() -> Result {
+    use broxy_proxy::domain::session_risk::{
+        MAX_TURNS, RiskSummary, SessionRiskAccumulator, SessionRiskConfig, Verdict,
+    };
+
+    let mut acc = SessionRiskAccumulator::new([42; 32], SessionRiskConfig::default())?;
+    assert_eq!(acc.observe_turn("user", "Москва"), Verdict::Normal);
+    assert_eq!(acc.observe_turn("user", "село"), Verdict::Normal);
+    for i in 2..MAX_TURNS {
+        assert_eq!(
+            acc.observe_turn("user", &format!("нейтральное сообщение #{i}")),
+            Verdict::Normal
+        );
+    }
+
+    let expected_at_cap = RiskSummary {
+        verdict: Verdict::Normal,
+        cumulative_bits: 10,
+        distinct_categories: 1,
+        unique_turns: MAX_TURNS,
+        unique_attributes: 2,
+    };
+    assert_eq!(acc.summary(), expected_at_cap);
+
+    // Every seen turn (and whitespace/role-case normalized replays) must hit the O(1) index
+    // without consuming capacity or triggering Saturated.
+    assert_eq!(acc.observe_turn("  USER ", "  Москва  "), Verdict::Normal);
+    assert_eq!(acc.observe_turn("User", "\tсело\n"), Verdict::Normal);
+    for i in 2..MAX_TURNS {
+        assert_eq!(
+            acc.observe_turn("user", &format!("  нейтральное   сообщение  #{i}  ")),
+            Verdict::Normal
+        );
+    }
+    assert_eq!(acc.observe_turn("user", "   \t\n  "), Verdict::Normal);
+    assert_eq!(acc.summary(), expected_at_cap);
+
+    // The 1025th distinct turn MUST latch Saturated and preserve prior counters.
+    assert_eq!(
+        acc.observe_turn("user", "уникальный ход #1025"),
+        Verdict::Saturated
+    );
+    let expected_saturated = RiskSummary {
+        verdict: Verdict::Saturated,
+        ..expected_at_cap
+    };
+    assert_eq!(acc.summary(), expected_saturated);
+
+    // Replays after Saturated remain latched as Saturated.
+    assert_eq!(acc.observe_turn("user", "Москва"), Verdict::Saturated);
+    assert_eq!(
+        acc.observe_turn("user", "нейтральное сообщение #2"),
+        Verdict::Saturated
+    );
+    assert_eq!(acc.summary(), expected_saturated);
+    Ok(())
+}

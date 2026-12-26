@@ -4,11 +4,27 @@
 use zeroize::Zeroize;
 
 use crate::domain::error::ProxyError;
-use crate::domain::session_alias::{MAX_SESSION_ALIASES, parse_bounded_alias_at};
+use crate::domain::session_alias::MAX_SESSION_ALIASES;
 
 use super::VisualAlias;
 use super::stream::VisualSseRestorer;
-use super::text::restore_display_json_bytes;
+use super::text::{find_alias_at, restore_display_json_bytes, scan_clean_prefix};
+
+pub(super) trait AliasEntry {
+    fn pair(&self) -> (&str, &str);
+}
+
+impl AliasEntry for VisualAlias {
+    fn pair(&self) -> (&str, &str) {
+        (self.placeholder.as_str(), self.original.as_str())
+    }
+}
+
+impl AliasEntry for (&str, &str) {
+    fn pair(&self) -> (&str, &str) {
+        *self
+    }
+}
 
 /// Standard RFC 4648 base64 encoder (zero dependencies).
 #[must_use]
@@ -117,31 +133,53 @@ pub fn restore_visual_aliases(text: &str, aliases: &[(&str, &str)]) -> String {
     if aliases.is_empty() || text.is_empty() {
         return text.to_owned();
     }
+    let (mask, max_len) = build_mask_and_max(aliases.iter().map(|&(ph, _)| ph));
+    if max_len == 0 || scan_clean_prefix(text.as_bytes(), &mask) == text.len() {
+        return text.to_owned();
+    }
     let mut ordered: Vec<(&str, &str)> = aliases.to_vec();
     ordered.sort_by_key(|(ph, _)| std::cmp::Reverse(ph.len()));
+    restore_ordered_with_mask(text, &ordered, &mask)
+}
 
+fn build_mask_and_max<'a>(placeholders: impl Iterator<Item = &'a str>) -> ([u64; 4], usize) {
+    let mut mask = [0u64; 4];
+    let mut max_len = 0usize;
+    for ph in placeholders {
+        if let Some(&first) = ph.as_bytes().first() {
+            if let Some(slot) = mask.get_mut(usize::from(first >> 6)) {
+                *slot |= 1u64 << u32::from(first & 63);
+            }
+            max_len = max_len.max(ph.len());
+        }
+    }
+    (mask, max_len)
+}
+
+fn restore_ordered_with_mask<T: AliasEntry>(text: &str, ordered: &[T], mask: &[u64; 4]) -> String {
     let mut out = String::with_capacity(text.len());
     let mut pos = 0usize;
     while let Some(rest) = text.get(pos..) {
         if rest.is_empty() {
             break;
         }
-        let matched = ordered.iter().find(|&&(ph, _)| {
-            if ph.is_empty() || !rest.starts_with(ph) {
-                return false;
-            }
-            if ph.starts_with('@') {
-                parse_bounded_alias_at(text, pos).is_some_and(|(len, _, _)| len == ph.len())
-            } else {
-                true
-            }
-        });
-        if let Some(&(ph, orig)) = matched {
+        let clean_len = scan_clean_prefix(rest.as_bytes(), mask);
+        if clean_len > 0
+            && let Some(clean) = rest.get(..clean_len)
+        {
+            out.push_str(clean);
+            pos = pos.saturating_add(clean.len());
+            continue;
+        }
+        let Some(&first) = rest.as_bytes().first() else {
+            break;
+        };
+        if let Some((ph, orig)) = find_alias_at(text, pos, rest, first, true, ordered) {
             out.push_str(orig);
-            pos += ph.len();
+            pos = pos.saturating_add(ph.len());
         } else if let Some(ch) = rest.chars().next() {
             out.push(ch);
-            pos += ch.len_utf8();
+            pos = pos.saturating_add(ch.len_utf8());
         } else {
             break;
         }
@@ -154,6 +192,8 @@ pub fn restore_visual_aliases(text: &str, aliases: &[(&str, &str)]) -> String {
 #[derive(Default)]
 pub struct VisualReplyContext {
     aliases: Vec<VisualAlias>,
+    first_byte_mask: [u64; 4],
+    max_placeholder_len: usize,
 }
 
 impl std::fmt::Debug for VisualReplyContext {
@@ -174,6 +214,8 @@ impl Drop for VisualReplyContext {
             }
         }
         self.aliases.clear();
+        self.first_byte_mask.zeroize();
+        self.max_placeholder_len.zeroize();
     }
 }
 
@@ -181,7 +223,13 @@ impl VisualReplyContext {
     /// Creates a request-scoped reply context from validated aliases.
     #[must_use]
     pub fn from_aliases(aliases: Vec<VisualAlias>) -> Self {
-        Self { aliases }
+        let mut ctx = Self {
+            aliases,
+            first_byte_mask: [0; 4],
+            max_placeholder_len: 0,
+        };
+        ctx.reindex();
+        ctx
     }
 
     #[must_use]
@@ -197,6 +245,8 @@ impl VisualReplyContext {
     /// Merges validated visual aliases for a single outbound request, enforcing capacity and
     /// rejecting conflicting mappings for the same placeholder fail-closed.
     pub fn extend_checked(&mut self, incoming: Vec<VisualAlias>) -> Result<(), &'static str> {
+        let mut added = false;
+        let mut err = None;
         for alias in incoming {
             if let Some(existing) = self
                 .aliases
@@ -204,33 +254,60 @@ impl VisualReplyContext {
                 .find(|a| a.placeholder == alias.placeholder)
             {
                 if existing.original != alias.original {
-                    return Err("conflicting visual alias placeholder within request");
+                    err = Some("conflicting visual alias placeholder within request");
+                    break;
                 }
                 continue;
             }
             if self.aliases.len() >= MAX_SESSION_ALIASES {
-                return Err("visual alias request capacity exceeded");
+                err = Some("visual alias request capacity exceeded");
+                break;
             }
             self.aliases.push(alias);
+            added = true;
         }
-        Ok(())
+        if added {
+            self.reindex();
+        }
+        match err {
+            Some(reason) => Err(reason),
+            None => Ok(()),
+        }
     }
 
-    pub(super) fn alias_pairs(&self) -> Vec<(&str, &str)> {
+    fn reindex(&mut self) {
         self.aliases
-            .iter()
-            .map(|a| (a.placeholder.as_str(), a.original.as_str()))
-            .collect()
+            .sort_by_key(|a| std::cmp::Reverse(a.placeholder.len()));
+        let (mask, max_len) =
+            build_mask_and_max(self.aliases.iter().map(|a| a.placeholder.as_str()));
+        self.first_byte_mask = mask;
+        self.max_placeholder_len = max_len;
+    }
+
+    pub(super) fn aliases(&self) -> &[VisualAlias] {
+        &self.aliases
+    }
+
+    pub(super) fn first_byte_mask(&self) -> &[u64; 4] {
+        &self.first_byte_mask
+    }
+
+    pub(super) fn max_placeholder_len(&self) -> usize {
+        self.max_placeholder_len
+    }
+
+    pub(super) fn might_match(&self, text: &str) -> bool {
+        self.max_placeholder_len > 0
+            && scan_clean_prefix(text.as_bytes(), &self.first_byte_mask) < text.len()
     }
 
     /// Restores visual placeholders (`[V<16hex>_<n>]`, etc.) inside one UTF-8 string.
     #[must_use]
     pub fn restore_text(&self, text: &str) -> String {
-        if self.aliases.is_empty() || text.is_empty() {
+        if self.aliases.is_empty() || text.is_empty() || !self.might_match(text) {
             return text.to_owned();
         }
-        let pairs = self.alias_pairs();
-        restore_visual_aliases(text, &pairs)
+        restore_ordered_with_mask(text, &self.aliases, &self.first_byte_mask)
     }
 
     /// Restores visual placeholders ONLY inside display text fields of a JSON response,

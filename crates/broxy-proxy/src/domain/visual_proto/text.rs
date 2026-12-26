@@ -6,7 +6,60 @@ use crate::domain::guard_json;
 use crate::domain::json_node::JsonNode;
 use crate::domain::session_alias::{is_left_boundary_byte, parse_bounded_alias_at};
 
-use super::VisualReplyContext;
+use super::codec::AliasEntry;
+use super::{VisualAlias, VisualReplyContext};
+
+/// Scans leading bytes not present in `mask`. Because `mask` only contains first bytes of valid
+/// UTF-8 placeholders (never `0x80..=0xBF`), the returned byte count is always a char boundary.
+pub(super) fn scan_clean_prefix(bytes: &[u8], mask: &[u64; 4]) -> usize {
+    let mut len = 0usize;
+    for &b in bytes {
+        let hit = mask
+            .get(usize::from(b >> 6))
+            .is_some_and(|&slot| (slot & (1u64 << u32::from(b & 63))) != 0);
+        if hit {
+            break;
+        }
+        len = len.saturating_add(1);
+    }
+    len
+}
+
+pub(super) fn find_alias_at<'a, T: AliasEntry>(
+    buf: &str,
+    pos: usize,
+    rest: &str,
+    first: u8,
+    left_ok: bool,
+    ordered: &'a [T],
+) -> Option<(&'a str, &'a str)> {
+    let required_len = if first == b'@' {
+        if !left_ok {
+            return None;
+        }
+        let (len, _, _) = parse_bounded_alias_at(buf, pos)?;
+        Some(len)
+    } else {
+        None
+    };
+    for item in ordered {
+        let (ph, orig) = item.pair();
+        if let Some(len) = required_len {
+            if ph.len() < len {
+                break;
+            }
+            if ph.len() != len {
+                continue;
+            }
+        } else if ph.len() > rest.len() {
+            continue;
+        }
+        if ph.as_bytes().first() == Some(&first) && rest.starts_with(ph) {
+            return Some((ph, orig));
+        }
+    }
+    None
+}
 
 /// Per-slot incremental visual placeholder restorer holding partial token prefixes across deltas.
 #[derive(Default)]
@@ -19,14 +72,14 @@ impl VisualTextStream {
     /// Pushes one display-text delta and returns the maximal safe restored prefix.
     #[must_use]
     pub fn push(&mut self, chunk: &str, ctx: &VisualReplyContext) -> String {
-        if ctx.is_empty() {
+        if chunk.is_empty() {
+            return String::new();
+        }
+        if ctx.is_empty() || (self.pending.is_empty() && !ctx.might_match(chunk)) {
             if let Some(&b) = chunk.as_bytes().last() {
                 self.prev_byte = Some(b);
             }
             return chunk.to_owned();
-        }
-        if chunk.is_empty() {
-            return String::new();
         }
         self.pending.push_str(chunk);
         self.drain_ready(ctx, false)
@@ -48,54 +101,62 @@ impl VisualTextStream {
         self.drain_ready(ctx, true)
     }
 
-    fn drain_ready(&mut self, ctx: &VisualReplyContext, eof: bool) -> String {
-        let mut ordered = ctx.alias_pairs();
-        ordered.sort_by_key(|(ph, _)| std::cmp::Reverse(ph.len()));
+    fn left_boundary_ok(&self, pos: usize) -> bool {
+        if pos == 0 {
+            self.prev_byte.is_none_or(is_left_boundary_byte)
+        } else {
+            self.pending
+                .as_bytes()
+                .get(pos.saturating_sub(1))
+                .copied()
+                .is_none_or(is_left_boundary_byte)
+        }
+    }
 
+    fn drain_ready(&mut self, ctx: &VisualReplyContext, eof: bool) -> String {
+        let aliases = ctx.aliases();
+        let mask = ctx.first_byte_mask();
+        let max_len = ctx.max_placeholder_len();
         let mut out = String::with_capacity(self.pending.len());
         let mut pos = 0usize;
         while let Some(rest) = self.pending.get(pos..) {
             if rest.is_empty() {
                 break;
             }
-            let left_ok = if pos == 0 {
-                self.prev_byte.is_none_or(is_left_boundary_byte)
-            } else {
-                self.pending
-                    .as_bytes()
-                    .get(pos.saturating_sub(1))
-                    .copied()
-                    .is_none_or(is_left_boundary_byte)
+            let clean_len = scan_clean_prefix(rest.as_bytes(), mask);
+            if clean_len > 0
+                && let Some(clean) = rest.get(..clean_len)
+            {
+                out.push_str(clean);
+                if let Some(&b) = clean.as_bytes().last() {
+                    self.prev_byte = Some(b);
+                }
+                pos = pos.saturating_add(clean.len());
+                continue;
+            }
+            let Some(&first) = rest.as_bytes().first() else {
+                break;
             };
-            if !eof && should_wait_for_more(&ordered, rest, left_ok) {
+            let left_ok = self.left_boundary_ok(pos);
+            if !eof && rest.len() <= max_len && should_wait_for_more(aliases, first, rest, left_ok)
+            {
                 break;
             }
-            let matched = ordered.iter().find(|&&(ph, _)| {
-                if ph.is_empty() || !rest.starts_with(ph) {
-                    return false;
-                }
-                if ph.starts_with('@') {
-                    left_ok
-                        && parse_bounded_alias_at(&self.pending, pos)
-                            .is_some_and(|(len, _, _)| len == ph.len())
-                } else {
-                    true
-                }
-            });
-            if let Some(&(ph, orig)) = matched {
+            if let Some((ph, orig)) =
+                find_alias_at(&self.pending, pos, rest, first, left_ok, aliases)
+            {
                 out.push_str(orig);
                 if let Some(&b) = orig.as_bytes().last() {
                     self.prev_byte = Some(b);
                 }
                 pos = pos.saturating_add(ph.len());
             } else if let Some(ch) = rest.chars().next() {
+                let len = ch.len_utf8();
                 out.push(ch);
-                let mut utf8 = [0u8; 4];
-                let enc = ch.encode_utf8(&mut utf8);
-                if let Some(&b) = enc.as_bytes().last() {
+                if let Some(&b) = rest.as_bytes().get(len.saturating_sub(1)) {
                     self.prev_byte = Some(b);
                 }
-                pos = pos.saturating_add(ch.len_utf8());
+                pos = pos.saturating_add(len);
             } else {
                 break;
             }
@@ -105,19 +166,26 @@ impl VisualTextStream {
     }
 }
 
-fn should_wait_for_more(ordered: &[(&str, &str)], rest: &str, left_ok: bool) -> bool {
-    ordered.iter().any(|&(ph, _)| {
-        if ph.is_empty() {
-            return false;
+fn should_wait_for_more(aliases: &[VisualAlias], first: u8, rest: &str, left_ok: bool) -> bool {
+    let at_alias = first == b'@';
+    if at_alias && !left_ok {
+        return false;
+    }
+    for alias in aliases {
+        let ph = alias.placeholder.as_str();
+        if ph.len() < rest.len() {
+            break;
         }
-        let at_alias = ph.starts_with('@');
-        if at_alias && !left_ok {
-            return false;
+        if ph.as_bytes().first() != Some(&first) {
+            continue;
         }
         let is_proper_prefix = ph.len() > rest.len() && ph.starts_with(rest);
         let at_needs_right_boundary = at_alias && rest == ph;
-        is_proper_prefix || at_needs_right_boundary
-    })
+        if is_proper_prefix || at_needs_right_boundary {
+            return true;
+        }
+    }
+    false
 }
 
 /// Restores visual aliases ONLY inside display text fields of a buffered JSON model response,
@@ -254,6 +322,9 @@ pub(super) fn restore_content_node(node: &mut JsonNode, ctx: &VisualReplyContext
 }
 
 fn restore_str_in_place(s: &mut String, ctx: &VisualReplyContext) -> bool {
+    if !ctx.might_match(s) {
+        return false;
+    }
     let next = ctx.restore_text(s);
     if next != *s {
         *s = next;

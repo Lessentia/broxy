@@ -59,6 +59,21 @@ impl SessionRiskTable {
         now: u64,
         fresh_salt: [u8; 32],
     ) -> Result<&mut SessionRiskAccumulator, &'static str> {
+        match self.access_or_try_init::<std::convert::Infallible>(namespace, now, || Ok(fresh_salt))
+        {
+            Ok(res) => res,
+            Err(never) => match never {},
+        }
+    }
+
+    /// Time is monotonic. Invokes `make_salt` only when initializing a missing or expired
+    /// namespace, validating the key before evicting any live entry.
+    pub fn access_or_try_init<E>(
+        &mut self,
+        namespace: u32,
+        now: u64,
+        make_salt: impl FnOnce() -> Result<[u8; 32], E>,
+    ) -> Result<Result<&mut SessionRiskAccumulator, &'static str>, E> {
         self.sweep(now);
         let existing = self
             .entries
@@ -67,7 +82,13 @@ impl SessionRiskTable {
             .and_then(|pos| self.entries.remove(pos));
         let risk = match existing {
             Some(entry) => entry.risk,
-            None => SessionRiskAccumulator::new(fresh_salt, self.config)?,
+            None => {
+                let fresh_salt = make_salt()?;
+                match SessionRiskAccumulator::new(fresh_salt, self.config) {
+                    Ok(acc) => acc,
+                    Err(reason) => return Ok(Err(reason)),
+                }
+            }
         };
         if self.entries.len() >= self.capacity.get() {
             self.entries.pop_front();
@@ -77,9 +98,10 @@ impl SessionRiskTable {
             expires: now.saturating_add(self.ttl_ms),
             risk,
         });
-        self.entries
+        Ok(self
+            .entries
             .back_mut()
             .map(|entry| &mut entry.risk)
-            .ok_or("missing session risk entry")
+            .ok_or("missing session risk entry"))
     }
 }

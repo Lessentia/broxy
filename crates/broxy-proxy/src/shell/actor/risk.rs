@@ -48,20 +48,16 @@ impl Sessions {
         now: u64,
         turns: Vec<Turn>,
     ) -> Result<Verdict, ProxyError> {
-        let mut salt = Zeroizing::new([0; 32]);
-        SystemRandom::new().fill(salt.as_mut()).map_err(|_| {
-            ProxyError::ServiceUnavailable("session risk entropy unavailable".into())
-        })?;
         let acc = self
             .risk
-            .access(namespace, now, *salt)
+            .access_or_try_init(namespace, now, || -> Result<[u8; 32], ProxyError> {
+                let mut salt = Zeroizing::new([0; 32]);
+                SystemRandom::new().fill(salt.as_mut()).map_err(|_| {
+                    ProxyError::ServiceUnavailable("session risk entropy unavailable".into())
+                })?;
+                Ok(*salt)
+            })?
             .map_err(|reason| ProxyError::ServiceUnavailable(reason.into()))?;
-        for turn in turns {
-            let verdict = acc.observe_turn(&turn.role, &turn.text);
-            if verdict != Verdict::Normal {
-                return Ok(verdict);
-            }
-        }
-        Ok(acc.summary().verdict)
+        Ok(acc.observe_batch(&turns))
     }
 }

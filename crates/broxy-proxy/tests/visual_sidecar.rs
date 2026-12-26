@@ -353,3 +353,336 @@ fn post_json(addr: SocketAddr, body: &str) -> std::io::Result<String> {
     let _ = s.read_to_end(&mut out)?;
     Ok(String::from_utf8_lossy(&out).to_string())
 }
+
+fn oracle_left_boundary(b: u8) -> bool {
+    !(b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-' | b'@' | 0x80..=0xFF))
+}
+
+fn oracle_right_boundary(b: u8) -> bool {
+    !(b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-' | 0x80..=0xFF))
+}
+
+fn oracle_bounded_at_len(text: &str, start: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    if start > 0 && !oracle_left_boundary(*bytes.get(start.saturating_sub(1))?) {
+        return None;
+    }
+    let rest = text.get(start.saturating_add(1)..)?;
+    let prefix = rest.chars().next()?;
+    if !matches!(prefix, 'O' | 'I' | 'P' | 'M' | 'A' | 'H') {
+        return None;
+    }
+    let after = rest.get(prefix.len_utf8()..)?;
+    let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+    if digits == 0 {
+        return None;
+    }
+    let total = 1usize
+        .saturating_add(prefix.len_utf8())
+        .saturating_add(digits);
+    if let Some(&next_b) = bytes.get(start.saturating_add(total))
+        && !oracle_right_boundary(next_b)
+    {
+        return None;
+    }
+    Some(total)
+}
+
+fn reference_restore_visual_aliases(text: &str, aliases: &[(&str, &str)]) -> String {
+    let mut ordered = aliases.to_vec();
+    ordered.sort_by_key(|(ph, _)| std::cmp::Reverse(ph.len()));
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0usize;
+    while let Some(rest) = text.get(pos..) {
+        if rest.is_empty() {
+            break;
+        }
+        let matched = ordered.iter().find(|&&(ph, _)| {
+            if ph.is_empty() || !rest.starts_with(ph) {
+                return false;
+            }
+            if ph.starts_with('@') {
+                oracle_bounded_at_len(text, pos) == Some(ph.len())
+            } else {
+                true
+            }
+        });
+        if let Some(&(ph, orig)) = matched {
+            out.push_str(orig);
+            pos = pos.saturating_add(ph.len());
+        } else if let Some(ch) = rest.chars().next() {
+            out.push(ch);
+            pos = pos.saturating_add(ch.len_utf8());
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+fn build_256_visual_aliases() -> Vec<VisualAlias> {
+    let mut aliases = Vec::with_capacity(256);
+    for i in 1..=32usize {
+        let original = if i == 32 {
+            "См. @O1 и [Vdeadbeef01234567_1]".to_owned()
+        } else {
+            format!("ООО Орг-{i}")
+        };
+        aliases.push(VisualAlias {
+            placeholder: format!("@O{i}"),
+            original,
+            kind: Some("org".into()),
+        });
+    }
+    for i in 1..=32usize {
+        aliases.push(VisualAlias {
+            placeholder: format!("@P{i}"),
+            original: format!("Персона №{i}"),
+            kind: Some("person".into()),
+        });
+    }
+    for i in 1..=64usize {
+        aliases.push(VisualAlias {
+            placeholder: format!("[Vdeadbeef01234567_{i}]"),
+            original: format!("Скан-Блок-{i}"),
+            kind: Some("visual".into()),
+        });
+    }
+    for i in 1..=64usize {
+        aliases.push(VisualAlias {
+            placeholder: format!("$реквизиты_{i}"),
+            original: format!("ИНН 7707083{i:03}"),
+            kind: Some("requisites".into()),
+        });
+    }
+    for i in 1..=16usize {
+        aliases.push(VisualAlias {
+            placeholder: format!("ФИО_{i}"),
+            original: format!("Иванов И.{i}."),
+            kind: Some("fio".into()),
+        });
+    }
+    for i in 1..=16usize {
+        aliases.push(VisualAlias {
+            placeholder: format!("Организация_{i}"),
+            original: format!("АО «Вектор-{i}»"),
+            kind: Some("org_ru".into()),
+        });
+    }
+    for (ph, orig) in [
+        ("TOK_A", "ШОРТ_A"),
+        ("TOK_AB", "СРЕД_AB"),
+        ("TOK_ABC", "ДЛИН_ABC"),
+        ("TOK_ABCD", "МАКС_ABCD"),
+        ("TOK_ABCE", "МАКС_ABCE"),
+    ] {
+        aliases.push(VisualAlias {
+            placeholder: ph.into(),
+            original: orig.into(),
+            kind: Some("prefix".into()),
+        });
+    }
+    for i in 1..=27usize {
+        aliases.push(VisualAlias {
+            placeholder: format!("TOK_SHARED_{i}"),
+            original: format!("ОБЩИЙ_{i}"),
+            kind: Some("prefix".into()),
+        });
+    }
+    assert_eq!(aliases.len(), 256);
+    aliases
+}
+
+fn stream_in_char_chunks(
+    text: &str,
+    ctx: &broxy_proxy::VisualReplyContext,
+    sizes: &[usize],
+) -> String {
+    let mut stream = broxy_proxy::VisualTextStream::default();
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    let mut step = 0usize;
+    loop {
+        let want = sizes.get(step % sizes.len().max(1)).copied().unwrap_or(1);
+        let mut chunk = String::new();
+        for _ in 0..want {
+            if let Some(ch) = chars.next() {
+                chunk.push(ch);
+            } else {
+                break;
+            }
+        }
+        if chunk.is_empty() {
+            break;
+        }
+        out.push_str(&stream.push(&chunk, ctx));
+        step = step.saturating_add(1);
+    }
+    out.push_str(&stream.flush(ctx));
+    out
+}
+
+#[test]
+fn visual_proto_fast_path_matches_oracle_on_256_aliases_and_all_boundaries()
+-> Result<(), Box<dyn std::error::Error>> {
+    use broxy_proxy::{VisualReplyContext, VisualSseRestorer, VisualTextStream};
+
+    let aliases = build_256_visual_aliases();
+    let pair_refs: Vec<(&str, &str)> = aliases
+        .iter()
+        .map(|a| (a.placeholder.as_str(), a.original.as_str()))
+        .collect();
+    let ctx = VisualReplyContext::from_aliases(aliases.clone());
+    assert_eq!(ctx.len(), 256);
+
+    // Build via chunked extend_checked and confirm fail-closed conflict rejection.
+    let mut extended = VisualReplyContext::default();
+    for batch in aliases.chunks(64) {
+        extended.extend_checked(batch.to_vec())?;
+    }
+    if let Some(first_alias) = aliases.first() {
+        extended.extend_checked(vec![first_alias.clone()])?;
+    }
+    assert!(
+        extended
+            .extend_checked(vec![VisualAlias {
+                placeholder: "@O1".into(),
+                original: "КОНФЛИКТ".into(),
+                kind: None,
+            }])
+            .is_err()
+    );
+    assert_eq!(extended.len(), 256);
+
+    let blocked_email = format!("{}@O1.{}", "abc", "example");
+    let boundary_case =
+        format!("{blocked_email} user@O1 @O1.example @O1-tail @O1_tail текст@O1 @O1текст");
+    let cases = [
+        "@O1",
+        boundary_case.as_str(),
+        "(@O1) \"@O10\" [@O20], @P1; @P10! @O32 и @O1@O2",
+        "[Vdeadbeef01234567_1] / [Vdeadbeef01234567_10] / [Vdeadbeef01234567_64]",
+        "$реквизиты_1 и $реквизиты_10 и $реквизиты_64",
+        "Фонд Окно Привет ФИО_1 ФИО_10 Организация_1 Организация_16 Акт",
+        "TOK_A TOK_AB TOK_ABC TOK_ABCD TOK_ABCE TOK_ABX TOK_SHARED_1 TOK_SHARED_10",
+        "хвост [Vdeadbeef012345",
+        "хвост $реквизит",
+        "хвост ФИО_",
+        "хвост @O",
+        "хвост @O1",
+        "хвост abc@O1",
+        "хвост TOK_AB",
+        "чистый текст без единого плейсхолдера 1234567890",
+    ];
+
+    for text in cases {
+        let expected = reference_restore_visual_aliases(text, &pair_refs);
+        assert_eq!(restore_visual_aliases(text, &pair_refs), expected, "{text}");
+        assert_eq!(ctx.restore_text(text), expected, "{text}");
+        assert_eq!(extended.restore_text(text), expected, "{text}");
+        for pattern in [
+            &[1usize][..],
+            &[2][..],
+            &[3][..],
+            &[1, 2, 5, 1, 7, 3][..],
+            &[11, 1, 4, 19][..],
+        ] {
+            assert_eq!(
+                stream_in_char_chunks(text, &ctx, pattern),
+                expected,
+                "stream mismatch on {text:?} with pattern {pattern:?}"
+            );
+        }
+    }
+
+    // Verify clean fast-path prev_byte tracking across chunk boundary for `@O1`.
+    let mut blocked_stream = VisualTextStream::default();
+    let mut blocked_out = blocked_stream.push("cleanword", &ctx);
+    blocked_out.push_str(&blocked_stream.push("@O1 ", &ctx));
+    blocked_out.push_str(&blocked_stream.flush(&ctx));
+    assert_eq!(blocked_out, "cleanword@O1 ");
+
+    let mut allowed_stream = VisualTextStream::default();
+    let mut allowed_out = allowed_stream.push("cleanword ", &ctx);
+    allowed_out.push_str(&allowed_stream.push("@O1 ", &ctx));
+    allowed_out.push_str(&allowed_stream.flush(&ctx));
+    assert_eq!(allowed_out, "cleanword ООО Орг-1 ");
+
+    // Verify 1-byte raw SSE wire chunking with split `@O10` and Cyrillic prefix `ФИО_10`.
+    let sse = format!(
+        "data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"Сверка @O\"}}}}]}}\n\n\
+         data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"10 и ФИ\"}}}}]}}\n\n\
+         data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"О_10 {blocked_email}\"}}}}]}}\n\n\
+         data: [DONE]\n\n"
+    );
+    let mut restorer = VisualSseRestorer::new(64 * 1024);
+    let mut wire_out = Vec::new();
+    for &b in sse.as_bytes() {
+        wire_out.extend_from_slice(&restorer.push_bytes(&[b], &ctx)?);
+    }
+    wire_out.extend_from_slice(&restorer.flush(&ctx)?);
+    let wire_text = String::from_utf8(wire_out)?;
+    assert!(wire_text.contains("ООО Орг-10"), "{wire_text}");
+    assert!(wire_text.contains("Иванов И.10."), "{wire_text}");
+    assert!(wire_text.contains(&blocked_email), "{wire_text}");
+
+    // Empty placeholder in context must remain harmless.
+    let empty_ph_ctx = VisualReplyContext::from_aliases(vec![
+        VisualAlias {
+            placeholder: String::new(),
+            original: "NEVER".into(),
+            kind: None,
+        },
+        VisualAlias {
+            placeholder: "@O1".into(),
+            original: "ООО Орг-1".into(),
+            kind: None,
+        },
+    ]);
+    assert_eq!(empty_ph_ctx.restore_text("ok @O1"), "ok ООО Орг-1");
+    assert_eq!(
+        stream_in_char_chunks("ok @O1", &empty_ph_ctx, &[1]),
+        "ok ООО Орг-1"
+    );
+    Ok(())
+}
+
+#[test]
+fn visual_proto_stress_256_aliases_100kib_text() {
+    use broxy_proxy::VisualReplyContext;
+
+    let aliases = build_256_visual_aliases();
+    let pair_refs: Vec<(&str, &str)> = aliases
+        .iter()
+        .map(|a| (a.placeholder.as_str(), a.original.as_str()))
+        .collect();
+    let ctx = VisualReplyContext::from_aliases(aliases);
+
+    let mut input = String::with_capacity(112 * 1024);
+    let mut expected = String::with_capacity(128 * 1024);
+    let mut round = 0usize;
+    while input.len() < 100 * 1024 {
+        let idx = (round % 16) + 1;
+        let segment_in = format!(
+            "Обычный протокол проверки №{round}: email user@O{idx}.example, Фонд без совпадений, \
+             [Vdeadbeef01234567_{idx}], $реквизиты_{idx}, ФИО_{idx}, Организация_{idx}, \
+             (@O{idx}), TOK_ABCD, TOK_ABX, незавершённый префикс [Vdeadbeef0000.\n"
+        );
+        let segment_exp = format!(
+            "Обычный протокол проверки №{round}: email user@O{idx}.example, Фонд без совпадений, \
+             Скан-Блок-{idx}, ИНН 7707083{idx:03}, Иванов И.{idx}., АО «Вектор-{idx}», \
+             (ООО Орг-{idx}), МАКС_ABCD, СРЕД_ABX, незавершённый префикс [Vdeadbeef0000.\n"
+        );
+        input.push_str(&segment_in);
+        expected.push_str(&segment_exp);
+        round = round.saturating_add(1);
+    }
+    assert!(input.len() >= 100 * 1024);
+
+    assert_eq!(ctx.restore_text(&input), expected);
+    assert_eq!(restore_visual_aliases(&input, &pair_refs), expected);
+    assert_eq!(
+        stream_in_char_chunks(&input, &ctx, &[17, 64, 5, 31, 128]),
+        expected
+    );
+}
