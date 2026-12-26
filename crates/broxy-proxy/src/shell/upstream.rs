@@ -25,12 +25,7 @@ impl UpstreamStream {
         } else {
             TcpStream::connect((upstream.host.as_str(), upstream.port))
         }
-        .map_err(|err| {
-            ProxyError::Io(format!(
-                "connect {}:{}: {err}",
-                upstream.host, upstream.port
-            ))
-        })?;
+        .map_err(|_| ProxyError::Io("upstream connection failed".into()))?;
         Self::from_tcp(upstream, tls_cfg, tcp)
     }
 
@@ -46,11 +41,10 @@ impl UpstreamStream {
         match upstream.scheme {
             Scheme::Http => Ok(Self::Plain(tcp)),
             Scheme::Https => {
-                let server_name = ServerName::try_from(upstream.host.clone()).map_err(|err| {
-                    ProxyError::InvalidUpstream(format!("TLS server name `{}`: {err}", upstream.host))
-                })?;
+                let server_name = ServerName::try_from(upstream.host.clone())
+                    .map_err(|_| ProxyError::InvalidUpstream(String::new()))?;
                 let conn = ClientConnection::new(Arc::clone(tls_cfg), server_name)
-                    .map_err(|err| ProxyError::Io(format!("TLS init: {err}")))?;
+                    .map_err(|_| ProxyError::Io("upstream TLS initialization failed".into()))?;
                 Ok(Self::Tls(Box::new(StreamOwned::new(conn, tcp))))
             }
         }

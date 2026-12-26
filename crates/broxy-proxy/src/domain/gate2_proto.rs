@@ -112,20 +112,9 @@ pub fn verify_gate2_v1_response(
 /// Half-open byte ranges which the verifier must never allow a prediction to edit.
 #[must_use]
 pub fn armored_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
-    let mut ranges = Vec::new();
-    let mut cursor = 0;
-    while let Some(rest) = text.get(cursor..)
-        && let Some(offset) = rest.find("{{ref:")
-    {
-        let start = cursor + offset;
-        let body = start + "{{ref:".len();
-        let end = text
-            .get(body..)
-            .and_then(|tail| tail.find("}}"))
-            .map_or(text.len(), |n| body + n + 2);
-        ranges.push(start..end);
-        cursor = end;
-    }
+    let mut ranges: Vec<std::ops::Range<usize>> = broxy_vault::iter_handles(text)
+        .map(|h| h.start..h.end)
+        .collect();
     // Protect the wire representation even next to quotes, punctuation or Unicode.
     // The resolver's word boundaries are deliberately stricter than the edit lock.
     for (start, _) in text.match_indices('@') {

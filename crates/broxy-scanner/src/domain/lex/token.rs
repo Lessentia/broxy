@@ -113,7 +113,8 @@ impl Token {
                 }
                 return None;
             }
-            Self::Record | Self::Bare | Self::Bearer | Self::Uri(_) => return text.find(|c| self.stops(c)),
+            Self::Bare | Self::Bearer => return comment_aware_stop(self, text),
+            Self::Record | Self::Uri(_) => return text.find(|c| self.stops(c)),
         };
         for (i, b) in text.bytes().enumerate() {
             if b == b'\n' || !*escape && (b == quote || b == b'\r') {
@@ -220,6 +221,25 @@ impl Uri {
         }
         (end, self)
     }
+}
+
+fn comment_aware_stop(token: Token, text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    for (i, ch) in text.char_indices() {
+        if token.stops(ch) {
+            return Some(i);
+        }
+        let rest = bytes.get(i..).unwrap_or(&[]);
+        if rest.starts_with(b"/*")
+            || rest.starts_with(b"*/")
+            || rest.starts_with(b"-->")
+            || (rest.starts_with(b"//")
+                && i.checked_sub(1).and_then(|p| bytes.get(p)) != Some(&b':'))
+        {
+            return Some(i);
+        }
+    }
+    None
 }
 
 fn separator(text: &str, range: Range<usize>, holes: &[(usize, usize)], ch: char) -> Option<usize> {

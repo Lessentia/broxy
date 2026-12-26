@@ -121,15 +121,7 @@ fn dispatch_frame(
             .unwrap_or_else(|err| {
                 IpcResponse::error(IpcErrorCode::from_proxy_error(&err), err.to_string())
             }),
-        Err(err) => IpcResponse::error(
-            IpcErrorCode::IpcError,
-            // Serde diagnostics may include an unrecognized operation or field verbatim.
-            format!(
-                "invalid IPC JSON at line {}, column {}",
-                err.line(),
-                err.column()
-            ),
-        ),
+        Err(_) => IpcResponse::error(IpcErrorCode::IpcError, "invalid IPC JSON"),
     };
     write_ipc_response(writer, &response)
 }

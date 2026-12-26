@@ -3,11 +3,12 @@
 //!
 //! Untyped JSON traversal lives in `shell::ru_guard::envelope_walk` to preserve P3 purity.
 
-use broxy_ru_pii::{is_chart_of_accounts_code, is_document_date, is_vat_rate, scan_ru_pii};
+use broxy_ru_pii::{is_chart_of_accounts_code, is_vat_rate, scan_ru_pii};
 use broxy_wire_opt::SYSTEM_PROMPT_PRIMER;
 
 use crate::domain::ru_guard::{
     BLOCKED_GATE2_MARKER, DROPPED_FREE_TEXT_MARKER, is_free_text_danger_key,
+    is_strict_document_date,
 };
 use crate::domain::session_alias::parse_bounded_alias_at;
 
@@ -145,7 +146,7 @@ fn is_safe_structured_atom(tok: &str) -> bool {
     if is_number_or_ratio(tok)
         || is_vat_rate(tok)
         || is_chart_of_accounts_code(tok)
-        || is_document_date(tok)
+        || is_strict_document_date(tok)
         || is_clinical_marker(tok)
     {
         return true;
@@ -206,23 +207,25 @@ fn is_clinical_marker(tok: &str) -> bool {
 }
 
 fn strip_broxy_tokens(text: &str) -> String {
+    let mut validated: Vec<(usize, usize)> = broxy_ru_pii::iter_semantic_tokens(text)
+        .map(|s| (s.start, s.end))
+        .chain(broxy_vault::iter_handles(text).map(|h| (h.start, h.end)))
+        .collect();
+    validated.sort_by_key(|&(start, end)| (start, std::cmp::Reverse(end)));
+
     let mut out = String::with_capacity(text.len());
     let bytes = text.as_bytes();
+    let mut span_idx = 0usize;
     let mut i = 0usize;
     while i < bytes.len() {
-        if bytes.get(i) == Some(&b'[')
-            && let Some(end_rel) = text.get(i..).and_then(|s| s.find("}}]"))
-            && text.get(i..i + end_rel).is_some_and(|s| s.contains(":{{ref:"))
-        {
-            out.push(' ');
-            i += end_rel + 3;
-            continue;
+        while validated.get(span_idx).is_some_and(|&(s, _)| s < i) {
+            span_idx += 1;
         }
-        if text.get(i..).is_some_and(|s| s.starts_with("{{ref:"))
-            && let Some(end_rel) = text.get(i..).and_then(|s| s.find("}}"))
+        if let Some(&(s, e)) = validated.get(span_idx)
+            && s == i
         {
             out.push(' ');
-            i += end_rel + 2;
+            i = e;
             continue;
         }
         if bytes.get(i) == Some(&b'@')

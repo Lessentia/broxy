@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -32,6 +33,11 @@ DROP = "broxy-proxy.service.d/20-gate2d.conf"
 TARGETS = {"broxy.toml": CFG / "broxy/broxy.toml",
            UNIT: CFG / "systemd/user" / UNIT, DROP: CFG / "systemd/user" / DROP}
 _EXTERNAL_UNIT_ERROR = "external Gate unit or overrides"
+_STAGE_DIR_RE = re.compile(r"\.stage-[A-Za-z0-9_-]{1,64}")
+
+
+class RolloutTerminated(BaseException):
+    """Raised when SIGTERM interrupts an in-progress apply so rollback runs cleanly."""
 MAX_QOS_DROPIN_BYTES = 65536
 ALLOWED_QOS_DROPIN_KEYS = frozenset({
     "AllowedCPUs",
@@ -240,17 +246,50 @@ def sync_dir(folder):
         os.close(fd)
 
 
+def ensure_dir(folder):
+    missing = []
+    cur = folder
+    while not cur.exists():
+        missing.append(cur)
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+    for item in reversed(missing):
+        item.mkdir(exist_ok=True)
+        sync_dir(item.parent)
+
+
+def sync_tree(root):
+    dirs = []
+    for dirpath, _, filenames in os.walk(root):
+        dirs.append(Path(dirpath))
+        for name in filenames:
+            fpath = Path(dirpath) / name
+            fd = os.open(fpath, os.O_RDONLY | os.O_NOFOLLOW)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+    for folder in reversed(dirs):
+        sync_dir(folder)
+
+
 def write(path, data):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
-        try:
+    ensure_dir(path.parent)
+    tmp_name = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
+            tmp_name = out.name
             out.write(data)
             out.flush()
             os.fsync(out.fileno())
-            os.replace(out.name, path)
+        os.replace(tmp_name, path)
+        tmp_name = None
+        sync_dir(path.parent)
+    finally:
+        if tmp_name is not None:
+            Path(tmp_name).unlink(missing_ok=True)
             sync_dir(path.parent)
-        finally:
-            Path(out.name).unlink(missing_ok=True)
 
 
 def store(path, data):
@@ -302,7 +341,7 @@ def stage(args):
     pin = seal(args.version)
     require(not final.exists() and not final.is_symlink() and read(pin) is None,
             "release already exists, use a new version")
-    RELEASES.mkdir(parents=True, exist_ok=True)
+    ensure_dir(RELEASES)
     tmp = Path(tempfile.mkdtemp(dir=RELEASES, prefix=".stage-"))
     try:
         pins = dict(source=args.source_sha, binary=args.binary_sha, runtime=args.runtime_sha)
@@ -310,12 +349,14 @@ def stage(args):
         for p in tmp.rglob("*"):
             if p.is_file():
                 p.chmod(0o500 if p.name == GATE else 0o400)
+        sync_tree(tmp)
         tmp.rename(final)
         sync_dir(RELEASES)
         store(pin, record)
     finally:
         if tmp.exists():
             shutil.rmtree(tmp)
+            sync_dir(RELEASES)
     print(f"staged {args.version} release SHA-256 {record['release']}")
 
 
@@ -397,7 +438,8 @@ def snapshot(previous, files):
         write(folder / "backup-state", marker)
         store(folder / "meta.json", meta)
         write(folder / "SHA256SUMS", sums(folder, payload(folder)).encode())
-        backup.parent.mkdir(exist_ok=True)
+        sync_tree(folder)
+        ensure_dir(backup.parent)
         folder.rename(backup)
         sync_dir(backup.parent)
     print(f"backup-state={marker.decode().strip()} snapshot={name}")
@@ -463,6 +505,8 @@ def restore(state, *, force_offline=False):
     for key, path in TARGETS.items():
         if files[key] is None:
             path.unlink(missing_ok=True)
+            if path.parent.exists():
+                sync_dir(path.parent)
         else:
             write(path, files[key])
         require(read(path) == files[key], f"restore failed: {key}")
@@ -523,25 +567,46 @@ def apply(args, previous):
     state = dict(snapshot(previous, files), schema=1, version=args.version, phase="applying")
     checked_backup(state)
     require(files == {k: read(p) for k, p in TARGETS.items()}, "concurrent config change")
-    store(STATE, state)
+    term_mode = "defer"
+    term_pending = False
+
+    def _on_sigterm(_signum, _frame):
+        nonlocal term_pending
+        term_pending = True
+        if term_mode == "abort":
+            raise RolloutTerminated("received SIGTERM during apply")
+
+    prev_sigterm = signal.getsignal(signal.SIGTERM)
+    signal.signal(signal.SIGTERM, _on_sigterm)
     try:
-        switch(RELEASES / args.version)
-        for key, path in TARGETS.items():
-            write(path, config if key == "broxy.toml" else (KIT / key).read_bytes())
-        ctl("daemon-reload")
-        require(prop(UNIT, "FragmentPath") == str(TARGETS[UNIT]),
-                _EXTERNAL_UNIT_ERROR)
-        _validate_safe_qos_dropins(prop(UNIT, "DropInPaths"), TARGETS[UNIT])
-        ctl("restart", UNIT)
-        ready()
-        ctl("restart", PROXY)
-        require(active(PROXY), "proxy not active")
-        ready()
-        store(STATE, dict(state, phase="active"))
-    except (Exception, KeyboardInterrupt):
-        print("apply failed, restoring verified snapshot", file=sys.stderr)
-        restore(state)
-        raise
+        if term_pending:
+            raise RolloutTerminated("received SIGTERM before apply commit")
+        store(STATE, state)
+        try:
+            term_mode = "abort"
+            if term_pending:
+                raise RolloutTerminated("received SIGTERM during apply")
+            switch(RELEASES / args.version)
+            for key, path in TARGETS.items():
+                write(path, config if key == "broxy.toml" else (KIT / key).read_bytes())
+            ctl("daemon-reload")
+            require(prop(UNIT, "FragmentPath") == str(TARGETS[UNIT]),
+                    _EXTERNAL_UNIT_ERROR)
+            _validate_safe_qos_dropins(prop(UNIT, "DropInPaths"), TARGETS[UNIT])
+            ctl("restart", UNIT)
+            ready()
+            ctl("restart", PROXY)
+            require(active(PROXY), "proxy not active")
+            ready()
+            term_mode = "defer"
+            store(STATE, dict(state, phase="active"))
+        except (Exception, KeyboardInterrupt, RolloutTerminated):
+            term_mode = "defer"
+            print("apply failed, restoring verified snapshot", file=sys.stderr)
+            restore(state)
+            raise
+    finally:
+        signal.signal(signal.SIGTERM, prev_sigterm)
     print(f"apply {args.version} OK")
 
 
@@ -581,19 +646,34 @@ def resolve_release_link(raw_link, releases_real, label):
     return version(resolved.name)
 
 
+def is_stage_dir_name(name):
+    return bool(_STAGE_DIR_RE.fullmatch(name))
+
+
 def scan_releases(releases_real):
     """Validate full sealed payload integrity of every release before GC ranking.
 
+    Unfinished `.stage-*` non-symlink directories (with no internal symlinks) are
+    collected separately so `gc` can clean them up safely without hiding unsafe entries.
     Newest-release ranking for `--keep N` sorts valid releases descending by
     `(release_dir_mtime_ns, seal_file_mtime_ns, release_name)`. Clock jumps or
     manual `touch` on release/seal timestamps affect recency ordering.
     """
     entries = []
+    stale_stages = []
     with os.scandir(RELEASES) as listing:
         for entry in listing:
             st = entry.stat(follow_symlinks=False)
             require(not stat.S_ISLNK(st.st_mode), f"unsafe symlink in releases: {entry.name}")
             require(stat.S_ISDIR(st.st_mode), f"unexpected non-directory in releases: {entry.name}")
+            if is_stage_dir_name(entry.name):
+                path = RELEASES / entry.name
+                require(path.resolve(strict=True) == releases_real / entry.name,
+                        f"unsafe stage path: {entry.name}")
+                for child in path.rglob("*"):
+                    require(not child.is_symlink(), f"unsafe symlink inside stage dir: {entry.name}")
+                stale_stages.append(entry.name)
+                continue
             name = version(entry.name)
             path = RELEASES / name
             require(path.resolve(strict=True) == releases_real / name,
@@ -613,7 +693,8 @@ def scan_releases(releases_real):
             seal_st = seal_path.lstat()
             entries.append((st.st_mtime_ns, seal_st.st_mtime_ns, name))
     entries.sort(reverse=True)
-    return entries
+    stale_stages.sort()
+    return entries, stale_stages
 
 
 def protect_state_chain(cur, releases_real, protected,
@@ -728,21 +809,24 @@ def gc_releases(args, state):
             chain_reason="rollback_chain",
         )
     scan_all_backups(releases_real, protected)
-    entries = scan_releases(releases_real)
+    entries, stale_stages = scan_releases(releases_real)
     valid_names = {name for _, _, name in entries}
     require(set(protected) <= valid_names, "protected release missing from releases")
     for _, _, name in entries[:args.keep]:
         add_protected(protected, name, "recent")
     kept = sorted(protected)
-    prune_candidates = sorted(name for _, _, name in entries if name not in protected)
+    prune_candidates = sorted(
+        [name for _, _, name in entries if name not in protected] + stale_stages
+    )
     deleted = []
     if not args.dry_run:
         for name in prune_candidates:
-            target = RELEASES / version(name)
+            checked = name if is_stage_dir_name(name) else version(name)
+            target = RELEASES / checked
             st = target.lstat()
             require(stat.S_ISDIR(st.st_mode) and not stat.S_ISLNK(st.st_mode),
                     f"unsafe prune target: {name}")
-            require(target.resolve(strict=True) == releases_real / name,
+            require(target.resolve(strict=True) == releases_real / checked,
                     f"prune target escaped releases: {name}")
             shutil.rmtree(target)
             deleted.append(name)
@@ -823,5 +907,8 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except RolloutTerminated as error:
+        print(f"rollout interrupted: {error}", file=sys.stderr)
+        sys.exit(128 + signal.SIGTERM)
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         sys.exit(f"rollout failed: {error}")

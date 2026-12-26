@@ -74,7 +74,7 @@ pub(super) fn run_verify_file(
     if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("expected a 64-character hexadecimal SHA-256 digest".into());
     }
-    let verdict = verify_file_sha256(path, expected).map_err(|e| e.to_string())?;
+    let verdict = verify_file_sha256(path, expected).map_err(|err| verify_file_error(&err))?;
     match &verdict {
         HashVerdict::Match { sha256 } => {
             if crate::shell::io::agent_mode() {
@@ -100,6 +100,32 @@ pub(super) fn run_verify_file(
             Ok(ExitCode::from(1))
         }
     }
+}
+
+fn verify_file_error(err: &broxy_ops::OpsError) -> String {
+    match err {
+        broxy_ops::OpsError::Io { message, .. } => match message.as_str() {
+            "unsupported directory entry: FIFO" => "unsupported directory entry: FIFO",
+            "unsupported directory entry: directory" => "unsupported directory entry: directory",
+            "unsupported directory entry: socket" => "unsupported directory entry: socket",
+            "unsupported directory entry: character device" => {
+                "unsupported directory entry: character device"
+            }
+            "unsupported directory entry: block device" => {
+                "unsupported directory entry: block device"
+            }
+            "unsupported filesystem entry" => "unsupported filesystem entry",
+            _ => "verify-file I/O error",
+        },
+        broxy_ops::OpsError::InvalidSha256(_) => {
+            "expected a 64-character hexadecimal SHA-256 digest"
+        }
+        broxy_ops::OpsError::UnknownFormat(_)
+        | broxy_ops::OpsError::SnapshotNotFound(_)
+        | broxy_ops::OpsError::CorruptManifest(_)
+        | broxy_ops::OpsError::CorruptSnapshot { .. } => "verify-file failed",
+    }
+    .to_owned()
 }
 
 const MAX_PROJECT_INPUT_BYTES: usize = 4 * 1024 * 1024;
@@ -198,21 +224,6 @@ pub(super) fn run_diff(
     Ok(ExitCode::from(1))
 }
 
-// Parser diagnostics can quote the rejected source, including private TOML lines.
-fn diagnostic_location(message: &str) -> String {
-    let Some(line) = message.lines().next() else { return String::new() };
-    let words: Vec<_> = line.split_ascii_whitespace().collect();
-    let mut out = String::new();
-    for pair in words.windows(2) {
-        if let [label @ ("line" | "column" | "byte"), n] = pair
-            && let Ok(number) = n.trim_end_matches([',', ':']).parse::<usize>()
-        {
-            out.push_str(&format!(" {label}={number}"));
-        }
-    }
-    out
-}
-
 pub(super) fn run_validate(
     terminal: &mut dyn Terminal,
     format: &str,
@@ -225,19 +236,14 @@ pub(super) fn run_validate(
             .map_err(|err| format!("read stdin: {err}"))?,
     };
     let content =
-        String::from_utf8(bytes).map_err(|err| format!("input is not valid UTF-8: {err}"))?;
+        String::from_utf8(bytes).map_err(|_| "input is not valid UTF-8".to_owned())?;
     match validate_syntax(kind, &content) {
         ValidationReport::Valid { .. } => {
             terminal.out_line(format_args!("VALID ({format})"));
             Ok(ExitCode::SUCCESS)
         }
-        ValidationReport::Invalid { error, .. } => {
-            if crate::shell::io::agent_mode() {
-                let location = diagnostic_location(&error);
-                terminal.out_line(format_args!("INVALID ({format}){location}"));
-            } else {
-                terminal.out_line(format_args!("INVALID ({format}): {error}"));
-            }
+        ValidationReport::Invalid { .. } => {
+            terminal.out_line(format_args!("INVALID ({format})"));
             Ok(ExitCode::from(1))
         }
     }

@@ -21,7 +21,7 @@ const FORBIDDEN: &[&str] = &[
 
 pub(super) fn option_error(word: &OsStr) -> String {
     if word.to_str().is_some_and(|s| FORBIDDEN.contains(&s)) {
-        format!("armored lock: forbidden option {word:?}")
+        "armored lock: forbidden option".to_owned()
     } else {
         "unknown option or command. See broxy --help".to_owned()
     }

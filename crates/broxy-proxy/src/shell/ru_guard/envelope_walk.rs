@@ -44,12 +44,12 @@ pub(super) fn current_utc_ymd() -> (i32, u8, u8) {
 pub(super) fn current_utc_audit_day() -> Result<AuditDay, ProxyError> {
     let (y, m, d) = current_utc_ymd();
     let y_u16 = u16::try_from(y).unwrap_or(2026);
-    AuditDay::from_ymd(y_u16, m, d).map_err(|e| ProxyError::Io(e.to_string()))
+    AuditDay::from_ymd(y_u16, m, d).map_err(|_| ProxyError::Io("RU audit date unavailable".into()))
 }
 
 pub(super) fn current_utc_clinical_date() -> Result<ClinicalDate, ProxyError> {
     let (y, m, d) = current_utc_ymd();
-    ClinicalDate::new(y, m, d).map_err(|e| ProxyError::Io(e.to_string()))
+    ClinicalDate::new(y, m, d).map_err(|_| ProxyError::Io("clinical date unavailable".into()))
 }
 
 pub(super) fn fresh_random_seed() -> Result<[u8; 32], ProxyError> {
@@ -167,7 +167,7 @@ pub(super) fn build_dictionary(
             | RuEntityKind::OrgOther => {
                 let _b = builder
                     .add_organization(text)
-                    .map_err(|e| ProxyError::InvalidHttp(e.to_string()))?;
+                    .map_err(|_| ProxyError::InvalidHttp("invalid RU dictionary entry".into()))?;
             }
             RuEntityKind::PersonName
             | RuEntityKind::EmployeeName
@@ -195,13 +195,13 @@ pub(super) fn build_dictionary(
             | RuEntityKind::BirthDate => {
                 let _b = builder
                     .add_person(*kind, text)
-                    .map_err(|e| ProxyError::InvalidHttp(e.to_string()))?;
+                    .map_err(|_| ProxyError::InvalidHttp("invalid RU dictionary entry".into()))?;
             }
         }
     }
     builder
         .build()
-        .map_err(|e| ProxyError::InvalidHttp(e.to_string()))
+        .map_err(|_| ProxyError::InvalidHttp("RU dictionary build failed".into()))
 }
 
 /// Appends a privacy-preserving Zero-Trace snapshot record (`0` bytes of PII) to a `0600` JSONL file.

@@ -1,5 +1,6 @@
 //! Personal identifiers use opaque, session-scoped handles, including on raw pipes.
 use super::{Ends, FieldKind, Lead, Lexeme, Space, Token, ValueIntro};
+use crate::domain::unicode::{is_horizontal_space as hsp, is_json_space as jsp};
 use crate::domain::fingerprint::{
     bare_colon_identity, environment_marker, host_key, host_range, identity_key, sensitive_key,
 };
@@ -65,9 +66,9 @@ fn key_before(head: &str, fingerprint: bool, has_unicode: bool) -> Option<(usize
 
 // The key and value may arrive in separate frames with arbitrary JSON whitespace.
 fn incomplete(text: &str, handles: &[(usize, usize)], ends: &mut Ends) -> Option<Lexeme> {
-    let head = text.trim_end_matches([' ', '\t', '\r', '\n']);
+    let head = text.trim_end_matches(jsp);
     let (before_sep, has_sep) = match head.strip_suffix([':', '=']) {
-        Some(before) => (before.trim_end_matches([' ', '\t', '\r', '\n']), true),
+        Some(before) => (before.trim_end_matches(jsp), true),
         None => (head, false),
     };
     let (context, _, quoted) = key_before(before_sep, true, false)?;
@@ -91,7 +92,7 @@ fn field(
     has_unicode: bool,
     ends: &mut Ends,
 ) -> Option<Lexeme> {
-    let head_all = text[..sep].trim_end_matches([' ', '\t', '\r', '\n']);
+    let head_all = text[..sep].trim_end_matches(jsp);
     let (mut context, key, quoted) = key_before(head_all, fingerprint, has_unicode)?;
     if !quoted && text[head_all.len()..sep].contains(['\r', '\n']) {
         return None;
@@ -109,11 +110,7 @@ fn field(
         }
     }
     let after_sep = &text[sep + 1..];
-    let tail = if quoted {
-        after_sep.trim_start_matches([' ', '\t', '\r', '\n'])
-    } else {
-        after_sep.trim_start_matches([' ', '\t'])
-    };
+    let tail = if quoted { after_sep.trim_start_matches(jsp) } else { after_sep.trim_start_matches(hsp) };
     let layout = if quoted { Space::Json } else { Space::Horizontal };
     let intro = ValueIntro::Field(layout, FieldKind::Short);
     if tail == "\\" {
@@ -292,14 +289,14 @@ fn device(text: &str, at: usize) -> Option<std::ops::Range<usize>> {
 
 fn prose(text: &str, handles: &[(usize, usize)], ends: &mut Ends, emit: &mut impl FnMut(Lexeme)) {
     // Require a role and a name-shaped value. Never consume an adjacent line or a diagnostic predicate.
-    for word in text.split_ascii_whitespace() {
+    for word in text.split_whitespace() {
         let role = word.trim_end_matches(':');
         if !matches!(role, "tenant" | "customer" | "client" | "organization" | "org" | "user" | "owner"
             | "account" | "email" | "contact" | "author" | "maintainer" | "cluster" | "peer" | "host" | "server"
             | "пользователя" | "клиента" | "пользователь" | "владельца") { continue; }
         let Some(range) = text.substr_range(word) else { continue };
         let Some(tail) = text.get(range.end..) else { continue };
-        let tail = tail.trim_start_matches([' ', '\t']);
+        let tail = tail.trim_start_matches(hsp);
         let at = text.len() - tail.len();
         let Some(&first) = tail.as_bytes().first() else { continue };
         let token = match first {
@@ -320,7 +317,7 @@ fn prose(text: &str, handles: &[(usize, usize)], ends: &mut Ends, emit: &mut imp
             if !assigned && word == "server:"
                 && matches!(name, "ECONNREFUSED" | "ECONNRESET" | "ETIMEDOUT")
                 && text.get(end..).is_some_and(|s| {
-                    let rest = s.trim_start_matches([' ', '\t']);
+                    let rest = s.trim_start_matches(hsp);
                     rest.is_empty() || rest.starts_with(['\r', '\n'])
                 })
             {

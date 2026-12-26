@@ -239,13 +239,8 @@ fn exchange_on<T: DeserializeOwned>(mut stream: UnixStream, req: &impl Serialize
     let _n = reader
         .read_line(&mut resp_line)
         .map_err(|err| ProxyError::Io(err.to_string()))?;
-    serde_json::from_str(resp_line.trim()).map_err(|err| {
-        ProxyError::IpcProtocol(format!(
-            "invalid IPC response at line {}, column {}",
-            err.line(),
-            err.column()
-        ))
-    })
+    serde_json::from_str(resp_line.trim())
+        .map_err(|_| ProxyError::IpcProtocol("invalid IPC response".into()))
 }
 
 /// Mints a fresh 128-bit OS-entropy [`crate::domain::ipc::ContourToken`].

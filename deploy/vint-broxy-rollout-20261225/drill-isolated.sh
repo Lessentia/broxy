@@ -13,7 +13,12 @@ fi
 stand=$(mktemp -d "$stand_root/broxy-drill.XXXXXXXX")
 manager_pid=
 ext_gate_pid=
+apply_sigterm_pid=
 cleanup() {
+    if [[ -n $apply_sigterm_pid ]]; then
+        kill "$apply_sigterm_pid" 2>/dev/null || :
+        wait "$apply_sigterm_pid" 2>/dev/null || :
+    fi
     if [[ -n $ext_gate_pid ]]; then
         kill "$ext_gate_pid" 2>/dev/null || :
         wait "$ext_gate_pid" 2>/dev/null || :
@@ -271,6 +276,31 @@ cmp "$stand/original" "$cfg"
 [[ $(readlink "$base/current") == releases/v1 && -S $sock && ! -f $stand/fail-once ]]
 echo 'PASS post-switch proxy failure rolled back automatically'
 
+# Track 6A: SIGTERM inside apply triggers clean rollback with no stuck applying phase
+rm -f "$stand/sigterm-ready" "$stand/sigterm.err"
+touch "$stand/sigterm-apply-once"
+"$run" apply v3 >/dev/null 2>"$stand/sigterm.err" &
+apply_sigterm_pid=$!
+for (( i = 0; i < 200; i++ )); do
+    [[ -f $stand/sigterm-ready ]] && break
+    kill -0 "$apply_sigterm_pid" 2>/dev/null || { echo 'apply exited before sigterm-ready' >&2; exit 1; }
+    sleep 0.1
+done
+[[ -f $stand/sigterm-ready ]]
+kill -TERM "$apply_sigterm_pid"
+sigterm_rc=0
+wait "$apply_sigterm_pid" || sigterm_rc=$?
+apply_sigterm_pid=
+[[ $sigterm_rc -eq 143 ]]
+grep -Fq 'rollout interrupted: received SIGTERM during apply' "$stand/sigterm.err"
+grep -Fq 'apply failed, restoring verified snapshot' "$stand/sigterm.err"
+cmp "$stand/original" "$cfg"
+cmp "$stand/original-unit" "$unit"
+cmp "$stand/original-drop" "$drop"
+[[ $(readlink "$base/current") == releases/v1 && -S $sock && ! -e $base/rollout.json && ! -f $stand/sigterm-apply-once ]]
+rm -f "$stand/sigterm-ready" "$stand/sigterm.err"
+echo 'PASS SIGTERM during apply rolled back atomically with no stuck applying phase'
+
 # --- Wave 4 GC drill: 5 releases, pinned active + previous_release, fail-closed checks, post-gc rollback ---
 stage v4
 stage v5
@@ -351,6 +381,29 @@ cmp "$stand/original-unit" "$unit"
 cmp "$stand/original-drop" "$drop"
 [[ $(readlink "$base/current") == releases/v1 && -S $sock && ! -e $base/rollout.json ]]
 echo 'PASS rollback still works cleanly after gc (v2 -> v1)'
+
+# Track 6A: gc cleans unfinished .stage-* directories (dry-run + real) while rejecting .stage-* symlinks
+mkdir -p "$base/releases/.stage-aborted01/models/student"
+printf 'partial\n' >"$base/releases/.stage-aborted01/models/student/model.onnx"
+gc_stage_dry=$("$run" gc --keep 2 --dry-run)
+jq -e '.dry_run == true and .deleted_count == 0 and .deleted == []
+       and .prune_candidates == [".stage-aborted01"]' <<<"$gc_stage_dry" >/dev/null
+[[ -d $base/releases/.stage-aborted01 ]]
+gc_stage_real=$("$run" gc --keep 2)
+jq -e '.dry_run == false and .deleted_count == 1
+       and .deleted == [".stage-aborted01"] and .prune_candidates == [".stage-aborted01"]' <<<"$gc_stage_real" >/dev/null
+[[ ! -e $base/releases/.stage-aborted01 ]]
+for rel in v1 v2 v4 v5; do [[ -d $base/releases/$rel ]]; done
+ln -s "$stand/outside-secret" "$base/releases/.stage-symlink"
+expect_failure "$run" gc --keep 2
+[[ -f $stand/outside-secret/sentinel && -L $base/releases/.stage-symlink ]]
+rm -f "$base/releases/.stage-symlink"
+mkdir -p "$base/releases/.stage-withlink"
+ln -s "$stand/outside-secret/sentinel" "$base/releases/.stage-withlink/link"
+expect_failure "$run" gc --keep 2
+[[ -f $stand/outside-secret/sentinel && -d $base/releases/.stage-withlink ]]
+rm -rf "$base/releases/.stage-withlink"
+echo 'PASS gc prunes unfinished .stage-* dirs and fails closed on .stage-* symlinks'
 
 # P1 #1: Detached backup snapshot still pins v2 after rollout.json is removed
 gc_detached=$("$run" gc --keep 2)

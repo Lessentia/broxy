@@ -760,16 +760,14 @@ fn test6_zero_trace_sanitizes_credentials_paths_and_queries_with_runtime_parity(
     let stderr_userinfo_local = String::from_utf8_lossy(&out_userinfo_local.stderr);
     assert_eq!(out_userinfo_local.status.code(), Some(2));
     assert!(
-        stdout_userinfo_local.contains("Check gate2_socket: READY")
-            && stdout_userinfo_local.contains("Check egress_route (Egress policy & upstream route): REFUSED")
-            && stdout_userinfo_local.contains("proxy.upstream=http://127.0.0.1:8000 (explicit)"),
-        "{stdout_userinfo_local}"
+        stderr_userinfo_local.contains("<invalid-url>"),
+        "expected sanitized invalid-url error for userinfo URL: {stderr_userinfo_local}"
     );
     assert_zero_leak(&stdout_userinfo_local, &stderr_userinfo_local);
 
-    // Case C: Runtime parity — `http://localhost?example=1` is REFUSED (query stays in runtime host),
+    // Case C: Runtime parity — `http://localhost?example=1` parses host `localhost` (ALLOWED)
     // and `example=1` never leaks to stdout or stderr.
-    let cfg_query_auth = tmp.path().join("refuse-query-authority.toml");
+    let cfg_query_auth = tmp.path().join("allow-query-authority.toml");
     fs::write(
         &cfg_query_auth,
         format!(
@@ -789,15 +787,54 @@ fn test6_zero_trace_sanitizes_credentials_paths_and_queries_with_runtime_parity(
         .output()?;
     let stdout_query_auth = String::from_utf8_lossy(&out_query_auth.stdout);
     let stderr_query_auth = String::from_utf8_lossy(&out_query_auth.stderr);
-    assert_eq!(out_query_auth.status.code(), Some(2));
+    assert_eq!(out_query_auth.status.code(), Some(0));
     assert!(
-        stdout_query_auth.contains("Check egress_route (Egress policy & upstream route): REFUSED")
+        stdout_query_auth.contains("Check egress_route (Egress policy & upstream route): ALLOWED")
             && stdout_query_auth.contains("proxy.upstream=http://localhost (explicit)"),
         "{stdout_query_auth}"
     );
     assert_zero_leak(&stdout_query_auth, &stderr_query_auth);
 
-    // Case D: REFUSED foreign upstream with explicit port, userinfo, path, and query token.
+    // Case C2: Spoofed `.sbercloud.ru` in query or fragment MUST be REFUSED.
+    for (idx, spoof_url) in [
+        "https://evil.com?foo=.sbercloud.ru",
+        "https://evil.com#.sbercloud.ru",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let cfg_spoof = tmp.path().join(format!("refuse-spoof-{idx}.toml"));
+        fs::write(
+            &cfg_spoof,
+            format!(
+                "profile = \"strict\"\n\
+                 [proxy]\n\
+                 upstream = \"{spoof_url}\"\n\
+                 [compliance.ru_152fz]\n\
+                 enabled = true\n\
+                 egress = \"ru_sovereign\"\n\
+                 gate2_socket = \"{}\"\n",
+                sock.display()
+            ),
+        )?;
+        let out_spoof = broxy_cmd(tmp.path())
+            .args(["doctor", "--config"])
+            .arg(&cfg_spoof)
+            .output()?;
+        let stdout_spoof = String::from_utf8_lossy(&out_spoof.stdout);
+        let stderr_spoof = String::from_utf8_lossy(&out_spoof.stderr);
+        assert_eq!(out_spoof.status.code(), Some(2));
+        assert!(
+            stdout_spoof.contains("Check egress_route (Egress policy & upstream route): REFUSED")
+                && stdout_spoof.contains("proxy.upstream=https://evil.com (explicit)")
+                && !stdout_spoof.contains("sbercloud")
+                && !stderr_spoof.contains("sbercloud"),
+            "spoof `{spoof_url}` leaked or allowed: stdout={stdout_spoof} stderr={stderr_spoof}"
+        );
+    }
+
+    // Case D: REFUSED foreign upstream with explicit port, userinfo, path, and query token
+    // (rejected at config parse with static sanitized `<invalid-url>` and zero secret echo).
     let cfg_refuse_port = tmp.path().join("refuse-secret-url-port.toml");
     let refuse_port_url = secret_url("https", "api.openai.com:443");
     fs::write(
@@ -821,10 +858,8 @@ fn test6_zero_trace_sanitizes_credentials_paths_and_queries_with_runtime_parity(
     let stderr_refuse_port = String::from_utf8_lossy(&out_refuse_port.stderr);
     assert_eq!(out_refuse_port.status.code(), Some(2));
     assert!(
-        stdout_refuse_port.contains("Check gate2_socket: READY")
-            && stdout_refuse_port.contains("Check egress_route (Egress policy & upstream route): REFUSED")
-            && stdout_refuse_port.contains("proxy.upstream=https://api.openai.com (explicit)"),
-        "{stdout_refuse_port}"
+        stderr_refuse_port.contains("<invalid-url>"),
+        "expected sanitized invalid-url error: {stderr_refuse_port}"
     );
     assert_zero_leak(&stdout_refuse_port, &stderr_refuse_port);
 
@@ -858,7 +893,7 @@ fn test6_zero_trace_sanitizes_credentials_paths_and_queries_with_runtime_parity(
     );
     assert_zero_leak(&stdout_refuse_raw, &stderr_refuse_raw);
 
-    // Case F: REFUSED route URL with userinfo + query + path.
+    // Case F: REFUSED route URL with userinfo + query + path (rejected at config parse, zero leak).
     let cfg_route = tmp.path().join("refuse-route-secret-url.toml");
     let refuse_route_url = secret_url("https", "api.anthropic.com:443");
     fs::write(
@@ -885,9 +920,8 @@ fn test6_zero_trace_sanitizes_credentials_paths_and_queries_with_runtime_parity(
     let stderr_route = String::from_utf8_lossy(&out_route.stderr);
     assert_eq!(out_route.status.code(), Some(2));
     assert!(
-        stdout_route.contains("route[prefix=/cloud]=https://api.anthropic.com")
-            && stdout_route.contains("REFUSED"),
-        "{stdout_route}"
+        stderr_route.contains("invalid broxy.toml:"),
+        "expected sanitized config parse error for userinfo route: {stderr_route}"
     );
     assert_zero_leak(&stdout_route, &stderr_route);
     Ok(())

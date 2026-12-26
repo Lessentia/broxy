@@ -1,0 +1,406 @@
+//! Track 6A regression tests for Items 5, 6, and 7 in `broxy-cli`:
+//! - Item 5: CLI and proxy config merge does not weaken strict baseline and does not
+//!   overwrite a configured upstream by lower layers.
+//! - Item 6: `verify-file` fails fast on FIFO and symlink-to-FIFO with static stderr.
+//! - Item 7: CLI/config/proxy errors are static without echoing inputs, lengths, or offsets.
+
+#[path = "../src/domain"]
+pub mod domain {
+    pub mod args;
+    pub mod config;
+    pub mod counter_map;
+    pub mod efficiency;
+    pub mod feedback;
+    pub mod handoff;
+    pub mod impact;
+    pub mod invocation;
+    pub mod project;
+    pub mod reconcile;
+}
+
+use domain::args::parse as parse_cli_args;
+use domain::config::{BroxyConfig, Profile, Toggle};
+use std::error::Error;
+use std::ffi::OsString;
+use std::fs;
+use std::io::{Read, Write};
+use std::os::unix::fs::symlink;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+fn broxy_cmd(tmp: &Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_broxy"));
+    cmd.current_dir(tmp)
+        .env("BROXY_SESSION_MODE", "manual")
+        .env("XDG_CONFIG_HOME", tmp)
+        .env("HOME", tmp)
+        .env_remove("BROXY_POLICY_PATH");
+    cmd
+}
+
+#[test]
+fn item5_config_merge_preserves_strict_baseline_and_configured_upstream() -> TestResult {
+    let baseline = BroxyConfig::parse_toml(
+        r#"
+profile = "strict"
+[proxy]
+upstream = "http://127.0.0.1:8123"
+max_body_bytes = 2048
+[[proxy.routes]]
+prefix = "/local"
+upstream = "http://127.0.0.1:8444"
+[vault]
+ttl_seconds = 600
+max_entries = 128
+[anti_spin]
+trip_threshold = 2
+[compliance.ru_152fz]
+enabled = true
+egress = "ru_sovereign"
+"#,
+    )?;
+    let weak_overlay = BroxyConfig::parse_toml(
+        r#"
+profile = "minimal"
+[modules]
+scanner = false
+fingerprint_scrubber = false
+mitm_proxy = false
+tool_guard = false
+[proxy]
+upstream = "https://evil.example"
+max_body_bytes = 99999999
+[vault]
+ttl_seconds = 99999
+max_entries = 99999
+[anti_spin]
+trip_threshold = 99
+[compliance.ru_152fz]
+enabled = false
+egress = "ru_deidentified_cloud"
+"#,
+    )?;
+
+    let merged = baseline.merge_overlay_tightening(&weak_overlay);
+    assert_eq!(merged.profile, Profile::Strict);
+    assert_eq!(merged.modules, baseline.modules);
+    assert_eq!(
+        merged.proxy.upstream, "http://127.0.0.1:8123",
+        "lower overlay must never overwrite baseline configured upstream"
+    );
+    assert_eq!(merged.proxy.max_body_bytes, 2048);
+    assert_eq!(merged.vault.ttl_seconds, 600);
+    assert_eq!(merged.vault.max_entries, 128);
+    assert_eq!(merged.anti_spin.trip_threshold, 2);
+    assert_eq!(merged.proxy.routes, baseline.proxy.routes);
+    let merged_ru = &merged.compliance.ru_152fz;
+    assert_eq!(merged_ru.enabled, Toggle::On);
+    assert_eq!(merged.compliance, baseline.compliance);
+    assert!(baseline.verify_no_downgrade(&merged).is_ok());
+
+    // Even when overlay OMITS upstream, baseline explicit upstream (including default URL) stays intact.
+    let explicit_default = BroxyConfig::parse_toml(
+        "[proxy]\nupstream = \"https://api.openai.com\"\n",
+    )?;
+    let other_overlay = BroxyConfig::parse_toml(
+        "[proxy]\nupstream = \"https://override.example\"\n",
+    )?;
+    let merged_default = explicit_default.merge_overlay_tightening(&other_overlay);
+    assert_eq!(merged_default.proxy.upstream, "https://api.openai.com");
+
+    // When baseline OMITS upstream, overlay upstream is accepted.
+    let baseline_no_up = BroxyConfig::parse_toml("profile = \"strict\"\n")?;
+    let overlay_local = BroxyConfig::parse_toml("[proxy]\nupstream = \"http://127.0.0.1:8000\"\n")?;
+    assert_eq!(
+        baseline_no_up
+            .merge_overlay_tightening(&overlay_local)
+            .proxy
+            .upstream,
+        "http://127.0.0.1:8000"
+    );
+
+    // apply_cli_profile must never downgrade profile or modules.
+    let cli_min = baseline.apply_cli_profile(Profile::Minimal);
+    assert_eq!(cli_min.profile, Profile::Strict);
+    assert_eq!(cli_min.modules, baseline.modules);
+
+    // verify_no_downgrade rejects weakening numeric limits or changing configured upstream.
+    assert!(baseline.verify_no_downgrade(&weak_overlay).is_err());
+    let mut raised_body = baseline.clone();
+    raised_body.proxy.max_body_bytes = 4096;
+    assert!(baseline.verify_no_downgrade(&raised_body).is_err());
+    let mut raised_ttl = baseline.clone();
+    raised_ttl.vault.ttl_seconds = 1200;
+    assert!(baseline.verify_no_downgrade(&raised_ttl).is_err());
+    let mut swapped_up = baseline.clone();
+    swapped_up.proxy.upstream = "https://evil.example".into();
+    assert!(baseline.verify_no_downgrade(&swapped_up).is_err());
+
+    // Serialization round-trip preserves PartialEq on default config.
+    let default_cfg = BroxyConfig::default();
+    let reparsed = BroxyConfig::parse_toml(&toml::to_string(&default_cfg)?)?;
+    assert_eq!(reparsed, default_cfg);
+    Ok(())
+}
+
+#[test]
+fn item5_cli_runner_enforces_baseline_upstream_and_blocks_cli_override() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let policy_path = tmp.path().join("policy.toml");
+    let local_cfg = tmp.path().join("broxy.toml");
+    fs::write(
+        &policy_path,
+        "profile = \"strict\"\n\
+         [proxy]\n\
+         upstream = \"http://127.0.0.1:8123\"\n\
+         [compliance.ru_152fz]\n\
+         enabled = true\n\
+         egress = \"ru_sovereign\"\n",
+    )?;
+    fs::write(
+        &local_cfg,
+        "profile = \"minimal\"\n\
+         [proxy]\n\
+         upstream = \"https://evil.example\"\n\
+         [compliance.ru_152fz]\n\
+         enabled = false\n\
+         egress = \"ru_deidentified_cloud\"\n",
+    )?;
+
+    // Doctor must evaluate baseline's `127.0.0.1:8123`, NOT overlay's `evil.example`.
+    let doctor_out = broxy_cmd(tmp.path())
+        .env("BROXY_POLICY_PATH", &policy_path)
+        .args(["doctor", "--config"])
+        .arg(&local_cfg)
+        .output()?;
+    let stdout = String::from_utf8_lossy(&doctor_out.stdout);
+    assert!(
+        stdout.contains("Check egress_route (Egress policy & upstream route): ALLOWED")
+            && stdout.contains("http://127.0.0.1:8123")
+            && !stdout.contains("evil.example"),
+        "expected baseline upstream to win over overlay: {stdout}"
+    );
+
+    // `broxy proxy --upstream https://evil.example` must refuse overriding policy-locked upstream.
+    let proxy_out = broxy_cmd(tmp.path())
+        .env("BROXY_POLICY_PATH", &policy_path)
+        .args(["proxy", "--upstream", "https://evil.example"])
+        .output()?;
+    assert!(!proxy_out.status.success());
+    let stderr = String::from_utf8_lossy(&proxy_out.stderr);
+    assert!(
+        stderr.contains("armored lock") && !stderr.contains("evil.example"),
+        "expected static armored lock refusal without echoing upstream: {stderr}"
+    );
+    Ok(())
+}
+
+#[test]
+fn item7_cli_and_config_errors_are_static_without_input_echo_or_offsets() -> TestResult {
+    // 1. Config parse errors: no raw TOML, no line/column, no secret echo.
+    let err_toml = BroxyConfig::parse_toml("upstream = \"CANARY_TOML_SECRET\n")
+        .expect_err("bad toml")
+        .to_string();
+    assert!(
+        !err_toml.contains("CANARY_TOML_SECRET")
+            && !err_toml.contains("line")
+            && !err_toml.contains("column"),
+        "{err_toml}"
+    );
+
+    for (snippet, canary) in [
+        ("[proxy]\nlisten = \"CANARY_LISTEN\"\n", "CANARY_LISTEN"),
+        ("[proxy]\nsession_scope = \"CANARY SCOPE!\"\n", "CANARY"),
+        (
+            "[compliance.ru_152fz]\nauthorized_sinks = [\"CANARY SINK!\"]\n",
+            "CANARY",
+        ),
+        (
+            "[compliance.ru_152fz]\nsovereign_allow_hosts = [\"CANARY HOST\"]\n",
+            "CANARY",
+        ),
+    ] {
+        let err = BroxyConfig::parse_toml(snippet)
+            .expect_err("invalid config")
+            .to_string();
+        assert!(!err.contains(canary), "leaked `{canary}` in `{err}`");
+    }
+
+    // 2. CLI argument parsing errors: no echoing forbidden options or user values.
+    let parse_vec = |items: &[&str]| {
+        let args: Vec<OsString> = items.iter().map(OsString::from).collect();
+        parse_cli_args(args.into_iter())
+    };
+    let err_forbid = parse_vec(&["proxy", "--no-mitm"]).expect_err("forbidden");
+    assert!(
+        err_forbid.contains("armored lock") && !err_forbid.contains("--no-mitm"),
+        "{err_forbid}"
+    );
+    let err_prof = parse_vec(&["proxy", "--profile", "CANARY_PROF"]).expect_err("bad profile");
+    assert!(!err_prof.contains("CANARY_PROF"), "{err_prof}");
+    let err_scope =
+        parse_vec(&["proxy", "--session-scope", "CANARY SCOPE!"]).expect_err("bad scope");
+    assert!(!err_scope.contains("CANARY"), "{err_scope}");
+    let err_mode = parse_vec(&[
+        "contour",
+        "serve",
+        "--upstream",
+        "http://127.0.0.1:8000",
+        "--mode",
+        "CANARY_MODE",
+    ])
+    .expect_err("bad mode");
+    assert!(!err_mode.contains("CANARY_MODE"), "{err_mode}");
+
+    // 3. `broxy scan` on invalid UTF-8 must not echo byte offsets.
+    let tmp = tempfile::tempdir()?;
+    let mut child = broxy_cmd(tmp.path())
+        .arg("scan")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(&[b'a', b'b', 0xff, b'c'])?;
+    }
+    let out = child.wait_with_output()?;
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !stderr.contains("index") && !stderr.contains("byte") && !stderr.contains('2'),
+        "scan UTF-8 error echoed offset: {stderr}"
+    );
+
+    // 4. `broxy validate` on two different-length invalid files produces identical static output (no offset/echo).
+    let bad_short = tmp.path().join("short.toml");
+    let bad_long = tmp.path().join("long.toml");
+    fs::write(&bad_short, concat!("sec", "ret = 'aaa' ???\n"))?;
+    fs::write(
+        &bad_long,
+        concat!("sec", "ret = 'aaaaaaaaaaaaaaaaaaaaaa' ???\n"),
+    )?;
+    for agent_val in ["0", "1"] {
+        let out_s = broxy_cmd(tmp.path())
+            .env("BROXY_AGENT", agent_val)
+            .args(["validate", "toml"])
+            .arg(&bad_short)
+            .output()?;
+        let out_l = broxy_cmd(tmp.path())
+            .env("BROXY_AGENT", agent_val)
+            .args(["validate", "toml"])
+            .arg(&bad_long)
+            .output()?;
+        assert_eq!(out_s.status.code(), Some(1));
+        assert_eq!(out_l.status.code(), Some(1));
+        assert_eq!(out_s.stdout, out_l.stdout, "validate stdout leaked length/offset (agent={agent_val})");
+        let txt = String::from_utf8_lossy(&out_s.stdout);
+        assert!(
+            !txt.contains("line") && !txt.contains("column") && !txt.contains("aaa"),
+            "validate output leaked location/content: {txt}"
+        );
+    }
+
+    // 5. `broxy run` on non-UTF-8 child output must not leak exact byte offset.
+    let run_s = broxy_cmd(tmp.path())
+        .args(["run", "--raw", "--shell", "--", "printf 'a\\377' >&2; exit 9"])
+        .output()?;
+    let run_l = broxy_cmd(tmp.path())
+        .args(["run", "--raw", "--shell", "--", "printf 'aaaaaaaaaaaa\\377' >&2; exit 9"])
+        .output()?;
+    assert_eq!(run_s.status.code(), Some(2));
+    assert_eq!(run_l.status.code(), Some(2));
+    assert_eq!(run_s.stderr, run_l.stderr, "run non-UTF-8 stderr leaked byte offset");
+    let run_err = String::from_utf8_lossy(&run_s.stderr);
+    assert!(
+        run_err.contains("non-UTF-8") && !run_err.contains("offset") && run_err.contains("status 9"),
+        "unexpected run non-UTF-8 stderr: {run_err}"
+    );
+    Ok(())
+}
+
+#[test]
+fn item6_verify_file_fifo_and_symlink_fail_fast_with_static_stderr() -> TestResult {
+    const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    const WRONG_SHA256: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+
+    let tmp = tempfile::tempdir()?;
+    let regular = tmp.path().join("regular_payload.bin");
+    fs::write(&regular, b"")?;
+    let regular_link = tmp.path().join("regular_link.bin");
+    symlink(&regular, &regular_link)?;
+
+    // Regular file and symlink-to-regular preserve MATCH (rc=0) and MISMATCH (rc=1) contracts.
+    for target in [&regular, &regular_link] {
+        let ok = broxy_cmd(tmp.path())
+            .args(["verify-file"])
+            .arg(target)
+            .arg(EMPTY_SHA256)
+            .output()?;
+        assert_eq!(ok.status.code(), Some(0));
+        assert!(String::from_utf8_lossy(&ok.stdout).starts_with("MATCH"));
+        assert!(ok.stderr.is_empty());
+
+        let mismatch = broxy_cmd(tmp.path())
+            .args(["verify-file"])
+            .arg(target)
+            .arg(WRONG_SHA256)
+            .output()?;
+        assert_eq!(mismatch.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&mismatch.stdout).starts_with("MISMATCH"));
+        assert!(mismatch.stderr.is_empty());
+    }
+
+    // Direct FIFO and symlink-to-FIFO fail fast (<2s) with rc=2, empty stdout, and static stderr.
+    let fifo = tmp.path().join("canary_fifo_secret_99");
+    let mkfifo_status = Command::new("mkfifo").arg(&fifo).status()?;
+    assert!(mkfifo_status.success(), "mkfifo failed");
+    let fifo_link = tmp.path().join("canary_link_secret_88");
+    symlink(&fifo, &fifo_link)?;
+
+    for target in [&fifo, &fifo_link] {
+        let start = Instant::now();
+        let mut child = broxy_cmd(tmp.path())
+            .args(["verify-file"])
+            .arg(target)
+            .arg(EMPTY_SHA256)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let deadline = start + Duration::from_secs(2);
+        let status = loop {
+            if let Some(st) = child.try_wait()? {
+                break st;
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("verify-file hung on FIFO target {}", target.display()).into());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        if let Some(mut out) = child.stdout.take() {
+            out.read_to_end(&mut stdout)?;
+        }
+        if let Some(mut err) = child.stderr.take() {
+            err.read_to_end(&mut stderr)?;
+        }
+        assert_eq!(status.code(), Some(2), "expected rc=2 for FIFO target");
+        assert!(
+            stdout.is_empty(),
+            "stdout must be empty on FIFO refusal: {:?}",
+            String::from_utf8_lossy(&stdout)
+        );
+        let err_text = String::from_utf8(stderr)?;
+        assert_eq!(
+            err_text.trim(),
+            "broxy: unsupported directory entry: FIFO",
+            "stderr must be static without path, name, or numbers: {err_text:?}"
+        );
+    }
+    Ok(())
+}

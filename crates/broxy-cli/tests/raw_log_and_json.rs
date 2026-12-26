@@ -367,7 +367,9 @@ fn raw_input_is_explicit_and_bad_bytes_never_report_success() -> Result {
     let out = cli(dir).args(["run", "--raw", "--shell", "--", "printf 'bad\\377' >&2; exit 9"]).output()?;
     assert_eq!(out.status.code(), Some(2));
     let error = String::from_utf8(out.stderr)?;
-    assert!(error.contains("offset 3") && error.contains("status 9"));
+    assert!(
+        error.contains("non-UTF-8") && !error.contains("offset") && error.contains("status 9")
+    );
     Ok(())
 }
 

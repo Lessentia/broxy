@@ -27,14 +27,37 @@ pub(in crate::shell) fn load_config(
 
     let merged = match (&baseline, overlay) {
         (Some(base), Some(ov)) => base.merge_overlay_tightening(&ov),
-        (Some(base), None) => base.clone(),
+        (Some(base), None) => {
+            let mut next = base.clone();
+            if next.proxy.has_configured_upstream() {
+                next.proxy.lock_upstream_from_baseline();
+            }
+            next
+        }
         (None, ov) => {
-            // Preserve the v0.1 implicit strict floor for existing modules.
+            // Preserve the v0.1 implicit strict floor for existing modules and limits.
             let mut candidate = ov.unwrap_or_default();
             let mut floor = BroxyConfig::default();
             floor.modules.mitm_proxy = candidate.modules.mitm_proxy;
             floor.modules.tool_guard = candidate.modules.tool_guard;
             candidate.modules = floor.modules.tighten(candidate.modules);
+            candidate.proxy.max_body_bytes = floor
+                .proxy
+                .max_body_bytes
+                .min(candidate.proxy.max_body_bytes);
+            candidate.proxy.mitm.max_tool_call_bytes = floor
+                .proxy
+                .mitm
+                .max_tool_call_bytes
+                .min(candidate.proxy.mitm.max_tool_call_bytes);
+            candidate.vault.ttl_seconds = floor
+                .vault
+                .ttl_seconds
+                .min(candidate.vault.ttl_seconds);
+            candidate.vault.max_entries = floor
+                .vault
+                .max_entries
+                .min(candidate.vault.max_entries);
             candidate.anti_spin.trip_threshold = floor
                 .anti_spin
                 .trip_threshold

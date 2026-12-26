@@ -14,7 +14,7 @@ use crate::domain::gate2_proto::{Gate2Decision, ValidatedGate2Span};
 use crate::domain::json_walk::rehydrate_json_body;
 use crate::domain::ru_guard::{
     BLOCKED_GATE2_MARKER, DROPPED_FREE_TEXT_MARKER, FreeTextGuardMode, RuGuardConfig,
-    is_free_text_danger_key,
+    is_free_text_danger_key, normalize_nbsp_and_cf,
 };
 use crate::domain::session_alias::SessionTokenAliaser;
 
@@ -43,7 +43,7 @@ pub(super) struct ActorState {
 impl ActorState {
     pub(super) fn audit_json(&self) -> Result<String, ProxyError> {
         serde_json::to_string(&self.session.audit_report())
-            .map_err(|e| ProxyError::InvalidHttp(e.to_string()))
+            .map_err(|_| ProxyError::InvalidHttp("failed to encode RU audit report".into()))
     }
 
     /// Atomically burns vaulted PII, RAM dictionary, alias ledger, and clinical seed.
@@ -52,7 +52,7 @@ impl ActorState {
         let burned = self
             .session
             .burn_and_reseed()
-            .map_err(|e| ProxyError::Io(format!("ru session burn failed: {e}")))?;
+            .map_err(|_| ProxyError::Io("ru session burn failed".into()))?;
         self.clinical_seed = fresh_random_seed()?;
         self.episode_seq = 0;
         self.flush_durable_audit();
@@ -127,7 +127,7 @@ impl ActorState {
         let prepared = if looks_like_semd_xml(raw) || raw.contains("1.2.643.5.1.13") {
             let anchor = self.next_episode_anchor()?;
             let report = scrub_semd_xml(raw, anchor)
-                .map_err(|e| ProxyError::InvalidHttp(format!("SEMD XML failed closed: {e}")))?;
+                .map_err(|_| ProxyError::InvalidHttp("SEMD XML failed closed".into()))?;
             if matches!(report.risk.decision, QuasiIdDecision::Blocked) {
                 return Err(ProxyError::InvalidHttp(
                     "blocked high-risk SEMD clinical document under 323-FZ / 152-FZ".into(),
@@ -137,10 +137,21 @@ impl ActorState {
         } else {
             raw.to_owned()
         };
+        if let Some(norm) = normalize_nbsp_and_cf(&prepared) {
+            let out = self
+                .session
+                .pseudonymize_for_cloud(&norm, now, day)
+                .map_err(|_| ProxyError::InvalidHttp("RU redaction failed".into()))?;
+            return Ok(if out.replacements > 0 {
+                out.text
+            } else {
+                prepared
+            });
+        }
         let out = self
             .session
             .pseudonymize_for_cloud(&prepared, now, day)
-            .map_err(|e| ProxyError::InvalidHttp(e.to_string()))?;
+            .map_err(|_| ProxyError::InvalidHttp("RU redaction failed".into()))?;
         Ok(out.text)
     }
 
@@ -238,7 +249,7 @@ impl ActorState {
         let out = self
             .session
             .rehydrate_for_sink_id(&decoded, sink, now, day)
-            .map_err(|e| ProxyError::InvalidHttp(format!("scoped sink rehydration denied: {e}")))?;
+            .map_err(|_| ProxyError::InvalidHttp("scoped sink rehydration denied".into()))?;
         self.flush_durable_audit();
         Ok(out)
     }
@@ -247,7 +258,7 @@ impl ActorState {
         self.episode_seq = self.episode_seq.saturating_add(1);
         let today = current_utc_clinical_date()?;
         TimelineAnchor::from_secret_episode(today, self.clinical_seed, self.episode_seq)
-            .map_err(|e| ProxyError::Io(e.to_string()))
+            .map_err(|_| ProxyError::Io("clinical anchor initialization failed".into()))
     }
 
     pub(super) fn flush_durable_audit(&self) {

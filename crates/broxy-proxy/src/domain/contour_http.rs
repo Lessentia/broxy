@@ -117,7 +117,7 @@ pub fn authorize_http_request(
         let body = std::str::from_utf8(&req.body)
             .map_err(|_| ContourRejection::bad_request("SQL body must be UTF-8 JSON"))?;
         let parsed: RawSqlBody = serde_json::from_str(body)
-            .map_err(|e| ContourRejection::bad_request(format!("invalid /_sql JSON: {e}")))?;
+            .map_err(|_| ContourRejection::bad_request("invalid /_sql JSON"))?;
         let approved = guard
             .authorize_sql(&parsed.sql)
             .map_err(|v| ContourRejection::forbidden(format_violations(&v)))?;
@@ -144,6 +144,6 @@ pub fn authorize_http_request(
     Ok(AuthorizedContourCall::OData(approved))
 }
 
-fn format_violations(v: &[ActionViolation]) -> String {
-    format!("contour action guard blocked request: {v:?}")
+fn format_violations(_v: &[ActionViolation]) -> String {
+    "contour action guard blocked request".to_owned()
 }

@@ -217,10 +217,9 @@ impl SessionTokenAliaser {
             return Ok(existing.clone());
         }
         if self.by_micro.len() >= self.max_entries {
-            return Err(ProxyError::InvalidHttp(format!(
-                "session alias ledger capacity exceeded (limit={})",
-                self.max_entries
-            )));
+            return Err(ProxyError::InvalidHttp(
+                "session alias ledger capacity exceeded".into(),
+            ));
         }
         let slot = match kind {
             AliasKind::Company => 0,

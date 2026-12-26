@@ -230,7 +230,11 @@ pub(super) fn create_store(path: &Path) -> Result<(), OpsError> {
         .recursive(true)
         .mode(0o700)
         .create(path)
-        .map_err(|err| io_error(path, err))
+        .map_err(|err| io_error(path, err))?;
+    if let Some(parent) = path.parent() {
+        super::entry::sync_dir(parent)?;
+    }
+    super::entry::sync_dir(path)
 }
 
 fn io_error(path: &Path, err: impl std::fmt::Display) -> OpsError {

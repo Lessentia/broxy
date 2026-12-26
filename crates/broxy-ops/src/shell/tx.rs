@@ -177,7 +177,7 @@ impl TxStore {
         if let Some(parent) = target.parent()
             && !parent.as_os_str().is_empty()
         {
-            fs::create_dir_all(parent).map_err(|e| io_error(parent, e))?;
+            entry::create_dir_all_synced(parent)?;
         }
         self.ensure_outside_store(target)
     }

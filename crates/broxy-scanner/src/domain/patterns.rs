@@ -53,6 +53,7 @@ impl ScannerEngine {
             || text.as_bytes().contains(&b'\'')
             || text.as_bytes().contains(&b'{')
             || self.has_pem_marker(text)
+            || super::unicode::has_format_char(text)
         {
             return self.scan_region(text, policy);
         }
@@ -96,7 +97,7 @@ impl ScannerEngine {
             policy,
             &extract_handles_if_present(text),
             &[],
-            (Left::Boundary, Resume::Plain),
+            (Left::Boundary, Resume::Plain, true),
             |_| {},
         )
         .0
@@ -108,12 +109,42 @@ impl ScannerEngine {
         policy: &ScanPolicy,
         protected: &[(usize, usize)],
         heads: &[Lead],
-        (left, resume): (Left, Resume),
+        (left, resume, eof): (Left, Resume, bool),
         mut witness: impl FnMut(Lexeme),
     ) -> (Vec<DetectedSpan>, Syntax) {
         if text.is_empty() {
             return (Vec::new(), Syntax::default());
         }
+        if !super::unicode::has_format_char(text) {
+            return self.region_plain((text, &[]), policy, protected, heads, (left, resume, eof), witness);
+        }
+        let view = super::unicode::CfView::build(text);
+        if view.clean.is_empty() {
+            return (Vec::new(), Syntax::default());
+        }
+        let clean_protected = view.project_handles(protected);
+        let (spans, mut syntax) = self.region_plain(
+            (&view.clean, view.cf_slice()),
+            policy,
+            &clean_protected,
+            heads,
+            (left, resume, eof),
+            |hit| witness(view.project_lexeme(hit)),
+        );
+        let mapped = spans.into_iter().map(|s| view.project_span(s)).collect();
+        syntax.project(&view);
+        (mapped, syntax)
+    }
+
+    fn region_plain(
+        &self,
+        (text, cf): (&str, &[bool]),
+        policy: &ScanPolicy,
+        protected: &[(usize, usize)],
+        heads: &[Lead],
+        (left, resume, eof): (Left, Resume, bool),
+        mut witness: impl FnMut(Lexeme),
+    ) -> (Vec<DetectedSpan>, Syntax) {
         let mut syntax = Syntax::read(text, left, &self.rules, resume, protected);
         let mut candidates = Vec::new();
         if policy.secrets.is_enabled() {
@@ -123,10 +154,10 @@ impl ScannerEngine {
             let mut expressions = Vec::new();
             let mut data_fields = Vec::new();
             self.rules.visit(
-                text,
+                (text, cf),
                 protected,
                 heads,
-                left,
+                (left, eof),
                 |at| syntax.owns_parameter(at),
                 |lexeme| {
                     let e = &lexeme.evidence;
@@ -159,10 +190,10 @@ impl ScannerEngine {
             }
         }
         if policy.pass_by_ref.is_enabled() {
-            find_hashes_and_uuids(text, policy, left, &mut candidates);
+            find_hashes_and_uuids(text, cf, policy, left, &mut candidates);
         }
         if policy.fingerprint.is_enabled() {
-            candidates.extend(find_fingerprint_spans_with_left(text, left));
+            candidates.extend(find_fingerprint_spans_with_left(text, cf, left));
         }
         if policy.fingerprint.is_enabled() || policy.secrets.is_enabled() {
             super::lex::identities(text, protected, policy.secrets.is_enabled(), policy.fingerprint.is_enabled(), |hit| {

@@ -94,12 +94,12 @@ pub(super) fn collect_entropy_spans(
     for window in gaps(0..text.len(), separators) {
         let source = &text[window.clone()];
         for run in super::runs::candidates(source.as_bytes(), min_len, is_token_byte) {
-            let at = window.start + run.start;
-            let Some(token) = source.as_bytes().get(run) else {
+            let full = trim_comment_edges(text, window.start + run.start..window.start + run.end);
+            let Some(token) = text.as_bytes().get(full.clone()) else {
                 continue;
             };
             for part in super::lex::assignment_parts(token) {
-                let range = at + part.start..at + part.end;
+                let range = trim_comment_edges(text, full.start + part.start..full.start + part.end);
                 if range.len() >= min_len {
                     visit_components(&text[range.clone()], range.start, &mut score);
                 }
@@ -107,6 +107,35 @@ pub(super) fn collect_entropy_spans(
         }
     }
     spans
+}
+
+fn trim_comment_edges(text: &str, mut range: Range<usize>) -> Range<usize> {
+    let bytes = text.as_bytes();
+    loop {
+        let prev = range.clone();
+        if text.get(range.clone()).is_some_and(|s| s.starts_with("//") || s.starts_with("--")) {
+            range.start += 2;
+        } else if range.start > 0
+            && bytes.get(range.start - 1) == Some(&b'*')
+            && bytes.get(range.start) == Some(&b'/')
+        {
+            range.start += 1;
+        }
+        if range.len() >= 2
+            && bytes.get(range.end) == Some(&b'>')
+            && text.get(range.clone()).is_some_and(|s| s.ends_with("--"))
+        {
+            range.end -= 2;
+        } else if !range.is_empty()
+            && bytes.get(range.end) == Some(&b'*')
+            && bytes.get(range.end - 1) == Some(&b'/')
+        {
+            range.end -= 1;
+        }
+        if range == prev || range.is_empty() {
+            return range;
+        }
+    }
 }
 
 fn visit_components(token: &str, start: usize, mut visit: impl FnMut(Range<usize>)) {
