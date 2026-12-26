@@ -158,9 +158,7 @@ pub(super) const EN_STOPWORDS: &[&str] = &[
     "excp", "sheet", "warehouse", "logistics", "shipments", "events", "customers", "branches",
     "regions", "code", "title", "city", "email", "type", "id", "ok", "day", "box", "ops",
     "russia", "moscow", "kazan", "siberia", "ural", "caucasus", "yakutia", "tatarstan", "apache",
-    "license", "github", "master", "main", "release", "version", "config", "jan", "feb", "mar",
-    "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec", "mon", "tue", "wed", "thu",
-    "fri", "sat", "sun", "display", "screen", "none", "window", "windows", "linux", "macos",
-    "bootstrap", "loader", "loading", "installer", "early", "texture", "maximum", "physical",
-    "virtual", "drawable",
+    "license", "github", "master", "main", "release", "version", "config", "display", "screen",
+    "window", "windows", "linux", "macos", "bootstrap", "loader", "loading", "installer",
+    "texture", "maximum", "physical", "virtual", "drawable",
 ];

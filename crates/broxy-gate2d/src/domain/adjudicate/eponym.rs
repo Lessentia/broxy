@@ -5,6 +5,7 @@ mod catalog;
 mod checks;
 mod forms;
 mod inn;
+mod rural;
 mod spans;
 
 pub(crate) use catalog::{

@@ -176,14 +176,25 @@ fn pair_has_stopword(slice: &str) -> bool {
 
 const WINDOW_THRESHOLD_BYTES: usize = 512;
 const WINDOW_CONTEXT_BYTES: usize = 80;
-const MAX_TRANSLIT_SPANS: usize = 16;
 
-fn merge_translit_windows(text: &str, matches: &[Range<usize>]) -> Vec<(usize, usize)> {
+fn merge_translit_windows(
+    text: &str,
+    matches: &[Range<usize>],
+    locked: &[Range<usize>],
+) -> Vec<(usize, usize)> {
     let mut windows: Vec<(usize, usize)> = Vec::new();
     for range in matches {
-        let ws = text.floor_char_boundary(range.start.saturating_sub(WINDOW_CONTEXT_BYTES));
-        let we = text
+        let mut ws = text.floor_char_boundary(range.start.saturating_sub(WINDOW_CONTEXT_BYTES));
+        let mut we = text
             .ceil_char_boundary(range.end.saturating_add(WINDOW_CONTEXT_BYTES).min(text.len()));
+        for lock in locked {
+            if lock.start < ws && ws < lock.end {
+                ws = lock.start;
+            }
+            if lock.start < we && we < lock.end {
+                we = lock.end;
+            }
+        }
         if let Some((_, last_end)) = windows.last_mut()
             && ws <= *last_end
         {
@@ -215,8 +226,12 @@ fn push_translit_span(
     }
 }
 
-fn build_windowed_translit_view(text: &str, matches: &[Range<usize>]) -> P3TranslitView {
-    let windows = merge_translit_windows(text, matches);
+fn build_windowed_translit_view(
+    text: &str,
+    matches: &[Range<usize>],
+    locked: &[Range<usize>],
+) -> P3TranslitView {
+    let windows = merge_translit_windows(text, matches, locked);
     let cap: usize = windows.iter().map(|(a, b)| (b - a) * 2).sum();
     let mut cyrillic_text = String::with_capacity(cap);
     let mut spans = Vec::with_capacity(matches.len());
@@ -227,7 +242,7 @@ fn build_windowed_translit_view(text: &str, matches: &[Range<usize>]) -> P3Trans
         }
         let mut pos = ws;
         while let Some(range) = matches.get(match_idx)
-            && range.start < we
+            && range.end <= we
         {
             if let Some(head) = text.get(pos..range.start) {
                 cyrillic_text.push_str(head);
@@ -246,9 +261,9 @@ fn build_windowed_translit_view(text: &str, matches: &[Range<usize>]) -> P3Trans
     }
 }
 
-/// Builds a gated Selective-P3 transliteration view for non-code Latin proper-name pairs.
-/// On long texts (`> 512` bytes), projects merged `±80`-byte context windows around candidate pairs
-/// so P3 inference never multiplies ONNX chunks across unrelated log/template text.
+/// Builds a gated Selective-P3 transliteration view covering ALL non-code Latin proper-name pairs.
+/// On long texts (`> 512` bytes), projects merged `±80`-byte UTF-8 context windows around all
+/// matched pairs while keeping armored locked ranges intact and exact byte coordinates preserved.
 #[must_use]
 pub fn build_p3_translit_view(
     text: &str,
@@ -260,9 +275,7 @@ pub fn build_p3_translit_view(
     }
     let mut matches = Vec::new();
     let mut cur = 0usize;
-    while matches.len() < MAX_TRANSLIT_SPANS
-        && let Some(range) = next_translit_pair(text, cur, locked)
-    {
+    while let Some(range) = next_translit_pair(text, cur, locked) {
         cur = range.end;
         matches.push(range);
     }
@@ -270,7 +283,7 @@ pub fn build_p3_translit_view(
         return None;
     }
     if text.len() > WINDOW_THRESHOLD_BYTES {
-        return Some(build_windowed_translit_view(text, &matches));
+        return Some(build_windowed_translit_view(text, &matches, locked));
     }
     let mut cyrillic_text = String::with_capacity(text.len() * 2);
     let mut spans = Vec::with_capacity(matches.len());

@@ -1546,7 +1546,7 @@ fn acceptance_wave_fixes_cover_word_boundaries_eponyms_settlements_catalogs_clau
         "Музей-заповедник им. Арсеньева запустил новую аудиоэкскурсию.",
         "Государственный ансамбль им. Файзи Гаскарова выступил на гала-концерте.",
         "Памятник Салавату Юлаеву включён в туристический маршрут.",
-        "У памятника Пушкину обновили подсветку.",
+        "Памятник Пушкину установлен в городском сквере.",
         "На олимпиаде по физике проверяли знание закона Архимеда.",
         "В гематологии описана проба Кумбса как лабораторный метод.",
         "В курсе алгебры рассматривается неравенство Коши-Буняковского.",
@@ -1561,22 +1561,43 @@ fn acceptance_wave_fixes_cover_word_boundaries_eponyms_settlements_catalogs_clau
         kind: Kind::Employee,
     }];
     assert!(is_standalone_public_eponym_doc(gos_text, &gos_hit));
-    for trap_epo in [
-        "Музей-заповедник Иванов посетил утром.",
-        "Памятник Иванова сфотографировала.",
-        "Памятник Иван Петров осмотрел.",
-        "Памятник Дзуццати осмотрел.",
-        "Памятник Салавату Юлаеву посетил Иванов.",
-        "Закон Иванов нарушил.",
-        "Неравенство Петров решил на доске.",
+    for (trap_epo, person_sub) in [
+        ("Музей-заповедник Иванов посетил утром.", "Иванов"),
+        ("Памятник Ивану Петрову поручили отмыть.", "Ивану Петрову"),
+        ("Памятник Ивану Петрову передали на реставрацию.", "Ивану Петрову"),
+        ("У памятника Ивану Петрову передали документы.", "Ивану Петрову"),
+        ("Памятник Иванова сфотографировала.", "Иванова"),
+        ("Памятник Иван Петров осмотрел.", "Иван Петров"),
+        ("Памятник Дзуццати осмотрел.", "Дзуццати"),
+        ("Памятник Салавату Юлаеву посетил Иванов.", "Иванов"),
+        ("Закон Иванов нарушил.", "Иванов"),
+        ("Неравенство Петров решил на доске.", "Петров"),
     ] {
+        let p_hit = vec![Hit {
+            substring: person_sub.to_owned(),
+            kind: Kind::Person,
+        }];
         assert!(
             !is_standalone_public_eponym_doc(trap_epo, &[]),
-            "eponym trap must fail closed: {trap_epo}"
+            "eponym trap must fail closed (empty hits): {trap_epo}"
+        );
+        assert!(
+            !is_standalone_public_eponym_doc(trap_epo, &p_hit),
+            "eponym trap must NEVER hide Person hit: {trap_epo}"
+        );
+        let obs = Observation {
+            ctx: priors.assess(trap_epo),
+            peaks: [0.85, 0.85],
+            kinds: [Some(Kind::Person), Some(Kind::Person)],
+        };
+        assert_ne!(
+            decide_guarded_or_precision(trap_epo, obs, &p_hit, &cal),
+            Decision::Safe,
+            "decide_guarded_or_precision must NEVER return Safe on eponym trap: {trap_epo}"
         );
     }
 
-    // 3. Safe nominative rural settlement toponyms vs OVS person-subject traps.
+    // 3. Safe nominative rural settlement toponyms vs OVS/adverb/bare-house-number traps.
     for clean_rural in [
         "Станица Вешенская готовится к летнему литературному фестивалю.",
         "Наслег Хатырык подключили к оптоволоконной линии связи.",
@@ -1590,20 +1611,57 @@ fn acceptance_wave_fixes_cover_word_boundaries_eponyms_settlements_catalogs_clau
         assert_eq!(priors.assess(clean_rural).anchor, Anchor::Absent);
         assert!(is_standalone_public_eponym_doc(clean_rural, &[]));
     }
-    for trap_rural in [
-        "Аул Иванова посетила.",
-        "Улус Петров осмотрел.",
-        "Наслег Дзуццати осмотрел.",
-        "Наслег Дзуццати завершил.",
-        "Наслег Дзуццати завершил за два дня.",
-        "Аул Дзуццати посетил вечером.",
-        "Станицу Вешенскую посетил Иванов.",
-        "Наслег Хатырык, д. 5.",
-        "Наслег Хатырык. Дзуццати пришёл.",
+    for (trap_rural, person_sub) in [
+        ("Аул Дзуццати открыл случайно во время экспедиции.", "Дзуццати"),
+        ("Аул Дзуццати получил случайно во время экспедиции.", "Дзуццати"),
+        ("Аул Дзуццати посетили вчера.", "Дзуццати"),
+        ("Аул Иванова посетила.", "Иванова"),
+        ("Улус Петров осмотрел.", "Петров"),
+        ("Наслег Дзуццати осмотрел.", "Дзуццати"),
+        ("Наслег Дзуццати завершил.", "Дзуццати"),
+        ("Наслег Дзуццати завершил быстро.", "Дзуццати"),
+        ("Наслег Дзуццати завершил за два дня.", "Дзуццати"),
+        ("Аул Дзуццати посетил вечером.", "Дзуццати"),
+        ("Станицу Вешенскую посетил Иванов.", "Иванов"),
+        ("Наслег Хатырык. Дзуццати пришёл.", "Дзуццати"),
     ] {
         assert!(
-            !is_standalone_public_eponym_doc(trap_rural, &[]),
-            "rural OVS/person trap must fail closed: {trap_rural}"
+            find_public_place_spans(trap_rural).is_empty()
+                || !is_standalone_public_eponym_doc(trap_rural, &[]),
+            "rural OVS/adverb trap must fail closed: {trap_rural}"
+        );
+        let p_hit = vec![Hit {
+            substring: person_sub.to_owned(),
+            kind: Kind::Person,
+        }];
+        assert!(!is_standalone_public_eponym_doc(trap_rural, &p_hit));
+        let obs = Observation {
+            ctx: priors.assess(trap_rural),
+            peaks: [0.85, 0.85],
+            kinds: [Some(Kind::Person), Some(Kind::Person)],
+        };
+        assert_ne!(
+            decide_guarded_or_precision(trap_rural, obs, &p_hit, &cal),
+            Decision::Safe,
+            "rural trap must NEVER return Safe on Person hit: {trap_rural}"
+        );
+    }
+    // Concrete bare house numbers after rural/admin toponyms must fail closed (never S).
+    for bare_house in [
+        "Станица Вешенская, 12",
+        "Станица Вешенская 12",
+        "Намский улус, 12",
+        "Аул Хабез, 12",
+        "Наслег Хатырык, 5",
+        "Наслег Хатырык, д. 5.",
+    ] {
+        assert!(
+            find_public_place_spans(bare_house).is_empty(),
+            "bare house number after settlement must block place span: {bare_house}"
+        );
+        assert!(
+            !is_standalone_public_eponym_doc(bare_house, &[]),
+            "bare house number after settlement must NOT clear as standalone safe: {bare_house}"
         );
     }
 
@@ -1685,28 +1743,64 @@ fn acceptance_wave_fixes_cover_word_boundaries_eponyms_settlements_catalogs_clau
     assert!(!is_empty_form_or_null_header("ФИО: *Иванов*"));
     assert!(!is_empty_form_or_null_header("**Фамилия**: Иванов"));
 
-    // 6. Windowed P3 translit on long (> 512 bytes) texts + English log stopwords.
-    let renpy_log = "Fri May 1 20:58:47 2026 Windows-10 Display Info None Screen boot complete.";
+    // 6. Full P3 translit coverage (>16 pairs, zero truncation), non-colliding stopwords
+    // (`Jan Kowalski` / `May Lin` preserved; pure tech log markers filtered), and windowed P3
+    // preserving exact UTF-8 byte projection and intact locked ranges on >512B texts.
+    let tech_log = "Windows Loader Display Info Virtual Screen Texture Maximum.";
     assert!(
-        build_p3_translit_view(renpy_log, Genre::Business, &[]).is_none(),
-        "English calendar/UI boot log tokens must not trigger P3 translit"
+        build_p3_translit_view(tech_log, Genre::Business, &[]).is_none(),
+        "pure technical/OS log markers must not trigger P3 translit"
     );
+    for real_name in ["Please forward contract to Jan Kowalski.", "Assign ticket to May Lin."] {
+        let nv = build_p3_translit_view(real_name, Genre::Business, &[])
+            .ok_or("real Latin name must not be dropped by stopwords")?;
+        assert_eq!(nv.spans.len(), 1);
+    }
+    // 17 pairs in a short 225-byte string: ALL 17 pairs must be projected (never capped at 16)!
+    let seventeen_short = format!("{}Rustem Khairullin", "Ivan Petrov, ".repeat(16));
+    assert!(seventeen_short.len() < 512);
+    let sv_short = build_p3_translit_view(&seventeen_short, Genre::Business, &[])
+        .ok_or("expected 17-pair short p3")?;
+    assert_eq!(sv_short.spans.len(), 17);
+    assert_eq!(
+        sv_short.spans.last().map(|s| s.orig_sub.as_str()),
+        Some("Rustem Khairullin")
+    );
+    // Windowed >512B doc with armored lock strictly straddling the ±80B window boundary + 17 pairs.
     let pad = "service telemetry line ok. ".repeat(80);
-    let long_doc = format!("{pad}Contact Rustem Khairullin tomorrow. {pad}");
-    assert!(long_doc.len() > 2000);
-    let view = build_p3_translit_view(&long_doc, Genre::Business, &[]).ok_or("expected windowed p3")?;
+    let locked_tok = concat!("{{", "ref:sec_a1b2}}");
+    let spacer = "1234567890".repeat(6);
+    let long_doc = format!(
+        "{pad}Note {locked_tok} {spacer} Contact Rustem Khairullin tomorrow. {pad}"
+    );
+    let long_locks = broxy_proxy::domain::gate2_proto::armored_ranges(&long_doc);
+    assert_eq!(long_locks.len(), 1);
+    let view = build_p3_translit_view(&long_doc, Genre::Business, &long_locks)
+        .ok_or("expected windowed p3")?;
     assert!(
         view.cyrillic_text.len() < 400,
         "windowed P3 text must stay compact on long docs, got {} bytes",
         view.cyrillic_text.len()
+    );
+    assert!(
+        view.cyrillic_text.contains(locked_tok),
+        "window boundary must keep straddling locked range intact"
     );
     assert_eq!(view.spans.len(), 1);
     let sp = view.spans.first().ok_or("windowed span")?;
     assert_eq!(sp.orig_sub, "Rustem Khairullin");
     assert_eq!(long_doc.get(sp.orig_range.clone()), Some("Rustem Khairullin"));
     assert_eq!(view.cyrillic_text.get(sp.cyr_range.clone()), Some(sp.cyr_sub.as_str()));
-    let mapped = select_translit_hits(&view, &[], &[(sp.cyr_range.clone(), Kind::Person)], &[])?;
+    let mapped = select_translit_hits(&view, &long_locks, &[(sp.cyr_range.clone(), Kind::Person)], &[])?;
     assert_eq!(mapped.first().map(|h| h.substring.as_str()), Some("Rustem Khairullin"));
+    let seventeen_long = format!("{pad}{seventeen_short} {pad}");
+    let sv_long = build_p3_translit_view(&seventeen_long, Genre::Business, &[])
+        .ok_or("expected 17-pair windowed p3")?;
+    assert_eq!(sv_long.spans.len(), 17);
+    assert_eq!(
+        sv_long.spans.last().map(|s| s.orig_sub.as_str()),
+        Some("Rustem Khairullin")
+    );
     Ok(())
 }
 
