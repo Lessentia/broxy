@@ -1,9 +1,11 @@
 //! Proper-name state machine for hyphenated names, multinational surnames, and compound patronymics.
 
 use super::super::code::is_bsl_keyword;
+use super::super::eponym::is_admin_toponym_modifier;
 use super::super::lexicon::{
     is_hyphen_name_suffix, is_init_surname_or_name, is_non_name_sentence_starter,
     is_non_person_cap, is_patronymic_word, is_postpositive_patronymic_particle,
+    is_short_asian_caps, is_short_asian_title,
 };
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -72,20 +74,28 @@ impl NameScanState {
         self.prev = PrevToken::None;
     }
 
-    pub(super) fn record_word(&mut self, word: &str, is_code: bool, code_ident: bool) {
+    pub(super) fn record_word(
+        &mut self,
+        word: &str,
+        next_word: Option<&str>,
+        is_code: bool,
+        code_ident: bool,
+    ) {
         if word.contains(['-', '‑', '–']) {
-            self.record_hyphenated(word, is_code, code_ident);
+            self.record_hyphenated(word, next_word, is_code, code_ident);
             self.initial = false;
             return;
         }
         let mut letters = word.chars();
         let title =
             letters.next().is_some_and(char::is_uppercase) && letters.all(char::is_lowercase);
-        let all_caps_name =
-            !title && word.chars().count() >= 4 && word.chars().all(char::is_uppercase);
+        let short_asian_caps = is_contextual_short_asian_caps(word, next_word);
+        let all_caps_name = !title
+            && (short_asian_caps
+                || (word.chars().count() >= 4 && word.chars().all(char::is_uppercase)));
         let low = word.to_lowercase().replace('ё', "е");
         if title || all_caps_name {
-            self.record_capitalized(word, &low, title, is_code, code_ident);
+            self.record_capitalized(word, &low, next_word, title, is_code, code_ident);
         } else if !code_ident && self.accepts_trailing_particle(&low) {
             self.outcome.promote_multi();
             self.prev = PrevToken::Name;
@@ -99,6 +109,7 @@ impl NameScanState {
         &mut self,
         word: &str,
         low: &str,
+        next_word: Option<&str>,
         title: bool,
         is_code: bool,
         code_ident: bool,
@@ -108,7 +119,9 @@ impl NameScanState {
             self.prev = PrevToken::Starter;
             return;
         }
-        let institutional = is_non_person_cap(word) || (is_code && is_bsl_keyword(word));
+        let admin_toponym = !is_code && is_admin_toponym_modifier(word, next_word);
+        let institutional =
+            is_non_person_cap(word) || admin_toponym || (is_code && is_bsl_keyword(word));
         let starter = is_non_name_sentence_starter(word);
         if self.initial && starter && !institutional {
             self.prev = PrevToken::Starter;
@@ -117,12 +130,16 @@ impl NameScanState {
         self.run += 1;
         self.run_has_person_word |= !institutional;
         let patronymic = !institutional && is_patronymic_word(low);
-        let surname_like = !institutional && !starter && is_init_surname_or_name(low);
+        let short_asian_caps = is_contextual_short_asian_caps(word, next_word);
+        let surname_like = short_asian_caps
+            || is_short_asian_title(word)
+            || (!institutional && !starter && is_init_surname_or_name(low));
         let init_surname = title && self.initial && surname_like;
         if (self.run >= 2 && self.run_has_person_word) || patronymic {
             self.outcome.promote_multi();
         } else if !code_ident
             && (init_surname
+                || short_asian_caps
                 || (title
                     && !self.initial
                     && !institutional
@@ -131,7 +148,7 @@ impl NameScanState {
         {
             self.outcome.promote_single();
         }
-        self.prev = if starter {
+        self.prev = if starter || admin_toponym {
             PrevToken::Starter
         } else if surname_like {
             PrevToken::Surname
@@ -151,7 +168,18 @@ impl NameScanState {
         }
     }
 
-    fn record_hyphenated(&mut self, word: &str, is_code: bool, code_ident: bool) {
+    fn record_hyphenated(
+        &mut self,
+        word: &str,
+        next_word: Option<&str>,
+        is_code: bool,
+        code_ident: bool,
+    ) {
+        if !is_code && is_admin_toponym_modifier(word, next_word) {
+            self.run += 1;
+            self.prev = PrevToken::Starter;
+            return;
+        }
         let parts: Vec<&str> = word
             .split(['-', '‑', '–'])
             .filter(|p| !p.is_empty())
@@ -203,4 +231,18 @@ impl NameScanState {
             self.reset_run();
         }
     }
+}
+
+/// Suppresses 2-letter ALL-CAPS Russian particle/acronym collisions (`ЛИ`, `АН`) only when
+/// immediately followed by another multi-char ALL-CAPS word (`ЕСТЬ ЛИ ДОСТУП`, `АН РФ`).
+fn is_contextual_short_asian_caps(word: &str, next_word: Option<&str>) -> bool {
+    if !is_short_asian_caps(word) {
+        return false;
+    }
+    if matches!(word, "ЛИ" | "АН")
+        && next_word.is_some_and(|n| n.chars().count() >= 2 && n.chars().all(char::is_uppercase))
+    {
+        return false;
+    }
+    true
 }

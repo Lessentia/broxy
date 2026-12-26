@@ -155,7 +155,7 @@ const ADJ_CASE_ENDINGS: &[&str] = &[
     "ую", "юю", "ые", "ие", "ых", "их", "ыми", "ими",
 ];
 
-pub(super) fn is_geo_non_person(low: &str) -> bool {
+pub(crate) fn is_geo_non_person(low: &str) -> bool {
     if EXACT_GEO_WORDS.contains(&low) {
         return true;
     }

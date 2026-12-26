@@ -242,6 +242,34 @@ impl Calibration {
     }
 }
 
+/// Unambiguous Russian clinical pathology heads permitted ONLY for `Kind::Patient` hits
+/// inside unanchored `Genre::Medical` reference sentences when `Small` and `Base` disagree.
+/// Never applies to `Kind::Person`, `B_surgical`, or `FastSafe`.
+fn is_clinical_pathology_head(word: &str) -> bool {
+    let low = word.to_lowercase().replace('ё', "е");
+    matches!(
+        low.as_str(),
+        "фибрилляция"
+            | "фибрилляции"
+            | "аритмия"
+            | "аритмии"
+            | "гипертензия"
+            | "гипертензии"
+            | "тахикардия"
+            | "тахикардии"
+            | "брадикардия"
+            | "брадикардии"
+            | "пневмония"
+            | "пневмонии"
+            | "ишемия"
+            | "ишемии"
+            | "анемия"
+            | "анемии"
+            | "тромбоэмболия"
+            | "тромбоэмболии"
+    )
+}
+
 /// Evaluates the guarded/precision arbitration decision from context priors, model hits,
 /// and calibrated risk without dropping lowercase `Person` hits inside code literals or comments.
 #[must_use]
@@ -269,8 +297,32 @@ pub fn decide_guarded_or_precision(
                     .all(|w| {
                         !w.starts_with(char::is_uppercase)
                             || super::adjudicate::is_non_name_sentence_starter(w)
+                            || (row.ctx.anchor == Anchor::Absent
+                                && !row.ctx.has_multi_word_name
+                                && (super::adjudicate::is_non_person_cap(w)
+                                    || (row.ctx.genre == Genre::Medical
+                                        && h.kind == Kind::Patient
+                                        && is_clinical_pathology_head(w))))
                     })
         });
+    let has_person_or_secret_hit = hits.iter().any(|h| {
+        matches!(
+            h.kind,
+            Kind::Person | Kind::Employee | Kind::CommercialSecret
+        )
+    });
+    if !concrete_address
+        && !code_text_person
+        && row.ctx.anchor == Anchor::Absent
+        && !row.ctx.has_person_name
+        && !row.ctx.has_multi_word_name
+        && (super::adjudicate::is_standalone_public_eponym_doc(text, hits)
+            || (!has_person_or_secret_hit
+                && !super::adjudicate::has_ru_identity_document(text)
+                && super::adjudicate::is_public_medical_catalog_line(text)))
+    {
+        return Decision::Safe;
+    }
     if public
         && hits_non_personal
         && !code_text_person

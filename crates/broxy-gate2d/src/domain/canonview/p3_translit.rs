@@ -1,0 +1,256 @@
+//! Gated Selective-P3 Latin-to-Cyrillic transliteration view for non-code Latin proper-name pairs.
+
+use super::{
+    P3TranslitView, TranslitSpan,
+    p3::{is_word_boundary_left, is_word_boundary_right, overlaps_locked},
+    tables::{EN_STOPWORDS, LATIN_DIGRAPHS, TRANSLIT_PARTICLES, latin_single_to_cyr},
+};
+use crate::domain::{
+    adjudicate::Genre,
+    wire::{Hit, Kind},
+};
+use std::ops::Range;
+
+/// Transliterates one Latin word to Cyrillic preserving title/upper case.
+#[must_use]
+pub fn translit_latin_word_to_cyr(word: &str) -> String {
+    if word.is_empty() {
+        return String::new();
+    }
+    let title_case = word.bytes().next().is_some_and(|b| b.is_ascii_uppercase())
+        && word.bytes().skip(1).all(|b| b.is_ascii_lowercase());
+    let all_upper = word.len() >= 2 && word.bytes().all(|b| b.is_ascii_uppercase());
+    let low = word.to_ascii_lowercase();
+    let mut cyr = String::with_capacity(word.len() * 2);
+    let mut i = 0usize;
+    while let Some(rest) = low.get(i..) {
+        if rest.is_empty() {
+            break;
+        }
+        if let Some((dg, rep)) = LATIN_DIGRAPHS.iter().find(|(dg, _)| rest.starts_with(dg)) {
+            cyr.push_str(rep);
+            i += dg.len();
+            continue;
+        }
+        let Some(first) = rest.chars().next() else {
+            break;
+        };
+        if let Ok(b) = u8::try_from(first)
+            && let Some(rep) = latin_single_to_cyr(b)
+        {
+            cyr.push_str(rep);
+        } else {
+            cyr.push(first);
+        }
+        i += first.len_utf8();
+    }
+    if all_upper {
+        cyr.to_uppercase()
+    } else if title_case {
+        let mut chars = cyr.chars();
+        let Some(head) = chars.next() else {
+            return cyr;
+        };
+        let mut titled = head.to_uppercase().to_string();
+        titled.push_str(chars.as_str());
+        titled
+    } else {
+        cyr
+    }
+}
+
+fn translit_latin_span(span: &str) -> String {
+    let mut out = String::with_capacity(span.len() * 2);
+    let mut start: Option<usize> = None;
+    for (idx, ch) in span.char_indices().chain(std::iter::once((span.len(), ' '))) {
+        if ch.is_ascii_alphabetic() {
+            start.get_or_insert(idx);
+            continue;
+        }
+        if let Some(a) = start.take()
+            && let Some(word) = span.get(a..idx)
+        {
+            out.push_str(&translit_latin_word_to_cyr(word));
+        }
+        if idx < span.len() {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn parse_title_word(bytes: &[u8], start: usize, allow_hyphen: bool) -> Option<usize> {
+    if !is_word_boundary_left(bytes, start) || !bytes.get(start).is_some_and(u8::is_ascii_uppercase)
+    {
+        return None;
+    }
+    let mut end = start + 1;
+    while bytes.get(end).is_some_and(u8::is_ascii_lowercase) && end - start <= 21 {
+        end += 1;
+    }
+    if end - start < 2 {
+        return None;
+    }
+    if allow_hyphen && bytes.get(end) == Some(&b'-') {
+        let h_start = end + 1;
+        let mut h_end = h_start;
+        while bytes.get(h_end).is_some_and(u8::is_ascii_alphabetic) && h_end - h_start <= 16 {
+            h_end += 1;
+        }
+        if h_end - h_start >= 2 {
+            end = h_end;
+        }
+    }
+    is_word_boundary_right(bytes, end).then_some(end)
+}
+
+fn next_translit_pair(text: &str, from: usize, locked: &[Range<usize>]) -> Option<Range<usize>> {
+    let bytes = text.as_bytes();
+    let mut i = from;
+    while i < bytes.len() {
+        let Some(w1_end) = parse_title_word(bytes, i, true) else {
+            i += 1;
+            continue;
+        };
+        let mut sp = w1_end;
+        while bytes.get(sp).is_some_and(|b| matches!(b, b' ' | b'\t')) {
+            sp += 1;
+        }
+        if sp == w1_end {
+            i = w1_end;
+            continue;
+        }
+        let Some(w2_end) = parse_title_word(bytes, sp, false) else {
+            i = w1_end;
+            continue;
+        };
+        if w2_end - sp < 3 {
+            i = w1_end;
+            continue;
+        }
+        let mut end = w2_end;
+        let mut sp2 = w2_end;
+        while bytes.get(sp2).is_some_and(|b| matches!(b, b' ' | b'\t')) {
+            sp2 += 1;
+        }
+        if sp2 > w2_end {
+            let mut p_end = sp2;
+            while bytes.get(p_end).is_some_and(u8::is_ascii_lowercase) {
+                p_end += 1;
+            }
+            if is_word_boundary_right(bytes, p_end)
+                && text
+                    .get(sp2..p_end)
+                    .is_some_and(|p| TRANSLIT_PARTICLES.contains(&p))
+            {
+                end = p_end;
+            }
+        }
+        if !overlaps_locked(i, end, locked)
+            && let Some(slice) = text.get(i..end)
+            && !pair_has_stopword(slice)
+        {
+            return Some(i..end);
+        }
+        i = w1_end;
+    }
+    None
+}
+
+fn pair_has_stopword(slice: &str) -> bool {
+    let mut checked = 0usize;
+    for part in slice.split(|c: char| c.is_whitespace() || c == '-') {
+        if part.is_empty() {
+            continue;
+        }
+        if EN_STOPWORDS.contains(&part.to_ascii_lowercase().as_str()) {
+            return true;
+        }
+        checked += 1;
+        if checked >= 2 {
+            break;
+        }
+    }
+    checked < 2
+}
+
+/// Builds a gated Selective-P3 transliteration view for non-code Latin proper-name pairs.
+#[must_use]
+pub fn build_p3_translit_view(
+    text: &str,
+    genre: Genre,
+    locked: &[Range<usize>],
+) -> Option<P3TranslitView> {
+    if genre == Genre::Code {
+        return None;
+    }
+    let mut matches = Vec::new();
+    let mut cur = 0usize;
+    while let Some(range) = next_translit_pair(text, cur, locked) {
+        cur = range.end;
+        matches.push(range);
+    }
+    if matches.is_empty() {
+        return None;
+    }
+    let mut cyrillic_text = String::with_capacity(text.len() * 2);
+    let mut spans = Vec::with_capacity(matches.len());
+    let mut pos = 0usize;
+    for range in matches {
+        if let Some(head) = text.get(pos..range.start) {
+            cyrillic_text.push_str(head);
+        }
+        if let Some(orig) = text.get(range.clone()) {
+            let cyr = translit_latin_span(orig);
+            let cyr_start = cyrillic_text.len();
+            cyrillic_text.push_str(&cyr);
+            let cyr_end = cyrillic_text.len();
+            spans.push(TranslitSpan {
+                orig_sub: orig.to_owned(),
+                cyr_sub: cyr,
+                orig_range: range.clone(),
+                cyr_range: cyr_start..cyr_end,
+            });
+        }
+        pos = range.end;
+    }
+    if let Some(tail) = text.get(pos..) {
+        cyrillic_text.push_str(tail);
+    }
+    Some(P3TranslitView {
+        cyrillic_text,
+        spans,
+    })
+}
+
+/// Selects original Latin spans whose exact Cyrillic byte coordinates overlap a predicted span,
+/// failing closed if any matched original span intersects a protected byte range.
+pub fn select_translit_hits(
+    view: &P3TranslitView,
+    locked: &[Range<usize>],
+    s_spans: &[(Range<usize>, Kind)],
+    b_spans: &[(Range<usize>, Kind)],
+) -> Result<Vec<Hit>, &'static str> {
+    let mut out = Vec::new();
+    for sp in &view.spans {
+        let matched = s_spans.iter().chain(b_spans.iter()).any(|(r, _)| {
+            !r.is_empty() && r.start < sp.cyr_range.end && sp.cyr_range.start < r.end
+        });
+        if !matched {
+            continue;
+        }
+        if locked
+            .iter()
+            .any(|l| l.start < sp.orig_range.end && sp.orig_range.start < l.end)
+        {
+            return Err("armored lock violation in p3 translit span");
+        }
+        if !out.iter().any(|h: &Hit| h.substring == sp.orig_sub) {
+            out.push(Hit {
+                substring: sp.orig_sub.to_owned(),
+                kind: Kind::Person,
+            });
+        }
+    }
+    Ok(out)
+}

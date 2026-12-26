@@ -51,6 +51,10 @@ const EXACT_LEGAL_WORDS: &[&str] = &[
     "планы",
     "спецификаций",
     "приложений",
+    "данные",
+    "данных",
+    "данным",
+    "данными",
 ];
 
 /// Unambiguous plural WHO ATC pharmacological class headers (never personal names or surnames).
@@ -84,6 +88,29 @@ fn matches_stem_table(low: &str, stems: &[&str], endings: &[&str]) -> bool {
     stems
         .iter()
         .any(|stem| low.strip_prefix(stem).is_some_and(|rest| endings.contains(&rest)))
+}
+
+/// Normative federal procurement / public-law phrases (44-ФЗ, 149-ФЗ) whose generic terms
+/// (`закрытый аукцион`, `государственную тайну`) are statutory law, not private secrets.
+const STATUTORY_PUBLIC_LAW_PHRASES: &[&str] = &[
+    "закрытый аукцион",
+    "закрытых электрон",
+    "закрытые конкурент",
+    "закрытого аукцион",
+    "государственную тайн",
+    "служебную тайн",
+    "коммерческую тайн",
+    "общедоступной информац",
+    "закупках товаров",
+    "настоящей стать",
+    "электронная площадка",
+];
+
+/// Returns `true` when folded legal text refers to statutory public-law definitions.
+pub(crate) fn is_statutory_public_law_conf(folded: &str) -> bool {
+    STATUTORY_PUBLIC_LAW_PHRASES
+        .iter()
+        .any(|k| folded.contains(k))
 }
 
 /// Returns `true` for generic Russian contract, procurement, legal document, and medical catalog

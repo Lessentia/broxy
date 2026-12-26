@@ -4,27 +4,22 @@ fn title(word: &str) -> bool {
     word.starts_with(char::is_uppercase)
 }
 fn connective(gap: &str) -> bool {
-    if gap.contains(['\n', '\r']) || gap.len() > 16 {
-        return false;
-    }
-    matches!(
-        gap.trim(),
-        "" | "."
-            | "-"
-            | "‑"
-            | "–"
-            | "'"
-            | "’"
-            | "де"
-            | "дель"
-            | "фон"
-            | "ван"
-            | "ибн"
-            | "аль"
-            | "да"
-            | "ди"
-    )
+    !gap.contains(['\n', '\r'])
+        && gap.len() <= 16
+        && matches!(
+            gap.trim(),
+            "" | "." | "-" | "‑" | "–" | "'" | "’" | "де" | "дель" | "фон" | "ван" | "ибн"
+                | "аль" | "да" | "ди"
+        )
 }
+const STOP_PARTICLES: &[&str] = &[
+    "в", "во", "на", "и", "с", "со", "к", "ко", "по", "из", "от", "до", "за", "у", "о", "об",
+    "обо", "для", "при", "под", "над", "без", "про", "как", "что", "где", "или", "но", "а", "же",
+    "ли", "бы", "уже", "еще", "ещё", "так", "был", "его", "ее", "её", "их", "все", "всё", "два",
+    "три", "нет", "вот", "том", "тем", "тут", "там", "кто", "чем", "год", "дня", "раз", "дом",
+    "суд",
+];
+
 fn particle(gap: &str) -> bool {
     if gap.contains(['\n', '\r']) || gap.len() > 16 {
         return false;
@@ -33,66 +28,7 @@ fn particle(gap: &str) -> bool {
     if !(1..=3).contains(&word.chars().count()) || !word.chars().all(char::is_lowercase) {
         return false;
     }
-    !matches!(
-        word,
-        "в" | "во"
-            | "на"
-            | "и"
-            | "с"
-            | "со"
-            | "к"
-            | "ко"
-            | "по"
-            | "из"
-            | "от"
-            | "до"
-            | "за"
-            | "у"
-            | "о"
-            | "об"
-            | "обо"
-            | "для"
-            | "при"
-            | "под"
-            | "над"
-            | "без"
-            | "про"
-            | "как"
-            | "что"
-            | "где"
-            | "или"
-            | "но"
-            | "а"
-            | "же"
-            | "ли"
-            | "бы"
-            | "уже"
-            | "еще"
-            | "ещё"
-            | "так"
-            | "был"
-            | "его"
-            | "ее"
-            | "её"
-            | "их"
-            | "все"
-            | "всё"
-            | "два"
-            | "три"
-            | "нет"
-            | "вот"
-            | "том"
-            | "тем"
-            | "тут"
-            | "там"
-            | "кто"
-            | "чем"
-            | "год"
-            | "дня"
-            | "раз"
-            | "дом"
-            | "суд"
-    )
+    !STOP_PARTICLES.contains(&word)
 }
 fn names(text: &str, particles: bool) -> Result<Vec<std::ops::Range<usize>>, &'static str> {
     let mut spans: Vec<std::ops::Range<usize>> = Vec::new();
@@ -101,7 +37,7 @@ fn names(text: &str, particles: bool) -> Result<Vec<std::ops::Range<usize>>, &'s
         .char_indices()
         .chain(std::iter::once((text.len(), ' ')))
     {
-        if c.is_alphabetic() {
+        if c.is_alphabetic() || (start.is_some() && broxy_ru_pii::is_invisible(c)) {
             start.get_or_insert(b);
             continue;
         }
@@ -161,13 +97,13 @@ pub(super) fn overlap_compounds(text: &str, hits: &[Hit]) -> Result<Vec<Hit>, &'
             continue;
         }
         let name = text.get(range.clone()).ok_or("name range")?;
-        if name.chars().count() < 2 || !keep_unhit_name(text, &range, name) {
+        let overlapped = overlapping_kind(&range, &hit_ranges);
+        if name.chars().count() < 2
+            || !keep_name_candidate(text, &range, name, overlapped.is_some())
+        {
             continue;
         }
-        let kind = match overlapping_kind(&range, &hit_ranges) {
-            Some(k) => k,
-            None => Kind::Person,
-        };
+        let kind = overlapped.unwrap_or(Kind::Person);
         kept_ranges.push(range);
         if out.len() >= 512 {
             return Err("too many names");
@@ -181,10 +117,38 @@ pub(super) fn overlap_compounds(text: &str, hits: &[Hit]) -> Result<Vec<Hit>, &'
             });
         }
     }
+    let trimmable = |s: &str, at_end: bool| {
+        let touch = if at_end { s.chars().next() } else { s.chars().next_back() };
+        if touch.is_some_and(char::is_alphanumeric)
+            || s.contains(|c: char| {
+                c.is_uppercase() || c.is_numeric() || matches!(c, '-' | '‑' | '–' | '—')
+            })
+        {
+            return false;
+        }
+        if !at_end {
+            let tail = s
+                .trim_end()
+                .rsplit(char::is_whitespace)
+                .next()
+                .unwrap_or("")
+                .to_lowercase()
+                .replace('ё', "е");
+            if is_place_span_prefix(&tail) {
+                return false;
+            }
+        }
+        true
+    };
     for pred in hits {
         let covered = text.match_indices(&pred.substring).all(|(a, s)| {
             let b = a + s.len();
-            kept_ranges.iter().any(|r| r.start < b && a < r.end)
+            kept_ranges.iter().any(|r| {
+                r.start < b
+                    && a < r.end
+                    && text.get(a..r.start.max(a)).is_some_and(|p| trimmable(p, false))
+                    && text.get(r.end.min(b)..b).is_some_and(|q| trimmable(q, true))
+            })
         });
         if (pred.kind == Kind::Address || !pred.substring.contains(char::is_uppercase) || !covered)
             && !out.iter().any(|h| h.substring.contains(&pred.substring))
@@ -197,7 +161,35 @@ pub(super) fn overlap_compounds(text: &str, hits: &[Hit]) -> Result<Vec<Hit>, &'
     }
     Ok(out)
 }
-fn keep_unhit_name(text: &str, range: &std::ops::Range<usize>, name: &str) -> bool {
+fn is_place_span_prefix(word: &str) -> bool {
+    matches!(
+        word,
+        "ул." | "пр." | "пл." | "пер." | "б-р" | "наб." | "г." | "с." | "д." | "пос."
+            | "улица" | "улицы" | "улице" | "улицу" | "площадь" | "площади" | "проспект"
+            | "проспекта" | "проспекте" | "бульвар" | "бульвара" | "бульваре" | "переулок"
+            | "переулка" | "переулке" | "набережная" | "набережной" | "шоссе" | "проезд"
+            | "города" | "городе" | "села" | "деревни" | "района" | "области" | "улуса"
+    )
+}
+
+fn is_inanimate_ktsiya_noun(word: &str) -> bool {
+    let low = word.to_lowercase().replace('ё', "е");
+    low.chars().count() >= 6 && ["кция", "кции", "кцию", "кцией"].iter().any(|s| low.ends_with(s))
+}
+
+fn at_true_sentence_start(text: &str, pos: usize) -> bool {
+    text.get(..pos).is_none_or(|p| {
+        let t = p.trim_end();
+        t.is_empty() || t.ends_with(['.', '!', '?', ':', '\n', '«', '"', '('])
+    })
+}
+
+fn keep_name_candidate(
+    text: &str,
+    range: &std::ops::Range<usize>,
+    name: &str,
+    has_neural_hit: bool,
+) -> bool {
     let words: Vec<&str> = name.split_whitespace().collect();
     if words.is_empty()
         || words
@@ -210,7 +202,15 @@ fn keep_unhit_name(text: &str, range: &std::ops::Range<usize>, name: &str) -> bo
         return true;
     }
     if super::adjudicate::at_sentence_start(text, range.start) {
-        return !super::adjudicate::is_non_name_sentence_starter(name);
+        if super::adjudicate::is_non_name_sentence_starter(name) {
+            return false;
+        }
+        if !has_neural_hit
+            && at_true_sentence_start(text, range.start)
+            && is_inanimate_ktsiya_noun(name)
+        {
+            return false;
+        }
     }
     name.chars().count() >= 2
 }
@@ -259,7 +259,9 @@ fn collect(text: &str, hits: &mut Vec<Hit>, particles: bool) -> Result<usize, &'
             continue;
         }
         let name = text.get(range.clone()).ok_or("name range")?;
-        if name.chars().count() < 2 || (!particles && !keep_unhit_name(text, &range, name)) {
+        if name.chars().count() < 2
+            || (!particles && !keep_name_candidate(text, &range, name, true))
+        {
             continue;
         }
         n += 1;

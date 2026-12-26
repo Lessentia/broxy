@@ -2,7 +2,13 @@
 
 mod scan;
 
-use super::lexicon::{at_sentence_start, is_institutional_cap, is_non_name_sentence_starter};
+use super::eponym::{
+    is_public_medical_catalog_line, is_verified_form_column_header, line_dosage_head_end,
+};
+use super::leading_medical_catalog_code_end;
+use super::lexicon::{
+    at_sentence_start, is_institutional_cap, is_non_name_sentence_starter, is_short_asian_caps,
+};
 use scan::NameScanState;
 
 fn is_legal_number_n(word: &str, text: &str, end: usize) -> bool {
@@ -33,13 +39,64 @@ fn step_code_quote(c: char, i: usize, bytes: &[u8], quote: &mut Option<char>) ->
     None
 }
 
-pub(super) fn named(text: &str, locked: &[std::ops::Range<usize>], is_code: bool) -> (bool, bool) {
+fn next_horizontal_word(text: &str, end: usize) -> Option<&str> {
+    let rest = text.get(end..)?;
+    let ws: usize = rest
+        .chars()
+        .take_while(|c| matches!(c, ' ' | '\t' | '\u{a0}'))
+        .map(char::len_utf8)
+        .sum();
+    if ws == 0 {
+        return None;
+    }
+    let tail = rest.get(ws..)?;
+    let len: usize = tail
+        .chars()
+        .take_while(|c| c.is_alphabetic() || matches!(c, '-' | '‑' | '–'))
+        .map(char::len_utf8)
+        .sum();
+    (len > 0).then(|| tail.get(..len)).flatten()
+}
+
+fn initial_scan_skip(text: &str, is_code: bool) -> usize {
+    if is_code {
+        let trimmed = text.trim_start();
+        if trimmed.starts_with("\"ВЫБРАТЬ") && text.contains("\n|") {
+            return text.len() - trimmed.len() + 1;
+        }
+        return 0;
+    }
+    if is_verified_form_column_header(text) {
+        return text.len();
+    }
+    if let Some(end) = line_dosage_head_end(text, 0) {
+        return end;
+    }
+    if is_public_medical_catalog_line(text)
+        && let Some(cat_end) = leading_medical_catalog_code_end(text)
+        && let Some(tail) = text.get(cat_end..)
+    {
+        let ws1 = tail.len() - tail.trim_start().len();
+        let after_ws1 = tail.get(ws1..).unwrap_or("");
+        let dash = after_ws1
+            .chars()
+            .next()
+            .filter(|c| matches!(c, '-' | '–' | '—'))
+            .map_or(0, char::len_utf8);
+        let after_dash = after_ws1.get(dash..).unwrap_or("");
+        let ws2 = after_dash.len() - after_dash.trim_start().len();
+        return cat_end + ws1 + dash + ws2;
+    }
+    0
+}
+
+pub(crate) fn named(text: &str, locked: &[std::ops::Range<usize>], is_code: bool) -> (bool, bool) {
     let mut state = NameScanState::new();
     let mut start = None;
     let mut quote: Option<char> = None;
     let mut in_comment = false;
     let bytes = text.as_bytes();
-    let mut skip_until = 0usize;
+    let mut skip_until = initial_scan_skip(text, is_code);
     for (i, c) in text
         .char_indices()
         .chain(std::iter::once((text.len(), ' ')))
@@ -76,7 +133,13 @@ pub(super) fn named(text: &str, locked: &[std::ops::Range<usize>], is_code: bool
                 state.reset_run();
                 continue;
             }
-            state.record_word(word, is_code, is_code && quote.is_none() && !in_comment);
+            let next_word = next_horizontal_word(text, i);
+            state.record_word(
+                word,
+                next_word,
+                is_code,
+                is_code && quote.is_none() && !in_comment,
+            );
         }
         if is_code
             && !in_comment
@@ -89,16 +152,21 @@ pub(super) fn named(text: &str, locked: &[std::ops::Range<usize>], is_code: bool
         }
         if c == '\n' {
             in_comment = false;
+            if !is_code
+                && let Some(end) = line_dosage_head_end(text, i + 1)
+            {
+                skip_until = end;
+            }
         }
         let next_is_code_char = text
             .get(i + c.len_utf8()..)
             .and_then(|s| s.chars().next())
             .is_some_and(char::is_alphanumeric);
-        if c.is_ascii_digit() {
+        if c.is_ascii_digit() || c == ';' {
             state.initial = false;
             state.reset_run();
         } else if (c == '.' && !next_is_code_char)
-            || matches!(c, ';' | '!' | '?' | ':' | '\n' | '«' | '"' | '\'' | '=' | '>')
+            || matches!(c, '!' | '?' | ':' | '\n' | '«' | '"' | '\'' | '=' | '>')
         {
             state.initial = true;
             state.reset_run();
@@ -164,46 +232,14 @@ fn code_text_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
 }
 
 const MONTHS: &[&str] = &[
-    "января",
-    "февраля",
-    "марта",
-    "апреля",
-    "мая",
-    "июня",
-    "июля",
-    "августа",
-    "сентября",
-    "октября",
-    "ноября",
-    "декабря",
+    "января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября",
+    "октября", "ноября", "декабря",
 ];
 
 const NON_PERSON_ACRONYMS: &[&str] = &[
-    "ссср",
-    "тасс",
-    "нато",
-    "гбуз",
-    "фгбу",
-    "рсфср",
-    "вгтрк",
-    "мгимо",
-    "вцспс",
-    "кпсс",
-    "юнеско",
-    "фифа",
-    "уефа",
-    "нхл",
-    "кхл",
-    "мчс",
-    "гибдд",
-    "фссп",
-    "росстат",
-    "хмао",
-    "янао",
-    "скфо",
-    "сзфо",
-    "еаэс",
-    "одкб",
+    "ссср", "тасс", "нато", "гбуз", "фгбу", "рсфср", "вгтрк", "мгимо", "вцспс", "кпсс", "юнеско",
+    "фифа", "уефа", "нхл", "кхл", "мчс", "гибдд", "фссп", "росстат", "хмао", "янао", "скфо",
+    "сзфо", "еаэс", "одкб",
 ];
 
 /// Returns `true` when residual text after blanking redacted names holds no
@@ -249,7 +285,7 @@ fn is_benign_cap(text: &str, a: usize, token: &str) -> bool {
     let len = token.chars().count();
     if token.chars().all(char::is_uppercase) {
         if (2..=3).contains(&len) {
-            return true;
+            return !is_short_asian_caps(token);
         }
         let low = token.to_lowercase().replace('ё', "е");
         return NON_PERSON_ACRONYMS.contains(&low.as_str());

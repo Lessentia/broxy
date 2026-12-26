@@ -31,54 +31,32 @@ pub struct Priors {
     lexicon: DoubleArrayAhoCorasick<usize>,
     labels: Vec<usize>,
 }
+mod assess;
 mod code;
 mod docs;
+pub mod eponym;
 mod lexicon;
 mod residual;
 mod terms;
+use assess::{adjust_place_votes, classify_genre, resolve_anchor, scan_names};
+pub(crate) use code::{has_bsl_code_syntax, is_clean_1c_query_snippet};
 pub(crate) use docs::{has_ru_identity_document, ru_identity_document_hits};
-use lexicon::ORDINARY_CONFIDENTIAL;
+pub use eponym::{
+    PublicPlaceKind, PublicPlaceSpan, find_public_place_spans, is_empty_form_or_null_header,
+    is_standalone_public_eponym_doc,
+};
+pub(crate) use eponym::{
+    is_icd10_token, is_minzdrav_nomenclature_token, is_public_medical_catalog_line,
+    leading_medical_catalog_code_end, minzdrav_drug_table_numeric_range,
+};
 pub(crate) use lexicon::{
     at_sentence_start, extend_trailing_name_suffix, is_init_surname_or_name, is_institutional_cap,
-    is_non_name_sentence_starter, is_non_person_cap, is_patronymic_word,
+    is_non_name_sentence_starter, is_non_person_cap, is_patronymic_word, is_short_asian_caps,
 };
-use residual::named;
 pub use residual::harmless_residual;
 pub(crate) use residual::has_code_text_person_hit;
+pub(crate) use residual::named;
 use terms::TERMS;
-
-fn has_secret_word(folded: &str) -> bool {
-    folded.split(|c: char| !c.is_alphabetic()).any(|word| {
-        word.starts_with("секрет") && !word.starts_with("секретар") && !word.starts_with("секрец")
-    })
-}
-
-/// Detects a leading public WHO ATC code (`A10AE `) or RF Ministry of Health medical service
-/// nomenclature code (`A05.10.008 `) and returns the byte offset immediately after it.
-pub(super) fn leading_medical_catalog_code_end(text: &str) -> Option<usize> {
-    let trimmed = text.trim_start();
-    let offset = text.len() - trimmed.len();
-    let token = trimmed.split_whitespace().next()?;
-    let b = token.as_bytes();
-    let is_atc = b.len() == 5
-        && b.first().is_some_and(u8::is_ascii_uppercase)
-        && b.get(1).is_some_and(u8::is_ascii_digit)
-        && b.get(2).is_some_and(u8::is_ascii_digit)
-        && b.get(3).is_some_and(u8::is_ascii_uppercase)
-        && b.get(4).is_some_and(u8::is_ascii_uppercase);
-    let is_nomenclature = b.len() == 10
-        && matches!(b.first(), Some(b'A' | b'B'))
-        && b.get(1..3).is_some_and(|d| d.iter().all(u8::is_ascii_digit))
-        && b.get(3) == Some(&b'.')
-        && b.get(4..6).is_some_and(|d| d.iter().all(u8::is_ascii_digit))
-        && b.get(6) == Some(&b'.')
-        && b.get(7..10).is_some_and(|d| d.iter().all(u8::is_ascii_digit));
-    if (is_atc || is_nomenclature) && trimmed.len() > token.len() {
-        Some(offset + token.len())
-    } else {
-        None
-    }
-}
 
 impl Priors {
     pub fn new() -> Result<Self, &'static str> {
@@ -94,6 +72,32 @@ impl Priors {
     }
     pub fn assess(&self, text: &str) -> Context {
         let folded = text.to_lowercase().replace('ё', "е");
+        let mut votes = self.count_votes(&folded);
+        let place_spans = find_public_place_spans(text);
+        let empty_form = place_spans.is_empty() && is_empty_form_or_null_header(text);
+        adjust_place_votes(&folded, &place_spans, empty_form, &mut votes);
+        let (genre, evidence) = classify_genre(text, votes[0], votes[1], votes[2]);
+        let locked = if text.contains(['@', '{']) {
+            broxy_proxy::domain::gate2_proto::armored_ranges(text)
+        } else {
+            Vec::new()
+        };
+        let (has_person_name, has_multi_word_name) =
+            scan_names(text, &place_spans, &locked, genre == Genre::Code);
+        let (anchor, explicit_anchor) =
+            resolve_anchor(text, &folded, votes, genre, evidence, &locked, has_person_name);
+        Context {
+            genre,
+            anchor,
+            evidence,
+            refs: locked.len(),
+            explicit_anchor,
+            has_person_name,
+            has_multi_word_name,
+        }
+    }
+
+    fn count_votes(&self, folded: &str) -> [usize; 12] {
         let mut votes = [0usize; 12];
         for m in self.lexicon.find_overlapping_iter(folded.as_bytes()) {
             if let Some(&i) = self.labels.get(m.value())
@@ -102,85 +106,7 @@ impl Priors {
                 *n += 1;
             }
         }
-        let numbered = text.split_whitespace().next().is_some_and(|s| {
-            s.len() <= 15
-                && s.ends_with(['.', ')'])
-                && s.trim_end_matches(['.', ')'])
-                    .split('.')
-                    .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
-        });
-        let [
-            med,
-            law,
-            code,
-            direct_strict,
-            secret_strict,
-            role,
-            place,
-            illness,
-            village,
-            short,
-            direct_soft,
-            secret_soft,
-        ] = votes;
-        let code_votes = code + usize::from(code::has_bsl_code_syntax(text));
-        let med_catalog = leading_medical_catalog_code_end(text).is_some();
-        let med_votes = med + usize::from(med_catalog);
-        let (genre, evidence) = if code_votes > 0 {
-            (Genre::Code, code_votes)
-        } else if med_votes > 0 {
-            (Genre::Medical, med_votes)
-        } else if law > 0 || numbered {
-            (Genre::Public, law + usize::from(numbered))
-        } else {
-            (Genre::Business, 0)
-        };
-        let locked = if text.contains(['@', '{']) {
-            broxy_proxy::domain::gate2_proto::armored_ranges(text)
-        } else {
-            Vec::new()
-        };
-        let refs = locked.len();
-        let restriction = short > 0
-            && folded
-                .split(|c: char| !c.is_alphabetic())
-                .any(|word| matches!(word, "нда" | "дсп" | "nda"));
-        let ordinary_conf = ORDINARY_CONFIDENTIAL.iter().any(|k| folded.contains(k));
-        let soft_conf = (secret_soft > 0 || has_secret_word(&folded)) && !ordinary_conf;
-        let (has_person_name, has_multi_word_name) = named(text, &locked, genre == Genre::Code);
-        // A bare leading ATC/service code alone must never establish `public_norm`
-        // or suppress `secret_soft` / `direct_soft` (e.g. `A10AE внутренний прайс 500 рублей`).
-        let public_norm =
-            (genre == Genre::Medical && med > 0) || (genre == Genre::Public && evidence > 0);
-        let has_unlocked_at = text
-            .match_indices('@')
-            .any(|(pos, _)| !locked.iter().any(|r| r.start <= pos && pos < r.end));
-        let has_identity_doc = has_ru_identity_document(text);
-        let (anchor, explicit_anchor) =
-            if role + place + illness + village > 0 && super::defense::quasi(text) {
-                (Anchor::Quasi, true)
-            } else if restriction || secret_strict > 0 || (soft_conf && !public_norm) {
-                (Anchor::Confidential, true)
-            } else if direct_strict > 0 || refs > 0 || has_unlocked_at || has_identity_doc {
-                (Anchor::Individual, true)
-            } else if soft_conf {
-                (Anchor::Confidential, false)
-            } else if direct_soft > 0 {
-                (Anchor::Individual, !public_norm)
-            } else if has_person_name {
-                (Anchor::Individual, false)
-            } else {
-                (Anchor::Absent, false)
-            };
-        Context {
-            genre,
-            anchor,
-            evidence,
-            refs,
-            explicit_anchor,
-            has_person_name,
-            has_multi_word_name,
-        }
+        votes
     }
 }
 pub fn strictest(left: Kind, right: Kind) -> Kind {

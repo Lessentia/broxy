@@ -1,4 +1,5 @@
 use super::wire::{Hit, Kind};
+use std::ops::Range;
 /// Logit order is part of the export contract in train.py.
 const LABELS: [Option<Kind>; 6] = [
     None,
@@ -160,11 +161,11 @@ impl Policy {
         Ok(hits)
     }
 }
-pub(crate) fn regions(
+pub(crate) fn region_spans(
     text: &str,
     offsets: &[(usize, usize)],
     scores: &[f32],
-) -> Result<Vec<Hit>, &'static str> {
+) -> Result<Vec<(Range<usize>, Kind)>, &'static str> {
     if offsets.len() * 11 != scores.len() || scores.iter().any(|s| !s.is_finite()) {
         return Err("invalid BIO shape");
     }
@@ -221,11 +222,24 @@ pub(crate) fn regions(
             spans.push((kind, start, end));
         }
     }
-    let mut hits = Vec::new();
+    let mut out = Vec::with_capacity(spans.len());
     for (kind, start, end) in spans {
+        text.get(start..end).ok_or("span bounds")?;
+        out.push((start..end, kind));
+    }
+    Ok(out)
+}
+
+pub(crate) fn regions(
+    text: &str,
+    offsets: &[(usize, usize)],
+    scores: &[f32],
+) -> Result<Vec<Hit>, &'static str> {
+    let mut hits = Vec::new();
+    for (range, kind) in region_spans(text, offsets, scores)? {
         hits.push(Hit {
             kind,
-            substring: text.get(start..end).ok_or("span bounds")?.to_owned(),
+            substring: text.get(range).ok_or("span bounds")?.to_owned(),
         });
     }
     Ok(hits)
