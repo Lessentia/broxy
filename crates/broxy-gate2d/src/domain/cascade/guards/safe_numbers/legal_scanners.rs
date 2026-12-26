@@ -147,7 +147,8 @@ fn parse_clause_num(s: &str) -> Option<usize> {
         }
         p += d;
         segs += 1;
-        if s.as_bytes().get(p) == Some(&b'.')
+        if segs < 3
+            && s.as_bytes().get(p) == Some(&b'.')
             && s.as_bytes().get(p + 1).is_some_and(u8::is_ascii_digit)
         {
             p += 1;

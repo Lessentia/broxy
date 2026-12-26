@@ -199,6 +199,7 @@ fn standalone_public_eponyms_and_toponyms_are_safe_while_concrete_addresses_and_
         "В Сунтарском улусе приступили к строительству нового моста.",
         "Премьера спектакля состоится в театре им. Галиасгара Камала.",
         "Конференция открылась в университете им. М.К. Аммосова.",
+        "В справочнике описан синдром Марфана и критерии его диагностики.",
         "ФИО: не указано",
     ] {
         let ctx = priors.assess(clean);
@@ -249,6 +250,18 @@ fn standalone_public_eponyms_and_toponyms_are_safe_while_concrete_addresses_and_
         "пр. Салавата Юлаева Иванов",
         "пр. Салавата Юлаева Дзуццати",
         "пр. Салавата Юлаева @P1",
+        "ул. Гагарина. Иванов пришёл.",
+        "пр. Салавата Юлаева. Иванов пришёл.",
+        "пр. Салавата Юлаева. Дзуццати пришёл.",
+        "ул. Гагарина. Цаллагты приехал.",
+        "Намский улус! Дьулустан приехал.",
+        "Театр им. А.С. Пушкина? Кыргыс ответил.",
+        "В справочнике описан синдром Марфана. Дзуццати прочитал.",
+        "пр. Салавата Юлаева.\nДзуццати пришёл.",
+        "Театр им. А.С. Пушкина. Иванов пришёл.",
+        "Намский улус. Иванов пришёл.",
+        "У пациента синдром Марфана.",
+        "Пробу Манту Иванов сдал.",
         "Адрес: ул. Гагарина, д. 5",
         "Пациент проживает в Намском улусе, 42 года.",
         "Аул и гемофилия",
@@ -278,6 +291,190 @@ fn standalone_public_eponyms_and_toponyms_are_safe_while_concrete_addresses_and_
         is_standalone_public_eponym_doc("Театр им. А.С. Пушкина", &[]),
         "compact initials inside public venue eponym must be recognized"
     );
+    // Sentence boundary `.` after hodonym MUST stop `consume_cap_run` before next sentence surname!
+    let street_then_person = "ул. Гагарина. Иванов пришёл.";
+    let st_spans = find_public_place_spans(street_then_person);
+    assert_eq!(st_spans.len(), 1);
+    let st_first = st_spans.first().ok_or("expected hodonym span")?;
+    assert_eq!(
+        street_then_person.get(st_first.range.clone()),
+        Some("ул. Гагарина"),
+        "hodonym span must stop before sentence-ending period and never swallow Иванов"
+    );
+    let ivanov_hit = vec![Hit {
+        substring: "Иванов".to_owned(),
+        kind: Kind::Person,
+    }];
+    assert!(priors.assess(street_then_person).has_person_name);
+    assert!(!is_standalone_public_eponym_doc(street_then_person, &ivanov_hit));
+    assert_ne!(
+        decide_guarded_or_precision(
+            street_then_person,
+            Observation {
+                ctx: priors.assess(street_then_person),
+                peaks: [0.85, 0.85],
+                kinds: [Some(Kind::Person), Some(Kind::Person)],
+            },
+            &ivanov_hit,
+            &cal,
+        ),
+        Decision::Safe
+    );
+    // Regression 2: unknown surname starting a new sentence after place + terminal punctuation
+    // MUST stay guarded with empty hits, WITHOUT expanding the hodonym span past `.`, while
+    // multi-sentence clean places/vetted starters stay Safe.
+    let cfg = strict_cascade_cfg();
+    let place_dot_unknown = "пр. Салавата Юлаева. Дзуццати пришёл.";
+    let pd_spans = find_public_place_spans(place_dot_unknown);
+    assert_eq!(pd_spans.len(), 1);
+    let pd_first = pd_spans.first().ok_or("expected hodonym span before period")?;
+    assert_eq!(
+        place_dot_unknown.get(pd_first.range.clone()),
+        Some("пр. Салавата Юлаева"),
+        "hodonym span must NOT expand past sentence-ending period"
+    );
+    for trailing_unknown in [
+        "пр. Салавата Юлаева. Дзуццати пришёл.",
+        "Дзуццати пришёл. пр. Салавата Юлаева.",
+        "ул. Гагарина. Цаллагты приехал.",
+        "Намский улус! Дьулустан приехал.",
+        "Театр им. А.С. Пушкина? Кыргыс ответил.",
+        "В справочнике описан синдром Марфана. Дзуццати прочитал.",
+        "пр. Салавата Юлаева.\nДзуццати пришёл.",
+        "Хорошее место . Дзуццати пришёл. пр. Салавата Юлаева.",
+    ] {
+        let uctx = priors.assess(trailing_unknown);
+        assert!(uctx.has_person_name, "missed unknown surname after place: {trailing_unknown}");
+        assert_ne!(uctx.anchor, Anchor::Absent, "must stay anchored: {trailing_unknown}");
+        assert!(!is_standalone_public_eponym_doc(trailing_unknown, &[]));
+        assert_eq!(
+            decide_guarded_or_precision(
+                trailing_unknown,
+                Observation {
+                    ctx: uctx,
+                    peaks: [0.001, 0.001],
+                    kinds: [None, None],
+                },
+                &[],
+                &cal,
+            ),
+            Decision::Block,
+            "unknown surname after place + punctuation with empty hits MUST NOT be Safe: {trailing_unknown}"
+        );
+        assert_ne!(
+            evaluate_fast_exit(
+                trailing_unknown,
+                SmallSummary {
+                    ctx: uctx,
+                    peak_small: 0.0005,
+                    small_hits_empty: true,
+                    session_escalate: false,
+                },
+                &cfg,
+            ),
+            CascadeDecision::FastSafe
+        );
+    }
+    for clean_multi in [
+        "пр. Салавата Юлаева. Намский улус.",
+        "Намский улус. Встреча назначена на завтра.",
+        "пр. Салавата Юлаева. Остановка открыта.",
+        "Остановка открыта. пр. Салавата Юлаева.",
+        "Хорошее место . пр. Салавата Юлаева.",
+    ] {
+        let mctx = priors.assess(clean_multi);
+        assert_eq!(mctx.anchor, Anchor::Absent, "clean multi-place/vetted starter anchored: {clean_multi}");
+        assert!(is_standalone_public_eponym_doc(clean_multi, &[]));
+        assert_eq!(
+            decide_guarded_or_precision(
+                clean_multi,
+                Observation {
+                    ctx: mctx,
+                    peaks: [0.01, 0.01],
+                    kinds: [None, None],
+                },
+                &[],
+                &cal,
+            ),
+            Decision::Safe
+        );
+    }
+
+    // Regression 1: Kind::Patient in eponym path MUST lie wholly inside a fixed scientific span
+    // for EVERY occurrence, and lowercase Patient outside span MUST NOT pass via public+hits_non_personal!
+    for (clean_sci, pat_sub) in [
+        (
+            "В справочнике описан синдром Марфана и критерии его диагностики.",
+            "синдром Марфана",
+        ),
+        (
+            "В справочнике описан синдром Марфана и критерии его диагностики.",
+            "Марфана",
+        ),
+        ("В справочнике описан синдром Марфана.", "синдром Марфана."),
+    ] {
+        let hit = vec![Hit {
+            substring: pat_sub.to_owned(),
+            kind: Kind::Patient,
+        }];
+        assert!(
+            is_standalone_public_eponym_doc(clean_sci, &hit),
+            "Patient wholly inside fixed scientific span should stay Safe: {clean_sci} / {pat_sub}"
+        );
+        let sctx = priors.assess(clean_sci);
+        assert_eq!(
+            decide_guarded_or_precision(
+                clean_sci,
+                Observation {
+                    ctx: sctx,
+                    peaks: [0.001, 0.85],
+                    kinds: [None, Some(Kind::Patient)],
+                },
+                &hit,
+                &cal,
+            ),
+            Decision::Safe
+        );
+    }
+    for (outside_doc, pat_sub) in [
+        ("у иванова синдром Марфана.", "иванова"),
+        ("у иванова синдром Марфана, требуется диагностика.", "иванова"),
+        ("у дзуццати синдром Марфана, требуется диагностика.", "дзуццати"),
+        ("синдром и синдром Марфана, требуется диагностика.", "синдром"),
+        ("у иванова синдром Марфана.", "иванова синдром Марфана"),
+        ("аритмия у дзуццати, синдром Марфана.", "аритмия у дзуццати"),
+        ("аритмия 123, требуется диагностика.", "аритмия 123"),
+        ("Театр им. А.С. Пушкина", "Пушкина"),
+    ] {
+        let hit = vec![Hit {
+            substring: pat_sub.to_owned(),
+            kind: Kind::Patient,
+        }];
+        assert!(
+            !is_standalone_public_eponym_doc(outside_doc, &hit),
+            "Patient outside or partially outside fixed scientific span MUST fail closed: {outside_doc} / {pat_sub}"
+        );
+        let octx = priors.assess(outside_doc);
+        for kinds in [
+            [None, Some(Kind::Patient)],
+            [Some(Kind::Patient), Some(Kind::Patient)],
+        ] {
+            assert_eq!(
+                decide_guarded_or_precision(
+                    outside_doc,
+                    Observation {
+                        ctx: octx,
+                        peaks: [0.001, 0.85],
+                        kinds,
+                    },
+                    &hit,
+                    &cal,
+                ),
+                Decision::Exact,
+                "real decision MUST NOT clear Patient({pat_sub}) via eponym or public+hits_non_personal: {outside_doc}"
+            );
+        }
+    }
     Ok(())
 }
 
@@ -298,9 +495,13 @@ fn typed_safe_numbers_allow_public_standards_and_block_pii_numbers_and_preserve_
     assert!(
         law_spans
             .iter()
-            .any(|s| s.kind == SafeNumericKind::RegulatoryReference)
+            .any(|s| s.kind == SafeNumericKind::RegulatoryReference
+                && law.get(s.range.clone()) == Some("ГОСТ Р 7.0.97-2016")),
+        "standard code at sentence end must exclude trailing period while keeping internal digits: {law_spans:?}"
     );
     assert!(!has_unmasked_digit_sequence(law));
+    assert!(!has_unmasked_digit_sequence("Код по ОКВЭД 62.01."));
+    assert!(has_unmasked_digit_sequence("ГОСТ 4276380012345678."));
 
     let med = "B03.016.006 Общий (клинический) анализ мочи 0,28 1";
     let med_spans = safe_numeric_spans(med);
@@ -633,24 +834,30 @@ fn canonview_boundary_and_inverse_projection_edge_cases() -> Result<(), &'static
                 !actx.explicit_anchor,
                 "fixture must exercise soft Individual (explicit_anchor=false): {soft_individual_med}"
             );
-            for kinds in [
-                [None, Some(Kind::Patient)],
-                [Some(Kind::Address), Some(Kind::Patient)],
-            ] {
-                assert_eq!(
-                    decide_guarded_or_precision(
-                        soft_individual_med,
-                        Observation {
-                            ctx: actx,
-                            peaks: [0.001, 0.80],
-                            kinds,
-                        },
-                        &pat_hit,
-                        &cal,
-                    ),
-                    Decision::Exact,
-                    "soft Individual clinical record MUST NEVER become Safe on model disagreement: {soft_individual_med}"
-                );
+            for pat_sub in ["Фибрилляция предсердий", "предсердий", "Пациент"] {
+                let soft_pat_hit = vec![Hit {
+                    substring: pat_sub.to_owned(),
+                    kind: Kind::Patient,
+                }];
+                for kinds in [
+                    [None, Some(Kind::Patient)],
+                    [Some(Kind::Address), Some(Kind::Patient)],
+                ] {
+                    assert_eq!(
+                        decide_guarded_or_precision(
+                            soft_individual_med,
+                            Observation {
+                                ctx: actx,
+                                peaks: [0.001, 0.80],
+                                kinds,
+                            },
+                            &soft_pat_hit,
+                            &cal,
+                        ),
+                        Decision::Exact,
+                        "soft Individual Patient({pat_sub}) MUST NEVER become Safe on model disagreement: {soft_individual_med}"
+                    );
+                }
             }
         }
         for explicit_med in [
@@ -1073,10 +1280,27 @@ fn drug_table_rows_distinguish_inn_from_surnames_keep_byte_scoped_numbers_and_pr
     assert!(has_unmasked_digit_sequence("Пин-код 1234 записан отдельно."));
     assert!(has_unmasked_digit_sequence("пин 0,066 мг 300 54 000"));
 
+    // Canonical fixed scientific/medical eponyms stay recognized without admitting arbitrary names!
+    for valid_sci in [
+        "В справочнике описан синдром Марфана и критерии его диагностики.",
+        "Применима проба Манту в плановом скрининге.",
+        "Использована таблица Менделеева.",
+        "Изучен ряд Фурье.",
+        "Применён закон Ома.",
+    ] {
+        assert!(
+            !find_public_place_spans(valid_sci).is_empty(),
+            "canonical fixed scientific eponym should match: {valid_sci}"
+        );
+        assert!(is_standalone_public_eponym_doc(valid_sci, &[]));
+        assert_eq!(priors.assess(valid_sci).anchor, Anchor::Absent);
+    }
+
     // Arbitrary capitalized names/surnames (including feminine `-ова`, indeclinable, and given names)
     // after scientific nouns, bare `памятник`, or bare admin nouns MUST NEVER be cleared as eponyms!
     for (trap, target_person) in [
         ("Пробу Иванова сдала утром", "Иванова"),
+        ("Проблему Манту решил", "Манту"),
         ("Болезнь Сидорова перенесла тяжело", "Сидорова"),
         ("Таблицу Мария заполнила", "Мария"),
         ("Закон Коваленко нарушила", "Коваленко"),
