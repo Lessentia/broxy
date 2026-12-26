@@ -25,10 +25,12 @@ fn guard(path: &Path) -> Result<RuGuardActor, broxy_proxy::ProxyError> {
 
 #[test]
 fn gate1_then_verified_masks_or_blocks() -> Result<(), Box<dyn std::error::Error>> {
-    let dir = std::env::temp_dir().join(format!("g{:x}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir(&dir)?;
-    let path = dir.join("g.s");
+    let dir = tempfile::Builder::new()
+        .prefix("b")
+        .rand_bytes(4)
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(std::env::temp_dir())?;
+    let path = dir.path().join("g.s");
     assert!(path.as_os_str().as_encoded_bytes().len() < 108); // SUN_LEN incl. NUL
     let listener = UnixListener::bind(&path)?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
@@ -60,8 +62,7 @@ fn gate1_then_verified_masks_or_blocks() -> Result<(), Box<dyn std::error::Error
         .join()
         .map_err(|_| "worker panic")?
         .map_err(|e| e.to_string())?;
-    fs::remove_file(&path)?;
-    fs::remove_dir(dir)?;
+    dir.close()?;
     assert!(!out.contains("Везлин"));
     assert!(out.contains("Автор"));
     let blocked = actor

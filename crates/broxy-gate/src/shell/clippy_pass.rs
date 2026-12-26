@@ -1,9 +1,6 @@
-//! Single-pass unified Clippy + fplint compiler-lint execution via `RUSTC_WORKSPACE_WRAPPER`.
+//! Shared Clippy + fplint driver for both Layer G feature configurations.
 //!
-//! Runs `cargo check --all-targets --all-features` once with `clippy-driver`:
-//! - Every workspace target (production and test) compiles under `-D warnings`.
-//! - Non-test workspace targets (`lib`, `bin`, etc.) additionally enforce all 24 `fplint`
-//!   Clippy rules (P1–P7) in the same pass, eliminating dual-pass fingerprint thrashing.
+//! Every target denies warnings. Production sources also enforce the 24 fplint lints.
 
 use super::process::{Result, cargo_with_target, checked};
 use std::{
@@ -124,6 +121,7 @@ pub fn run_unified_clippy(
     target_dir: &Path,
     scope: Option<&BTreeSet<String>>,
     linker_flag: Option<&str>,
+    targets: [&str; 2],
 ) -> Result<()> {
     if scope.is_some_and(BTreeSet::is_empty) {
         return Ok(());
@@ -143,7 +141,7 @@ pub fn run_unified_clippy(
             }
         }
     }
-    cmd.args(["--all-targets", "--all-features"]);
+    cmd.args(targets);
     checked(&mut cmd)?;
     Ok(())
 }

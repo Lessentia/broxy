@@ -1,6 +1,6 @@
 use super::{
     clippy_pass, metrics, oracles,
-    process::{Result, cargo_with_target, checked},
+    process::{Error, Result, cargo_with_target, checked},
     standalone,
 };
 use crate::domain::{cli::StandaloneMode, report::Status};
@@ -48,7 +48,7 @@ fn lint_ast_only(root: &Path, scope: Option<&BTreeSet<String>>) -> Result<()> {
     Ok(())
 }
 
-fn record(result: Result<()>) -> Value {
+fn record(result: std::result::Result<&(), &Error>) -> Value {
     match result {
         Ok(()) => json!({"status": "pass"}),
         Err(e) => json!({"status": "fail", "error": e.to_string()}),
@@ -108,11 +108,16 @@ pub fn run(
 ) -> Result<(Status, Value)> {
     let run_oracles = scope.is_none_or(|s| s.contains("broxy-cli"));
     let reused_cli = run_oracles && target_dir.join("debug/broxy").is_file();
-    let (ratchet_res, ast_res, clippy_res, cli_res, oracle_map) = std::thread::scope(|s| {
+    let (ratchet_res, ast_res, defaults, all, cli_res, oracle_map) = std::thread::scope(|s| {
         let ratchet_handle = s.spawn(|| metrics::scratch(root));
         let ast_handle = s.spawn(|| lint_ast_only(root, scope));
         let oracle_handle = reused_cli.then(|| s.spawn(|| run_oracles_batch(root, target_dir)));
-        let cl = clippy_pass::run_unified_clippy(root, target_dir, scope, linker_flag);
+        // --all-features excludes code guarded by cfg(not(feature = "...")).
+        let check = |targets| {
+            clippy_pass::run_unified_clippy(root, target_dir, scope, linker_flag, targets)
+        };
+        let defaults = check(["--lib", "--bins"]);
+        let all = check(["--all-targets", "--all-features"]);
         let cli_build_res = build_cli_if_needed(root, target_dir, run_oracles, reused_cli, linker_flag);
         let oracles_out = match oracle_handle {
             Some(h) => h.join().unwrap_or_else(|_| Err("oracle thread panic".into())),
@@ -121,19 +126,16 @@ pub fn run(
         };
         let ast = ast_handle.join().unwrap_or_else(|_| Err("fplint ast thread panic".into()));
         let rat = ratchet_handle.join().unwrap_or_else(|_| Err("ratchet thread panic".into()));
-        (rat, ast, cl, cli_build_res, oracles_out)
+        (rat, ast, defaults, all, cli_build_res, oracles_out)
     });
 
     let mut data: BTreeMap<&'static str, Value> = BTreeMap::new();
-    let fplint_val = match (&ast_res, &clippy_res) {
-        (Ok(()), Ok(())) => json!({"status": "pass", "single_pass": true}),
-        (Err(e), _) | (Ok(()), Err(e)) => {
-            json!({"status": "fail", "error": e.to_string(), "single_pass": true})
-        }
-    };
-    let mut clippy_val = record(clippy_res);
+    let compiler = defaults.as_ref().and(all.as_ref());
+    let fplint_val = record(ast_res.as_ref().and(compiler));
+    let mut clippy_val = record(compiler);
     if let Some(obj) = clippy_val.as_object_mut() {
-        obj.insert("single_pass".into(), json!(true));
+        obj.insert("default_features".into(), record(defaults.as_ref()));
+        obj.insert("all_features".into(), record(all.as_ref()));
     }
     data.insert("fplint", fplint_val);
     data.insert("clippy", clippy_val);
