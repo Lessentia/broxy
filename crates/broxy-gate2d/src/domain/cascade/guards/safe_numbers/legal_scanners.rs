@@ -8,10 +8,6 @@ const LEGAL_REF_PREFIXES: &[&str] = &[
     "раздел", "абз.", "приложени", "таблиц", "граф",
 ];
 
-const STANDARD_CODES: &[&str] = &[
-    "ГОСТ", "СанПиН", "СНиП", "СП", "ОКВЭД", "ОКТМО", "ОКПД", "КНД",
-];
-
 pub(super) fn skip_inline_ws(s: &str) -> usize {
     s.chars()
         .take_while(|c| matches!(c, ' ' | '\t' | '\u{a0}'))
@@ -82,52 +78,8 @@ fn find_law_date_prefix(before_n: &str) -> Option<usize> {
     }
 }
 
-/// Scans statutory article/clause references (`ст. 15`, `пунктом 3`) and GOST/SanPiN/OKVED/KND.
-pub(super) fn scan_regulatory_refs(text: &str, pii_cue: bool, out: &mut Vec<SafeNumericSpan>) {
-    scan_standard_codes(text, pii_cue, out);
-    scan_article_clauses(text, pii_cue, out);
-}
-
-fn scan_standard_codes(text: &str, pii_cue: bool, out: &mut Vec<SafeNumericSpan>) {
-    for &code in STANDARD_CODES {
-        if pii_cue && !matches!(code, "ГОСТ" | "СанПиН" | "ОКВЭД") {
-            continue;
-        }
-        let mut cur = 0usize;
-        while let Some(rel) = text.get(cur..).and_then(|s| s.find(code)) {
-            let pos = cur + rel;
-            if is_word_left(text, pos) {
-                let mut p = pos + code.len();
-                p += skip_inline_ws(text.get(p..).unwrap_or(""));
-                if let Some(ch) = text.get(p..).and_then(|s| s.chars().next())
-                    && matches!(ch, 'Р' | 'P')
-                {
-                    p += ch.len_utf8();
-                    p += skip_inline_ws(text.get(p..).unwrap_or(""));
-                }
-                let body = text.get(p..).unwrap_or("");
-                let blen: usize = body
-                    .chars()
-                    .take_while(|c| c.is_ascii_digit() || matches!(c, '.' | '-'))
-                    .map(char::len_utf8)
-                    .sum();
-                if blen > 0
-                    && body
-                        .get(..blen)
-                        .is_some_and(|s| s.bytes().any(|b| b.is_ascii_digit()))
-                {
-                    out.push(SafeNumericSpan {
-                        kind: SafeNumericKind::RegulatoryReference,
-                        range: pos..p + blen,
-                    });
-                }
-            }
-            cur = pos + code.len();
-        }
-    }
-}
-
-fn scan_article_clauses(text: &str, pii_cue: bool, out: &mut Vec<SafeNumericSpan>) {
+/// Scans bounded statutory article/clause references (`ст. 15`, `пунктом 3`, `п. 1, 2 и 3`).
+pub(super) fn scan_article_clauses(text: &str, pii_cue: bool, out: &mut Vec<SafeNumericSpan>) {
     let low = text.to_lowercase();
     for (pos, ch) in text.char_indices() {
         if !ch.is_alphabetic() || !is_word_left(text, pos) {
@@ -181,23 +133,74 @@ fn scan_article_clauses(text: &str, pii_cue: bool, out: &mut Vec<SafeNumericSpan
     }
 }
 
-fn consume_clause_number_list(text: &str, start: usize) -> usize {
-    let mut end = start;
-    let mut last_digit_end = start;
-    let bytes = text.as_bytes();
-    while let Some(&b) = bytes.get(end) {
-        if b.is_ascii_digit() {
-            end += 1;
-            last_digit_end = end;
-        } else if matches!(b, b'.' | b'-' | b',' | b' ') {
-            end += 1;
-        } else if text.get(end..).is_some_and(|s| s.starts_with("и ")) {
-            end += "и ".len();
+fn parse_clause_num(s: &str) -> Option<usize> {
+    let mut p = 0usize;
+    let mut segs = 0usize;
+    while segs < 3 {
+        let seg = s.get(p..)?;
+        if seg.starts_with('0') {
+            return None;
+        }
+        let d = seg.bytes().take_while(u8::is_ascii_digit).count();
+        if !(1..=3).contains(&d) {
+            return None;
+        }
+        p += d;
+        segs += 1;
+        if s.as_bytes().get(p) == Some(&b'.')
+            && s.as_bytes().get(p + 1).is_some_and(u8::is_ascii_digit)
+        {
+            p += 1;
         } else {
             break;
         }
     }
-    last_digit_end
+    if s.as_bytes().get(p) == Some(&b'.')
+        && s.as_bytes().get(p + 1).is_some_and(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    Some(p)
+}
+
+fn parse_clause_item(s: &str) -> Option<usize> {
+    let mut p = parse_clause_num(s)?;
+    if s.as_bytes().get(p) == Some(&b'-') {
+        let rhs = parse_clause_num(s.get(p + 1..)?)?;
+        p += 1 + rhs;
+        if s.as_bytes().get(p) == Some(&b'-') {
+            return None;
+        }
+    }
+    Some(p)
+}
+
+fn consume_clause_number_list(text: &str, start: usize) -> usize {
+    let Some(first_len) = text.get(start..).and_then(parse_clause_item) else {
+        return start;
+    };
+    let mut end = start + first_len;
+    for _ in 0..3 {
+        let tail = text.get(end..).unwrap_or("");
+        let sep_len = if let Some(after_comma) = tail.strip_prefix(',') {
+            1 + skip_inline_ws(after_comma)
+        } else {
+            let ws = skip_inline_ws(tail);
+            let Some(after_and) = tail.get(ws..).and_then(|s| s.strip_prefix("и")) else {
+                break;
+            };
+            let ws2 = skip_inline_ws(after_and);
+            if ws == 0 || ws2 == 0 {
+                break;
+            }
+            ws + "и".len() + ws2
+        };
+        let Some(next_len) = text.get(end + sep_len..).and_then(parse_clause_item) else {
+            break;
+        };
+        end += sep_len + next_len;
+    }
+    end
 }
 
 /// Scans `<150>` footnote markers and tax-form row equations (`стр. 102 = "2"`, `стр. 143 <= стр. 133 / 2`).
@@ -259,7 +262,7 @@ fn extend_form_equation(text: &str, start: usize) -> usize {
     let rhs = text.get(p..).unwrap_or("");
     if let Some(after_q) = rhs.strip_prefix('"') {
         let d = after_q.bytes().take_while(u8::is_ascii_digit).count();
-        if d > 0 && after_q.get(d..).is_some_and(|s| s.starts_with('"')) {
+        if (1..=4).contains(&d) && after_q.get(d..).is_some_and(|s| s.starts_with('"')) {
             return p + 1 + d + 1;
         }
     }
@@ -289,55 +292,4 @@ fn extend_form_equation(text: &str, start: usize) -> usize {
         }
     }
     start
-}
-
-/// Scans leading outline/clause numbering (`10.2.`, `3.4.1.`, `21) - 22)`).
-pub(super) fn scan_leading_clause_number(text: &str, out: &mut Vec<SafeNumericSpan>) {
-    let ws = skip_inline_ws(text);
-    let rest = text.get(ws..).unwrap_or("");
-    let Some(first_end) = parse_outline_num(rest) else {
-        return;
-    };
-    let mut end = ws + first_end;
-    let tail = text.get(end..).unwrap_or("");
-    let w1 = skip_inline_ws(tail);
-    if let Some(after_dash) = tail.get(w1..).and_then(|s| s.strip_prefix('-')) {
-        let w2 = skip_inline_ws(after_dash);
-        if let Some(second_end) = parse_outline_num(after_dash.get(w2..).unwrap_or("")) {
-            end += w1 + 1 + w2 + second_end;
-        }
-    }
-    out.push(SafeNumericSpan {
-        kind: SafeNumericKind::LeadingClauseNumber,
-        range: 0..end,
-    });
-}
-
-fn parse_outline_num(s: &str) -> Option<usize> {
-    let mut p = 0usize;
-    let mut groups = 0usize;
-    while groups < 4 {
-        let seg = s.get(p..).unwrap_or("");
-        if seg.starts_with('0') {
-            return None;
-        }
-        let d = seg.bytes().take_while(u8::is_ascii_digit).count();
-        if !(1..=3).contains(&d) {
-            return None;
-        }
-        p += d;
-        groups += 1;
-        if s.as_bytes().get(p) == Some(&b'.')
-            && s.as_bytes().get(p + 1).is_some_and(u8::is_ascii_digit)
-        {
-            p += 1;
-        } else {
-            break;
-        }
-    }
-    if matches!(s.as_bytes().get(p), Some(b'.' | b')')) {
-        Some(p + 1)
-    } else {
-        None
-    }
 }

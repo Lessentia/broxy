@@ -147,13 +147,8 @@ fn is_place_connector(word: &str) -> bool {
     PLACE_CONNECTORS.contains(&low.as_str()) || is_admin_unit_noun(&low)
 }
 
-fn hit_covered_by_places(
-    text: &str,
-    hit: &Hit,
-    places: &[PublicPlaceSpan],
-    has_eponym: bool,
-) -> bool {
-    if hit.kind == Kind::CommercialSecret || (hit.kind == Kind::Patient && !has_eponym) {
+fn hit_covered_by_places(text: &str, hit: &Hit, places: &[PublicPlaceSpan]) -> bool {
+    if matches!(hit.kind, Kind::CommercialSecret | Kind::Patient) {
         return false;
     }
     let person_like = matches!(hit.kind, Kind::Person | Kind::Employee);
@@ -259,12 +254,11 @@ pub fn is_standalone_public_eponym_doc(text: &str, hits: &[Hit]) -> bool {
             return false;
         }
         let (rem_p, rem_m) = named(&rem, &[], false);
-        let has_eponym = places.iter().any(|p| p.kind == PublicPlaceKind::Eponym);
         if !rem_p
             && !rem_m
             && hits
                 .iter()
-                .all(|h| hit_covered_by_places(text, h, &places, has_eponym))
+                .all(|h| hit_covered_by_places(text, h, &places))
         {
             return true;
         }

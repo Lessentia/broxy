@@ -6,8 +6,8 @@ use super::checks::{
     has_concrete_house_or_postal, has_private_residence_cue, is_admin_toponym_modifier,
 };
 use super::{
-    PublicPlaceKind, PublicPlaceSpan, WordTok, fold_ru, gap_has_break, is_cap_name_word,
-    is_initial_tok, tokenize_words,
+    PublicPlaceKind, PublicPlaceSpan, WordTok, fold_ru, gap_has_break, is_initial_tok,
+    tokenize_words,
 };
 
 const VENUE_NOUNS: &[&str] = &[
@@ -22,35 +22,6 @@ const VENUE_NOUNS: &[&str] = &[
     "памятником", "памятнике", "набережная", "набережной", "набережную", "сквер", "сквера",
     "скверу", "сквером", "сквере",
 ];
-
-/// Exact Russian inflected noun forms of scientific/medical eponym heads (NEVER prefix matching:
-/// explicitly excludes `проблема`/`проблему`, `рядом`, `закончил`, `болезненный`, etc.).
-const SCIENTIFIC_EPONYM_NOUNS: &[&str] = &[
-    "синдром", "синдрома", "синдрому", "синдромом", "синдроме", "болезнь", "болезни", "болезнью",
-    "теорема", "теоремы", "теореме", "теорему", "теоремой", "закон", "закона", "закону", "законом",
-    "законе", "шкала", "шкалы", "шкале", "шкалу", "шкалой", "таблица", "таблицы", "таблице",
-    "таблицу", "таблицей", "ряд", "ряда", "ряду", "ряде", "проба", "пробы", "пробе", "пробу",
-    "пробой", "триада", "триады", "триаде", "триаду", "триадой", "преобразование",
-    "преобразования", "преобразованию", "преобразованием", "преобразовании", "неравенство",
-    "неравенства", "неравенству", "неравенством", "неравенстве",
-];
-
-const ADMIN_HEAD_NOUNS: &[&str] = &[
-    "наслег", "наслега", "наслегу", "наслегом", "наслеге", "сумон", "сумона", "сумону", "сумоном",
-    "сумоне", "арбан", "арбана", "арбану", "арбаном", "арбане", "сомон", "сомона", "сомону",
-    "сомоном", "сомоне", "улус", "улуса", "улусу", "улусом", "улусе", "кожуун", "кожууна",
-    "кожууну", "кожууном", "кожууне", "аймак", "аймака", "аймаку", "аймаком", "аймаке", "аул",
-    "аула", "аулу", "аулом", "ауле", "станица", "станицы", "станице", "станицу", "станицей",
-];
-
-/// Rejects nominative masculine Russian surnames (`Иванов`, `Петров`, `Хайруллин`, `Смирнов`)
-/// that cannot serve as a Russian genitive scientific eponym (`Марфана`, `Менделеева`, `Ома`).
-fn is_nominative_ru_masculine_surname(word: &str) -> bool {
-    let low = fold_ru(word.trim_end_matches('.'));
-    ["ов", "ев", "ин", "ский", "цкий"]
-        .iter()
-        .any(|suf| low.ends_with(suf))
-}
 
 fn try_hodonym(text: &str, toks: &[WordTok], idx: usize) -> Option<PublicPlaceSpan> {
     let head = toks.get(idx)?;
@@ -69,7 +40,7 @@ fn try_hodonym(text: &str, toks: &[WordTok], idx: usize) -> Option<PublicPlaceSp
     if gap_has_break(text, prev_end, first_name.start) {
         return None;
     }
-    let end = consume_cap_run(text, toks, next_idx, 3)?;
+    let end = consume_cap_run(text, toks, next_idx, 2)?;
     if followed_by_bare_house_number(text, end) {
         return None;
     }
@@ -99,7 +70,7 @@ fn try_venue_eponym(text: &str, toks: &[WordTok], idx: usize) -> Option<PublicPl
                 initials += 1;
                 cur += 1;
             }
-            let end = consume_cap_run(text, toks, cur, 3)?;
+            let end = consume_cap_run(text, toks, cur, 2)?;
             return Some(PublicPlaceSpan {
                 kind: PublicPlaceKind::Eponym,
                 range: head.start..end,
@@ -119,27 +90,6 @@ fn try_venue_eponym(text: &str, toks: &[WordTok], idx: usize) -> Option<PublicPl
 fn try_eponym(text: &str, toks: &[WordTok], idx: usize) -> Option<PublicPlaceSpan> {
     let head = toks.get(idx)?;
     let low = fold_ru(head.raw(text).trim_end_matches('.'));
-    if low == "памятник"
-        && let Some(t1) = toks.get(idx + 1)
-        && !gap_has_break(text, head.end, t1.start)
-        && let Some(end) = consume_cap_run(text, toks, idx + 1, 2)
-    {
-        return Some(PublicPlaceSpan {
-            kind: PublicPlaceKind::Eponym,
-            range: head.start..end,
-        });
-    }
-    if SCIENTIFIC_EPONYM_NOUNS.contains(&low.as_str())
-        && let Some(t1) = toks.get(idx + 1)
-        && !gap_has_break(text, head.end, t1.start)
-        && is_cap_name_word(t1.raw(text))
-        && !is_nominative_ru_masculine_surname(t1.raw(text))
-    {
-        return Some(PublicPlaceSpan {
-            kind: PublicPlaceKind::Eponym,
-            range: head.start..t1.end,
-        });
-    }
     if VENUE_NOUNS.contains(&low.as_str()) {
         return try_venue_eponym(text, toks, idx);
     }
@@ -152,24 +102,15 @@ fn try_admin_toponym(text: &str, toks: &[WordTok], idx: usize) -> Option<PublicP
     if gap_has_break(text, head.end, next.start) {
         return None;
     }
-    if is_admin_toponym_modifier(head.raw(text), Some(next.raw(text))) {
-        return Some(PublicPlaceSpan {
-            kind: PublicPlaceKind::AdminToponym,
-            range: head.start..next.end,
-        });
-    }
-    let head_low = fold_ru(head.raw(text).trim_end_matches('.'));
-    if ADMIN_HEAD_NOUNS.contains(&head_low.as_str()) && is_cap_name_word(next.raw(text)) {
-        return Some(PublicPlaceSpan {
-            kind: PublicPlaceKind::AdminToponym,
-            range: head.start..next.end,
-        });
-    }
-    None
+    is_admin_toponym_modifier(head.raw(text), Some(next.raw(text))).then_some(PublicPlaceSpan {
+        kind: PublicPlaceKind::AdminToponym,
+        range: head.start..next.end,
+    })
 }
 
-/// Finds standalone public hodonym, eponym, and administrative toponym spans (fail-closed:
-/// returns empty on any concrete house/postal number, private residence cue, or identity doc).
+/// Finds standalone public hodonym, explicit `им.`/`имени` venue eponym, and adjectival
+/// administrative toponym spans (fail-closed on house/postal numbers, residence cues,
+/// identity docs, armored refs, or arbitrary adjacent personal names).
 #[must_use]
 pub fn find_public_place_spans(text: &str) -> Vec<PublicPlaceSpan> {
     if has_concrete_house_or_postal(text)
@@ -177,6 +118,7 @@ pub fn find_public_place_spans(text: &str) -> Vec<PublicPlaceSpan> {
         || has_ru_identity_document(text)
         || super::super::super::defense::quasi(text)
         || super::super::super::cascade::has_unmasked_digit_sequence(text)
+        || !broxy_proxy::domain::gate2_proto::armored_ranges(text).is_empty()
         || text.contains("://")
     {
         return Vec::new();
@@ -200,7 +142,8 @@ pub fn find_public_place_spans(text: &str) -> Vec<PublicPlaceSpan> {
     found
 }
 
-/// Replaces verified public place spans with single ASCII spaces so `named()` inspects only remainder.
+/// Replaces verified public place spans with a lowercase placeholder so `named()` inspects
+/// only the remainder while preserving mid-sentence position for trailing surnames.
 #[must_use]
 pub(crate) fn blank_public_place_spans(text: &str, spans: &[PublicPlaceSpan]) -> String {
     if spans.is_empty() {
@@ -212,7 +155,7 @@ pub(crate) fn blank_public_place_spans(text: &str, spans: &[PublicPlaceSpan]) ->
         if let Some(head) = text.get(cursor..sp.range.start) {
             out.push_str(head);
         }
-        out.push(' ');
+        out.push_str(" место ");
         cursor = sp.range.end;
     }
     if let Some(tail) = text.get(cursor..) {

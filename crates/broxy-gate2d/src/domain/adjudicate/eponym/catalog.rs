@@ -6,44 +6,11 @@ use super::inn::is_dosage_table_substance_phrase;
 use std::ops::Range;
 
 const MEDICAL_PATIENT_OR_SECRET_CUES: &[&str] = &[
-    "пациент",
-    "больн",
-    "врач:",
-    "диагноз:",
-    "диагноз ",
-    "анамнез",
-    "выписан",
-    "поступил",
-    "жалоб",
-    "фио",
-    "ф.и.о",
-    "г.р.",
-    "родилс",
-    "снилс",
-    "паспорт",
-    "полис",
-    "свид.",
-    "свидетельств",
-    "рождени",
-    "№",
-    "внутренний прайс",
-    "себестоим",
-    "марж",
-    "скидк",
-    "конфиденц",
-    "nda",
-    "дсп",
-    "обнаружено у владельца",
-    "обратился",
-    "обратилась",
-    "направлен",
-    "назначен",
-    "пришла",
-    "пришел",
-    "получил",
-    "получила",
-    "на осмотре",
-    "рецепт",
+    "пациент", "больн", "врач:", "диагноз:", "диагноз ", "анамнез", "выписан", "поступил",
+    "жалоб", "фио", "ф.и.о", "г.р.", "родилс", "снилс", "паспорт", "полис", "свид.",
+    "свидетельств", "рождени", "№", "внутренний прайс", "себестоим", "марж", "скидк",
+    "конфиденц", "nda", "дсп", "обнаружено у владельца", "обратился", "обратилась",
+    "направлен", "назначен", "пришла", "пришел", "получил", "получила", "на осмотре", "рецепт",
 ];
 
 const DRUG_UNITS: &[&str] = &["МЕ", "мг", "мкг", "мл", "г", "ЕД", "ед.", "шт"];
@@ -117,25 +84,64 @@ pub(crate) fn is_icd10_token(tok: &str) -> bool {
         && b.get(4..).is_some_and(|d| d.iter().all(u8::is_ascii_digit))
 }
 
-fn has_minzdrav_freq_tail(tail: &str) -> bool {
-    let words: Vec<&str> = tail.split_whitespace().collect();
-    let Some((&last, before_last)) = words.split_last() else {
-        return false;
-    };
-    if !last.bytes().all(|b| b.is_ascii_digit()) || last.is_empty() || last.len() > 4 {
-        return false;
+fn parse_nonzero_uint(tok: &str, max_digits: usize) -> Option<u32> {
+    if tok.is_empty()
+        || tok.len() > max_digits
+        || tok.starts_with('0')
+        || !tok.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
     }
-    let is_freq = |tok: &str| {
-        tok.strip_prefix("0,")
-            .is_some_and(|d| (1..=6).contains(&d.len()) && d.bytes().all(|b| b.is_ascii_digit()))
-            || ((1..=2).contains(&tok.len()) && tok.bytes().all(|b| b.is_ascii_digit()))
+    tok.parse::<u32>().ok()
+}
+
+fn parse_exact_three_digits(tok: &str) -> Option<u32> {
+    if tok.len() == 3 && tok.bytes().all(|b| b.is_ascii_digit()) {
+        tok.parse::<u32>().ok()
+    } else {
+        None
+    }
+}
+
+/// Validates exact 2-column dosage numeric tail `(ССД, СКД)` (`2..=4` tokens, `ssd <= skd`),
+/// rejecting passports, cards, SNILS, INNs, phones, and unbounded digit groups.
+fn is_valid_dosage_numeric_tail(nums: &[(usize, usize, &str)]) -> bool {
+    let pair = if let [(_, _, a), (_, _, b)] = nums {
+        parse_nonzero_uint(a, 4).zip(parse_nonzero_uint(b, 4))
+    } else if let [(_, _, a), (_, _, b), (_, _, c)] = nums {
+        let skd = parse_nonzero_uint(b, 3)
+            .zip(parse_exact_three_digits(c))
+            .and_then(|(hi, lo)| hi.checked_mul(1000)?.checked_add(lo));
+        parse_nonzero_uint(a, 4).zip(skd)
+    } else if let [(_, _, a), (_, _, b), (_, _, c), (_, _, d)] = nums {
+        let ssd = parse_nonzero_uint(a, 3)
+            .zip(parse_exact_three_digits(b))
+            .and_then(|(hi, lo)| hi.checked_mul(1000)?.checked_add(lo));
+        let skd = parse_nonzero_uint(c, 3)
+            .zip(parse_exact_three_digits(d))
+            .and_then(|(hi, lo)| hi.checked_mul(1000)?.checked_add(lo));
+        ssd.zip(skd)
+    } else {
+        None
     };
-    before_last.last().is_some_and(|&t| is_freq(t))
-        || before_last
-            .len()
-            .checked_sub(2)
-            .and_then(|i| before_last.get(i))
-            .is_some_and(|&t| is_freq(t))
+    pair.is_some_and(|(ssd, skd)| ssd <= skd)
+}
+
+/// Validates the exact 2-token Minzdrav nomenclature tail `[freq, count]` (`0,xxxxxx 1` or `1 1`),
+/// rejecting any injected digit groups or personal names between heading and tail.
+fn is_valid_minzdrav_service_tail(tail_words: &[&str]) -> bool {
+    let [freq, count] = tail_words else {
+        return false;
+    };
+    let freq_ok = freq
+        .strip_prefix("0,")
+        .is_some_and(|d| (1..=6).contains(&d.len()) && d.bytes().all(|b| b.is_ascii_digit()))
+        || *freq == "1";
+    let count_ok = parse_nonzero_uint(count, 2).is_some()
+        || count
+            .strip_prefix("0,")
+            .is_some_and(|d| (1..=3).contains(&d.len()) && d.bytes().all(|b| b.is_ascii_digit()));
+    freq_ok && count_ok
 }
 
 fn whitespace_word_spans(text: &str) -> Vec<(usize, usize, &str)> {
@@ -205,11 +211,7 @@ pub(crate) fn minzdrav_drug_table_numeric_range(text: &str) -> Option<Range<usiz
         return None;
     }
     let nums = words.get(freq_pos + 2..)?;
-    if nums.is_empty()
-        || !nums
-            .iter()
-            .all(|&(_, _, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-    {
+    if !is_valid_dosage_numeric_tail(nums) {
         return None;
     }
     let &(freq_start, _, _) = words.get(freq_pos)?;
@@ -295,11 +297,20 @@ pub(crate) fn is_public_medical_catalog_line(text: &str) -> bool {
     if is_atc_token(code) {
         return is_clean_catalog_heading(tail);
     }
-    if is_minzdrav_nomenclature_token(code) && has_minzdrav_freq_tail(tail) {
-        let heading_words: Vec<&str> = tail
-            .split_whitespace()
-            .take_while(|w| !w.starts_with(|c: char| c.is_ascii_digit()))
-            .collect();
+    if is_minzdrav_nomenclature_token(code) {
+        let all_words: Vec<&str> = tail.split_whitespace().collect();
+        let split_at = all_words
+            .iter()
+            .position(|w| w.starts_with(|c: char| c.is_ascii_digit()))
+            .unwrap_or(all_words.len());
+        let (Some(heading_words), Some(num_tail)) =
+            (all_words.get(..split_at), all_words.get(split_at..))
+        else {
+            return false;
+        };
+        if !is_valid_minzdrav_service_tail(num_tail) {
+            return false;
+        }
         let Some(&first) = heading_words.first() else {
             return false;
         };

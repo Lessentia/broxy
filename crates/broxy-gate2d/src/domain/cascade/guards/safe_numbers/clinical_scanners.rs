@@ -28,6 +28,38 @@ pub(super) fn scan_years_epochs_and_clinical(text: &str, out: &mut Vec<SafeNumer
     scan_calendar_years(text, out);
 }
 
+fn is_valid_bsl_date_args(inner: &str) -> bool {
+    let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
+    if !matches!(parts.len(), 3 | 6) {
+        return false;
+    }
+    let Some(&year_s) = parts.first() else {
+        return false;
+    };
+    if year_s.len() != 4 || !year_s.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let Ok(year) = year_s.parse::<u16>() else {
+        return false;
+    };
+    if !(1900..=2099).contains(&year) {
+        return false;
+    }
+    let limits: &[std::ops::RangeInclusive<u16>] = if parts.len() == 3 {
+        &[1..=12, 1..=31]
+    } else {
+        &[1..=12, 1..=31, 0..=23, 0..=59, 0..=59]
+    };
+    parts.get(1..).is_some_and(|rest| {
+        rest.len() == limits.len()
+            && rest.iter().zip(limits).all(|(&s, lim)| {
+                (1..=2).contains(&s.len())
+                    && s.bytes().all(|b| b.is_ascii_digit())
+                    && s.parse::<u16>().is_ok_and(|v| lim.contains(&v))
+            })
+    })
+}
+
 fn scan_bsl_epoch(text: &str, out: &mut Vec<SafeNumericSpan>) {
     let mut cur = 0usize;
     while let Some(rel) = text.get(cur..).and_then(|s| s.find("Дата(")) {
@@ -35,10 +67,7 @@ fn scan_bsl_epoch(text: &str, out: &mut Vec<SafeNumericSpan>) {
         let body = text.get(pos + "Дата(".len()..).unwrap_or("");
         if let Some(close) = body.find(')')
             && let Some(inner) = body.get(..close)
-            && (inner.starts_with("1970,") || inner.starts_with("1900,") || inner.starts_with("20"))
-            && inner
-                .bytes()
-                .all(|b| b.is_ascii_digit() || matches!(b, b',' | b' '))
+            && is_valid_bsl_date_args(inner)
         {
             out.push(SafeNumericSpan {
                 kind: SafeNumericKind::BslEpochDate,
@@ -64,21 +93,18 @@ fn match_clinical_unit_end(text: &str, num_end: usize, has_comma_frac: bool) -> 
             return Some(num_end + ws + "мм".len() + w2 + "рт".len());
         }
     }
-    if has_comma_frac && is_word_right(text, num_end) {
+    if has_comma_frac
+        && is_word_right(text, num_end)
+        && crate::domain::adjudicate::is_public_medical_catalog_line(text)
+    {
         let mut end = num_end;
-        for _ in 0..2 {
-            let tail = text.get(end..).unwrap_or("");
-            let w = skip_inline_ws(tail);
-            if w == 0 {
-                break;
-            }
-            let d = tail
-                .get(w..)
-                .map_or(0, |s| s.bytes().take_while(u8::is_ascii_digit).count());
-            if (1..=3).contains(&d) && is_word_right(tail, w + d) {
+        let tail = text.get(end..).unwrap_or("");
+        let w = skip_inline_ws(tail);
+        if w > 0 {
+            let seg = tail.get(w..).unwrap_or("");
+            let d = seg.bytes().take_while(u8::is_ascii_digit).count();
+            if (1..=2).contains(&d) && !seg.starts_with('0') && is_word_right(tail, w + d) {
                 end += w + d;
-            } else {
-                break;
             }
         }
         return Some(end);
@@ -98,22 +124,29 @@ fn scan_clinical_values(text: &str, out: &mut Vec<SafeNumericSpan>) {
         while bytes.get(j).is_some_and(u8::is_ascii_digit) {
             j += 1;
         }
+        let int_digits = j - i;
         let mut has_comma_frac = false;
+        let mut frac_ok = true;
         if matches!(bytes.get(j), Some(b',' | b'.'))
             && bytes.get(j + 1).is_some_and(u8::is_ascii_digit)
         {
             has_comma_frac =
-                bytes.get(j) == Some(&b',') && j == i + 1 && bytes.get(i) == Some(&b'0');
+                bytes.get(j) == Some(&b',') && int_digits == 1 && bytes.get(i) == Some(&b'0');
             let frac_start = j + 1;
             j = frac_start;
             while bytes.get(j).is_some_and(u8::is_ascii_digit) {
                 j += 1;
             }
-            if has_comma_frac && j - frac_start > 6 {
+            let frac_digits = j - frac_start;
+            if frac_digits > 6 {
+                frac_ok = false;
                 has_comma_frac = false;
             }
         }
-        if let Some(end) = match_clinical_unit_end(text, j, has_comma_frac) {
+        if (1..=4).contains(&int_digits)
+            && frac_ok
+            && let Some(end) = match_clinical_unit_end(text, j, has_comma_frac)
+        {
             out.push(SafeNumericSpan {
                 kind: SafeNumericKind::ClinicalReferenceValue,
                 range: i..end,

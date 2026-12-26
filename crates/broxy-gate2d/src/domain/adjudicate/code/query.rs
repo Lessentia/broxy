@@ -74,7 +74,14 @@ pub(crate) fn is_clean_1c_query_snippet(text: &str) -> bool {
     if !has_1c_query_syntax(text) {
         return false;
     }
-    if text.contains("//") || text.contains("--") || text.contains("/*") || text.contains('@') {
+    if text.contains("//")
+        || text.contains("--")
+        || text.contains("/*")
+        || text.contains('@')
+        || text.contains('{')
+        || !broxy_proxy::domain::gate2_proto::armored_ranges(text).is_empty()
+        || super::super::has_ru_identity_document(text)
+    {
         return false;
     }
     if text

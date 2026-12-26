@@ -297,10 +297,12 @@ pub fn decide_guarded_or_precision(
                     .all(|w| {
                         !w.starts_with(char::is_uppercase)
                             || super::adjudicate::is_non_name_sentence_starter(w)
-                            || super::adjudicate::is_non_person_cap(w)
-                            || (row.ctx.genre == Genre::Medical
-                                && h.kind == Kind::Patient
-                                && is_clinical_pathology_head(w))
+                            || (row.ctx.anchor == Anchor::Absent
+                                && !row.ctx.has_multi_word_name
+                                && (super::adjudicate::is_non_person_cap(w)
+                                    || (row.ctx.genre == Genre::Medical
+                                        && h.kind == Kind::Patient
+                                        && is_clinical_pathology_head(w))))
                     })
         });
     let has_person_or_secret_hit = hits.iter().any(|h| {

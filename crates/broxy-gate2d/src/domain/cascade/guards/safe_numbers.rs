@@ -169,17 +169,88 @@ fn scan_medical_and_icd_codes(text: &str, out: &mut Vec<SafeNumericSpan>) {
     }
 }
 
+const STANDARD_CODES: &[&str] = &[
+    "ГОСТ", "СанПиН", "СНиП", "СП", "ОКВЭД", "ОКТМО", "ОКПД", "КНД",
+];
+
+fn scan_standard_codes(text: &str, pii_cue: bool, out: &mut Vec<SafeNumericSpan>) {
+    for &code in STANDARD_CODES {
+        if pii_cue && !matches!(code, "ГОСТ" | "СанПиН" | "ОКВЭД") {
+            continue;
+        }
+        let mut cur = 0usize;
+        while let Some(rel) = text.get(cur..).and_then(|s| s.find(code)) {
+            let pos = cur + rel;
+            if is_word_left(text, pos) {
+                let mut p = pos + code.len();
+                p += legal_scanners::skip_inline_ws(text.get(p..).unwrap_or(""));
+                if let Some(ch) = text.get(p..).and_then(|s| s.chars().next())
+                    && matches!(ch, 'Р' | 'P')
+                {
+                    p += ch.len_utf8();
+                    p += legal_scanners::skip_inline_ws(text.get(p..).unwrap_or(""));
+                }
+                let body = text.get(p..).unwrap_or("");
+                let blen: usize = body
+                    .chars()
+                    .take_while(|c| c.is_ascii_digit() || matches!(c, '.' | '-'))
+                    .map(char::len_utf8)
+                    .sum();
+                if blen > 0
+                    && is_word_right(body, blen)
+                    && body
+                        .get(..blen)
+                        .is_some_and(|s| is_valid_standard_code_body(code, s))
+                {
+                    out.push(SafeNumericSpan {
+                        kind: SafeNumericKind::RegulatoryReference,
+                        range: pos..p + blen,
+                    });
+                }
+            }
+            cur = pos + code.len();
+        }
+    }
+}
+
+fn is_valid_standard_code_body(code: &str, body: &str) -> bool {
+    if body.is_empty() || body.len() > 18 {
+        return false;
+    }
+    if code == "КНД" {
+        return body.len() == 7 && body.bytes().all(|b| b.is_ascii_digit());
+    }
+    let (main, year) = match body.split_once('-') {
+        Some((m, y)) => (m, Some(y)),
+        None => (body, None),
+    };
+    if let Some(y) = year
+        && (!matches!(y.len(), 2 | 4) || !y.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return false;
+    }
+    let mut segs = 0usize;
+    for seg in main.split('.') {
+        if !(1..=5).contains(&seg.len()) || !seg.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        segs += 1;
+    }
+    (1..=4).contains(&segs)
+}
+
 /// Extracts typed safe public numeric spans from `text`, failing closed on patient/PII/address cues.
 #[must_use]
 pub fn safe_numeric_spans(text: &str) -> Vec<SafeNumericSpan> {
     let pii_cue = has_patient_or_pii_cue(text);
     let mut out = Vec::new();
     legal_scanners::scan_federal_law(text, &mut out);
-    legal_scanners::scan_regulatory_refs(text, pii_cue, &mut out);
+    scan_standard_codes(text, pii_cue, &mut out);
+    legal_scanners::scan_article_clauses(text, pii_cue, &mut out);
     if !pii_cue {
         scan_medical_and_icd_codes(text, &mut out);
         legal_scanners::scan_template_and_form_rules(text, &mut out);
-        legal_scanners::scan_leading_clause_number(text, &mut out);
+        scan_leading_clause_number(text, &mut out);
         clinical_scanners::scan_years_epochs_and_clinical(text, &mut out);
         if let Some(range) = minzdrav_drug_table_numeric_range(text) {
             out.push(SafeNumericSpan {
@@ -190,6 +261,57 @@ pub fn safe_numeric_spans(text: &str) -> Vec<SafeNumericSpan> {
     }
     out.sort_unstable_by_key(|s| s.range.start);
     out
+}
+
+/// Scans leading outline/clause numbering (`10.2.`, `3.4.1.`, `21) - 22)`).
+fn scan_leading_clause_number(text: &str, out: &mut Vec<SafeNumericSpan>) {
+    let ws = legal_scanners::skip_inline_ws(text);
+    let rest = text.get(ws..).unwrap_or("");
+    let Some(first_end) = parse_outline_num(rest) else {
+        return;
+    };
+    let mut end = ws + first_end;
+    let tail = text.get(end..).unwrap_or("");
+    let w1 = legal_scanners::skip_inline_ws(tail);
+    if let Some(after_dash) = tail.get(w1..).and_then(|s| s.strip_prefix('-')) {
+        let w2 = legal_scanners::skip_inline_ws(after_dash);
+        if let Some(second_end) = parse_outline_num(after_dash.get(w2..).unwrap_or("")) {
+            end += w1 + 1 + w2 + second_end;
+        }
+    }
+    out.push(SafeNumericSpan {
+        kind: SafeNumericKind::LeadingClauseNumber,
+        range: 0..end,
+    });
+}
+
+fn parse_outline_num(s: &str) -> Option<usize> {
+    let mut p = 0usize;
+    let mut groups = 0usize;
+    while groups < 4 {
+        let seg = s.get(p..).unwrap_or("");
+        if seg.starts_with('0') {
+            return None;
+        }
+        let d = seg.bytes().take_while(u8::is_ascii_digit).count();
+        if !(1..=3).contains(&d) {
+            return None;
+        }
+        p += d;
+        groups += 1;
+        if s.as_bytes().get(p) == Some(&b'.')
+            && s.as_bytes().get(p + 1).is_some_and(u8::is_ascii_digit)
+        {
+            p += 1;
+        } else {
+            break;
+        }
+    }
+    if matches!(s.as_bytes().get(p), Some(b'.' | b')')) {
+        Some(p + 1)
+    } else {
+        None
+    }
 }
 
 /// Returns `true` when `text[start..]` starts with an unambiguous `<1..4 digits>-ФЗ` law number.
