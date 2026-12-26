@@ -149,12 +149,15 @@ impl Collector {
     }
 
     fn command(&mut self, node: Node<'_>, src: &str, env: &TaintEnv) {
-        let mut child_env = env.clone();
+        let mut child_env: Option<TaintEnv> = None;
         let mut words = Vec::new();
         let mut cursor = node.walk();
         for child in node.named_children(&mut cursor) {
             match child.kind() {
-                "variable_assignment" => self.assign(child, src, &mut child_env, true),
+                "variable_assignment" => {
+                    let target_env = child_env.get_or_insert_with(|| env.clone());
+                    self.assign(child, src, target_env, true);
+                }
                 "command_name" => {
                     let target = child.named_child(0).unwrap_or(child);
                     words.push(self.eval_word(target, src, env));
@@ -163,7 +166,8 @@ impl Collector {
                 _ => words.push(self.eval_word(child, src, env)),
             }
         }
-        self.inspect_words(&words, &child_env);
+        let inspect_env = child_env.as_ref().unwrap_or(env);
+        self.inspect_words(&words, inspect_env);
     }
 
     fn inspect_words(&mut self, words: &[Word], env: &TaintEnv) {

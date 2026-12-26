@@ -9,14 +9,15 @@ impl AstGuard {
         report: &mut Report,
         io: &mut Io,
     ) -> bool {
-        let mut child_env = env.clone();
+        let mut child_env: Option<TaintEnv> = None;
         let mut prefix = false;
         let mut words = Vec::new();
         let mut cursor = node.walk();
         for child in node.named_children(&mut cursor) {
             match child.kind() {
                 "variable_assignment" => {
-                    prefix |= self.assign(child, src, &mut child_env, report, true)
+                    let target_env = child_env.get_or_insert_with(|| env.clone());
+                    prefix |= self.assign(child, src, target_env, report, true);
                 }
                 "command_name" => {
                     words.push(self.word(child.named_child(0).unwrap_or(child), src, env, report))
@@ -29,10 +30,11 @@ impl AstGuard {
             }
         }
         words.append(&mut io.extra);
+        let invoke_env = child_env.as_ref().unwrap_or(env);
         self.invoke(
             &words,
             node_text(node, src),
-            &child_env,
+            invoke_env,
             report,
             io.input,
             prefix,

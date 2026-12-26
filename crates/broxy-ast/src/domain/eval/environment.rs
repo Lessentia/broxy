@@ -1,16 +1,29 @@
 use super::{TaintState, WordKind, WordValue};
 use std::collections::HashMap;
+use std::sync::Arc;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Binding {
     word: WordValue,
+    exported: bool,
+}
+
+#[derive(PartialEq, Eq)]
+enum KindUpdate {
+    Keep,
+    DegradeToUnknown,
+}
+
+struct BindingUpdate {
+    kind: KindUpdate,
+    taint: TaintState,
     exported: bool,
 }
 
 /// Variable bindings at one point in the Bash control flow.
 #[derive(Debug, Default, Clone)]
 pub struct TaintEnv {
-    bindings: HashMap<String, Binding>,
+    bindings: Arc<HashMap<String, Binding>>,
 }
 
 impl TaintEnv {
@@ -28,14 +41,30 @@ impl TaintEnv {
     }
 
     pub(in crate::domain) fn bind(&mut self, name: String, word: WordValue, exported: bool) {
-        let binding = self.bindings.entry(name).or_default();
+        if let Some(existing) = self.bindings.get(&name)
+            && existing.word == word
+            && (!exported || existing.exported)
+        {
+            return;
+        }
+        let binding = Arc::make_mut(&mut self.bindings).entry(name).or_default();
         binding.word = word;
         binding.exported |= exported;
     }
 
     pub(in crate::domain) fn child_environment(&self) -> Self {
+        if self
+            .bindings
+            .values()
+            .all(|b| b.exported || b.word.kind == WordKind::Unknown)
+        {
+            return self.clone();
+        }
         let mut child = self.clone();
-        for binding in child.bindings.values_mut().filter(|b| !b.exported) {
+        for binding in Arc::make_mut(&mut child.bindings)
+            .values_mut()
+            .filter(|b| !b.exported)
+        {
             binding.word.kind = WordKind::Unknown;
         }
         child
@@ -43,7 +72,10 @@ impl TaintEnv {
 
     /// Marks an existing or inherited variable for export.
     pub fn mark_exported(&mut self, name: &str) {
-        self.bindings
+        if self.bindings.get(name).is_some_and(|b| b.exported) {
+            return;
+        }
+        Arc::make_mut(&mut self.bindings)
             .entry(name.to_owned())
             .or_insert_with(|| Binding {
                 word: WordValue::implicit(name),
@@ -55,15 +87,34 @@ impl TaintEnv {
     /// Merges both possible executions, retaining possible taint on either path.
     #[must_use]
     pub fn join(&self, other: &Self) -> Self {
-        let mut joined = Self::default();
-        for name in self.bindings.keys().chain(other.bindings.keys()) {
-            joined.bindings.entry(name.clone()).or_insert_with(|| {
-                let exported = |env: &Self| env.bindings.get(name).is_some_and(|b| b.exported);
-                Binding {
-                    word: self.lookup(name).join(&other.lookup(name)),
-                    exported: exported(self) || exported(other),
+        if Arc::ptr_eq(&self.bindings, &other.bindings) {
+            return self.clone();
+        }
+        let (base, delta) = if other.bindings.len() > self.bindings.len() {
+            (other, self)
+        } else {
+            (self, other)
+        };
+        let mut joined = base.clone();
+        for (name, left) in base.bindings.as_ref() {
+            if let Some(update) = binding_join_update(name, left, delta.bindings.get(name))
+                && let Some(slot) = Arc::make_mut(&mut joined.bindings).get_mut(name)
+            {
+                if update.kind == KindUpdate::DegradeToUnknown {
+                    slot.word.kind = WordKind::Unknown;
                 }
-            });
+                slot.word.taint = update.taint;
+                slot.exported = update.exported;
+            }
+        }
+        for (name, right) in delta.bindings.as_ref() {
+            if !base.bindings.contains_key(name) {
+                let merged = Binding {
+                    word: WordValue::implicit(name).join(&right.word),
+                    exported: right.exported,
+                };
+                Arc::make_mut(&mut joined.bindings).insert(name.clone(), merged);
+            }
         }
         joined
     }
@@ -105,3 +156,44 @@ impl TaintEnv {
         self.bindings.get(name).is_some_and(|b| b.exported)
     }
 }
+
+fn binding_join_update(
+    name: &str,
+    left: &Binding,
+    right: Option<&Binding>,
+) -> Option<BindingUpdate> {
+    let (other_kind_matches, other_taint, other_exported) = match right {
+        Some(other) if other == left => return None,
+        Some(other) => (
+            left.word.kind == other.word.kind,
+            other.word.taint,
+            other.exported,
+        ),
+        None => (
+            left.word.kind == WordValue::implicit(name).kind,
+            TaintState::Clean,
+            false,
+        ),
+    };
+    let degrade_kind = !other_kind_matches && left.word.kind != WordKind::Unknown;
+    let taint = left
+        .word
+        .taint
+        .including(other_taint == TaintState::Tainted);
+    let exported = left.exported || other_exported;
+    if !degrade_kind && taint == left.word.taint && exported == left.exported {
+        return None;
+    }
+    Some(BindingUpdate {
+        kind: if degrade_kind {
+            KindUpdate::DegradeToUnknown
+        } else {
+            KindUpdate::Keep
+        },
+        taint,
+        exported,
+    })
+}
+
+#[cfg(test)]
+mod tests;

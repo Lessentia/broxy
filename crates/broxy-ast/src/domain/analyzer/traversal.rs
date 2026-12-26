@@ -259,39 +259,42 @@ impl AstGuard {
         input: Input,
     ) -> bool {
         let mut cursor = node.walk();
-        let mut then_env = env.clone();
+        let mut then_env: Option<TaintEnv> = None;
         let mut others: Option<TaintEnv> = None;
         let mut has_else = false;
         let mut output = false;
-        let mut condition = true;
         for part in node.children(&mut cursor) {
             if part.kind() == "then" {
-                condition = false;
-                then_env = env.clone();
+                then_env = Some(env.clone());
             }
             if !part.is_named() {
                 continue;
             }
-            if condition {
-                self.walk(part, src, env, report, input, &[]);
-            } else if matches!(part.kind(), "else_clause" | "elif_clause") {
-                has_else |= part.kind() == "else_clause";
-                let mut branch = env.clone();
-                output |= self.children(part, src, &mut branch, report, input);
-                others = Some(match others {
-                    Some(acc) => acc.join(&branch),
-                    None => branch,
-                });
+            if let Some(then_branch) = then_env.as_mut() {
+                if matches!(part.kind(), "else_clause" | "elif_clause") {
+                    has_else |= part.kind() == "else_clause";
+                    let mut branch = env.clone();
+                    output |= self.children(part, src, &mut branch, report, input);
+                    others = Some(match others {
+                        Some(acc) => acc.join(&branch),
+                        None => branch,
+                    });
+                } else {
+                    output |= self.walk(part, src, then_branch, report, input, &[]);
+                }
             } else {
-                output |= self.walk(part, src, &mut then_env, report, input, &[]);
+                self.walk(part, src, env, report, input, &[]);
             }
         }
+        let Some(mut then_branch) = then_env else {
+            return output;
+        };
         if !has_else {
-            then_env = then_env.join(env);
+            then_branch = then_branch.join(env);
         }
         *env = match others {
-            Some(other) => then_env.join(&other),
-            None => then_env,
+            Some(other) => then_branch.join(&other),
+            None => then_branch,
         };
         output
     }
