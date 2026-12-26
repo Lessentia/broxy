@@ -144,6 +144,15 @@ fn next_translit_pair(text: &str, from: usize, locked: &[Range<usize>]) -> Optio
     None
 }
 
+fn is_non_stopword_title(text: &str, bytes: &[u8], start: usize) -> Option<usize> {
+    let end = parse_title_word(bytes, start, false)?;
+    (end - start >= 3
+        && text
+            .get(start..end)
+            .is_some_and(|w| !EN_STOPWORDS.contains(&w.to_ascii_lowercase().as_str())))
+    .then_some(end)
+}
+
 fn extend_pair_tail(
     text: &str,
     bytes: &[u8],
@@ -155,14 +164,16 @@ fn extend_pair_tail(
     if sp2 == w2_end {
         return w2_end;
     }
-    if let Some(w3_end) = parse_title_word(bytes, sp2, false)
-        && w3_end - sp2 >= 3
+    if let Some(w3_end) = is_non_stopword_title(text, bytes, sp2)
         && !overlaps_locked(pair_start, w3_end, locked)
-        && text
-            .get(sp2..w3_end)
-            .is_some_and(|w3| !EN_STOPWORDS.contains(&w3.to_ascii_lowercase().as_str()))
     {
         let sp3 = skip_inline_spaces(bytes, w3_end);
+        let has_next_pair = sp3 > w3_end
+            && is_non_stopword_title(text, bytes, sp3)
+                .is_some_and(|w4_end| !overlaps_locked(sp2, w4_end, locked));
+        if has_next_pair {
+            return w2_end;
+        }
         return if sp3 > w3_end {
             extend_translit_particle(text, bytes, sp3, w3_end)
         } else {
@@ -177,23 +188,14 @@ fn extend_translit_particle(text: &str, bytes: &[u8], sp: usize, fallback_end: u
     while bytes.get(p_end).is_some_and(u8::is_ascii_lowercase) {
         p_end += 1;
     }
-    if is_word_boundary_right(bytes, p_end)
-        && text
-            .get(sp..p_end)
-            .is_some_and(|p| TRANSLIT_PARTICLES.contains(&p))
-    {
-        p_end
-    } else {
-        fallback_end
-    }
+    let ok = is_word_boundary_right(bytes, p_end)
+        && text.get(sp..p_end).is_some_and(|p| TRANSLIT_PARTICLES.contains(&p));
+    if ok { p_end } else { fallback_end }
 }
 
 fn pair_has_stopword(slice: &str) -> bool {
     let mut checked = 0usize;
-    for part in slice.split(|c: char| c.is_whitespace() || c == '-') {
-        if part.is_empty() {
-            continue;
-        }
+    for part in slice.split(|c: char| c.is_whitespace() || c == '-').filter(|p| !p.is_empty()) {
         if EN_STOPWORDS.contains(&part.to_ascii_lowercase().as_str()) {
             return true;
         }
