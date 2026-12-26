@@ -1564,6 +1564,7 @@ fn acceptance_wave_fixes_cover_word_boundaries_eponyms_settlements_catalogs_clau
     for (trap_epo, person_sub) in [
         ("Музей-заповедник Иванов посетил утром.", "Иванов"),
         ("Памятник Ивану Петрову поручили отмыть.", "Ивану Петрову"),
+        ("Памятник Ивану Петрову стоит отмыть самому.", "Ивану Петрову"),
         ("Памятник Ивану Петрову передали на реставрацию.", "Ивану Петрову"),
         ("У памятника Ивану Петрову передали документы.", "Ивану Петрову"),
         ("Памятник Иванова сфотографировала.", "Иванова"),
@@ -1646,22 +1647,39 @@ fn acceptance_wave_fixes_cover_word_boundaries_eponyms_settlements_catalogs_clau
             "rural trap must NEVER return Safe on Person hit: {trap_rural}"
         );
     }
-    // Concrete bare house numbers after rural/admin toponyms must fail closed (never S).
+    // Concrete bare & dotless/attached house numbers after rural/admin toponyms must fail closed.
     for bare_house in [
         "Станица Вешенская, 12",
         "Станица Вешенская 12",
+        "Станица Вешенская, д 12",
+        "Станица Вешенская, д. 12",
+        "Станица Вешенская, д12",
+        "Станица Вешенская, дом 12",
         "Намский улус, 12",
+        "Намский улус, д 12",
         "Аул Хабез, 12",
         "Наслег Хатырык, 5",
         "Наслег Хатырык, д. 5.",
     ] {
         assert!(
             find_public_place_spans(bare_house).is_empty(),
-            "bare house number after settlement must block place span: {bare_house}"
+            "house number after settlement must block place span: {bare_house}"
         );
         assert!(
             !is_standalone_public_eponym_doc(bare_house, &[]),
-            "bare house number after settlement must NOT clear as standalone safe: {bare_house}"
+            "house number after settlement must NOT clear as standalone safe: {bare_house}"
+        );
+    }
+    for house_digit_guard in [
+        "Станица Вешенская, д 12",
+        "Станица Вешенская, д. 12",
+        "Станица Вешенская, д12",
+        "Станица Вешенская, дом 12",
+        "ул. Гагарина, кв 5",
+    ] {
+        assert!(
+            has_unmasked_digit_sequence(house_digit_guard),
+            "house marker must trigger unmasked digit guard: {house_digit_guard}"
         );
     }
 
@@ -1766,14 +1784,13 @@ fn acceptance_wave_fixes_cover_word_boundaries_eponyms_settlements_catalogs_clau
         sv_short.spans.last().map(|s| s.orig_sub.as_str()),
         Some("Rustem Khairullin")
     );
-    // Windowed >512B doc with armored lock strictly straddling the ±80B window boundary + 17 pairs.
+    // Windowed >512B doc with armored lock strictly straddling raw ±80B window boundary + UTF-8 boundaries.
     let pad = "service telemetry line ok. ".repeat(80);
     let locked_tok = concat!("{{", "ref:sec_a1b2}}");
-    let spacer = "1234567890".repeat(6);
-    let long_doc = format!(
-        "{pad}Note {locked_tok} {spacer} Contact Rustem Khairullin tomorrow. {pad}"
-    );
+    let spacer = "a".repeat(62);
+    let long_doc = format!("{pad}Note {locked_tok} {spacer} Contact Rustem Khairullin tomorrow. {pad}");
     let long_locks = broxy_proxy::domain::gate2_proto::armored_ranges(&long_doc);
+    let lock = long_locks.first().ok_or("expected single lock")?;
     assert_eq!(long_locks.len(), 1);
     let view = build_p3_translit_view(&long_doc, Genre::Business, &long_locks)
         .ok_or("expected windowed p3")?;
@@ -1782,17 +1799,40 @@ fn acceptance_wave_fixes_cover_word_boundaries_eponyms_settlements_catalogs_clau
         "windowed P3 text must stay compact on long docs, got {} bytes",
         view.cyrillic_text.len()
     );
-    assert!(
-        view.cyrillic_text.contains(locked_tok),
-        "window boundary must keep straddling locked range intact"
-    );
     assert_eq!(view.spans.len(), 1);
     let sp = view.spans.first().ok_or("windowed span")?;
     assert_eq!(sp.orig_sub, "Rustem Khairullin");
     assert_eq!(long_doc.get(sp.orig_range.clone()), Some("Rustem Khairullin"));
     assert_eq!(view.cyrillic_text.get(sp.cyr_range.clone()), Some(sp.cyr_sub.as_str()));
+    let raw_ws = sp.orig_range.start.saturating_sub(80);
+    assert!(
+        lock.start < raw_ws && raw_ws < lock.end,
+        "test must prove raw ±80B window cut ({raw_ws}) strictly intersects lock {lock:?}"
+    );
+    assert!(
+        view.cyrillic_text.starts_with(locked_tok),
+        "window boundary must expand outward to keep straddling locked range intact"
+    );
     let mapped = select_translit_hits(&view, &long_locks, &[(sp.cyr_range.clone(), Kind::Person)], &[])?;
     assert_eq!(mapped.first().map(|h| h.substring.as_str()), Some("Rustem Khairullin"));
+
+    // Multibyte Cyrillic padding straddling raw ±80B window edges keeps valid UTF-8 & exact offsets.
+    let cyr_pad = "тест строка кириллицы проверка текста. ".repeat(15);
+    let utf8_doc = format!("{cyr_pad} Rustem Khairullin {cyr_pad}");
+    let utf8_view = build_p3_translit_view(&utf8_doc, Genre::Business, &[])
+        .ok_or("expected multibyte windowed p3")?;
+    let usp = utf8_view.spans.first().ok_or("utf8 span")?;
+    assert_eq!(usp.orig_sub, "Rustem Khairullin");
+    assert_eq!(utf8_doc.get(usp.orig_range.clone()), Some("Rustem Khairullin"));
+    assert_eq!(utf8_view.cyrillic_text.get(usp.cyr_range.clone()), Some(usp.cyr_sub.as_str()));
+    assert!(!utf8_doc.is_char_boundary(usp.orig_range.start - 80));
+    assert!(!utf8_doc.is_char_boundary(usp.orig_range.end + 80));
+
+    // 3-word translit name / unstopped prefix never drops trailing surname.
+    let three_word = "Escalate Rustem Khairullin tomorrow.";
+    let tv = build_p3_translit_view(three_word, Genre::Business, &[]).ok_or("3-word p3")?;
+    assert!(tv.spans.iter().any(|s| s.orig_sub.contains("Khairullin")));
+
     let seventeen_long = format!("{pad}{seventeen_short} {pad}");
     let sv_long = build_p3_translit_view(&seventeen_long, Genre::Business, &[])
         .ok_or("expected 17-pair windowed p3")?;

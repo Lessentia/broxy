@@ -106,18 +106,8 @@ fn has_sensitive_digit_context(text: &str, start: usize, end: usize) -> bool {
     }
     let low = trimmed.to_lowercase().replace('ё', "е");
     [
-        "д.",
-        "кв.",
-        "корп.",
-        "стр.",
-        "каб.",
-        "оф.",
-        "дом",
-        "подъезд",
-        "кв",
-        "cvc",
-        "cvv",
-        "пин",
+        "д.", "кв.", "корп.", "стр.", "каб.", "оф.", "д", "кв", "корп", "стр", "каб", "оф",
+        "дом", "подъезд", "cvc", "cvv", "пин",
     ]
     .iter()
     .any(|marker| {

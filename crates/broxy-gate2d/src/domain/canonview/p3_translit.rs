@@ -104,6 +104,13 @@ fn parse_title_word(bytes: &[u8], start: usize, allow_hyphen: bool) -> Option<us
     is_word_boundary_right(bytes, end).then_some(end)
 }
 
+fn skip_inline_spaces(bytes: &[u8], mut pos: usize) -> usize {
+    while bytes.get(pos).is_some_and(|b| matches!(b, b' ' | b'\t')) {
+        pos += 1;
+    }
+    pos
+}
+
 fn next_translit_pair(text: &str, from: usize, locked: &[Range<usize>]) -> Option<Range<usize>> {
     let bytes = text.as_bytes();
     let mut i = from;
@@ -112,10 +119,7 @@ fn next_translit_pair(text: &str, from: usize, locked: &[Range<usize>]) -> Optio
             i += 1;
             continue;
         };
-        let mut sp = w1_end;
-        while bytes.get(sp).is_some_and(|b| matches!(b, b' ' | b'\t')) {
-            sp += 1;
-        }
+        let sp = skip_inline_spaces(bytes, w1_end);
         if sp == w1_end {
             i = w1_end;
             continue;
@@ -128,24 +132,7 @@ fn next_translit_pair(text: &str, from: usize, locked: &[Range<usize>]) -> Optio
             i = w1_end;
             continue;
         }
-        let mut end = w2_end;
-        let mut sp2 = w2_end;
-        while bytes.get(sp2).is_some_and(|b| matches!(b, b' ' | b'\t')) {
-            sp2 += 1;
-        }
-        if sp2 > w2_end {
-            let mut p_end = sp2;
-            while bytes.get(p_end).is_some_and(u8::is_ascii_lowercase) {
-                p_end += 1;
-            }
-            if is_word_boundary_right(bytes, p_end)
-                && text
-                    .get(sp2..p_end)
-                    .is_some_and(|p| TRANSLIT_PARTICLES.contains(&p))
-            {
-                end = p_end;
-            }
-        }
+        let end = extend_pair_tail(text, bytes, i, w2_end, locked);
         if !overlaps_locked(i, end, locked)
             && let Some(slice) = text.get(i..end)
             && !pair_has_stopword(slice)
@@ -155,6 +142,50 @@ fn next_translit_pair(text: &str, from: usize, locked: &[Range<usize>]) -> Optio
         i = w1_end;
     }
     None
+}
+
+fn extend_pair_tail(
+    text: &str,
+    bytes: &[u8],
+    pair_start: usize,
+    w2_end: usize,
+    locked: &[Range<usize>],
+) -> usize {
+    let sp2 = skip_inline_spaces(bytes, w2_end);
+    if sp2 == w2_end {
+        return w2_end;
+    }
+    if let Some(w3_end) = parse_title_word(bytes, sp2, false)
+        && w3_end - sp2 >= 3
+        && !overlaps_locked(pair_start, w3_end, locked)
+        && text
+            .get(sp2..w3_end)
+            .is_some_and(|w3| !EN_STOPWORDS.contains(&w3.to_ascii_lowercase().as_str()))
+    {
+        let sp3 = skip_inline_spaces(bytes, w3_end);
+        return if sp3 > w3_end {
+            extend_translit_particle(text, bytes, sp3, w3_end)
+        } else {
+            w3_end
+        };
+    }
+    extend_translit_particle(text, bytes, sp2, w2_end)
+}
+
+fn extend_translit_particle(text: &str, bytes: &[u8], sp: usize, fallback_end: usize) -> usize {
+    let mut p_end = sp;
+    while bytes.get(p_end).is_some_and(u8::is_ascii_lowercase) {
+        p_end += 1;
+    }
+    if is_word_boundary_right(bytes, p_end)
+        && text
+            .get(sp..p_end)
+            .is_some_and(|p| TRANSLIT_PARTICLES.contains(&p))
+    {
+        p_end
+    } else {
+        fallback_end
+    }
 }
 
 fn pair_has_stopword(slice: &str) -> bool {
@@ -206,37 +237,16 @@ fn merge_translit_windows(
     windows
 }
 
-fn push_translit_span(
-    text: &str,
-    range: &Range<usize>,
-    cyrillic_text: &mut String,
-    spans: &mut Vec<TranslitSpan>,
-) {
-    if let Some(orig) = text.get(range.clone()) {
-        let cyr = translit_latin_span(orig);
-        let cyr_start = cyrillic_text.len();
-        cyrillic_text.push_str(&cyr);
-        let cyr_end = cyrillic_text.len();
-        spans.push(TranslitSpan {
-            orig_sub: orig.to_owned(),
-            cyr_sub: cyr,
-            orig_range: range.clone(),
-            cyr_range: cyr_start..cyr_end,
-        });
-    }
-}
-
-fn build_windowed_translit_view(
+fn project_translit_windows(
     text: &str,
     matches: &[Range<usize>],
-    locked: &[Range<usize>],
+    windows: &[(usize, usize)],
 ) -> P3TranslitView {
-    let windows = merge_translit_windows(text, matches, locked);
     let cap: usize = windows.iter().map(|(a, b)| (b - a) * 2).sum();
     let mut cyrillic_text = String::with_capacity(cap);
     let mut spans = Vec::with_capacity(matches.len());
     let mut match_idx = 0usize;
-    for (win_i, (ws, we)) in windows.into_iter().enumerate() {
+    for (win_i, &(ws, we)) in windows.iter().enumerate() {
         if win_i > 0 {
             cyrillic_text.push('\n');
         }
@@ -247,7 +257,17 @@ fn build_windowed_translit_view(
             if let Some(head) = text.get(pos..range.start) {
                 cyrillic_text.push_str(head);
             }
-            push_translit_span(text, range, &mut cyrillic_text, &mut spans);
+            if let Some(orig) = text.get(range.clone()) {
+                let cyr = translit_latin_span(orig);
+                let cyr_start = cyrillic_text.len();
+                cyrillic_text.push_str(&cyr);
+                spans.push(TranslitSpan {
+                    orig_sub: orig.to_owned(),
+                    cyr_sub: cyr,
+                    orig_range: range.clone(),
+                    cyr_range: cyr_start..cyrillic_text.len(),
+                });
+            }
             pos = range.end;
             match_idx += 1;
         }
@@ -282,26 +302,12 @@ pub fn build_p3_translit_view(
     if matches.is_empty() {
         return None;
     }
-    if text.len() > WINDOW_THRESHOLD_BYTES {
-        return Some(build_windowed_translit_view(text, &matches, locked));
-    }
-    let mut cyrillic_text = String::with_capacity(text.len() * 2);
-    let mut spans = Vec::with_capacity(matches.len());
-    let mut pos = 0usize;
-    for range in &matches {
-        if let Some(head) = text.get(pos..range.start) {
-            cyrillic_text.push_str(head);
-        }
-        push_translit_span(text, range, &mut cyrillic_text, &mut spans);
-        pos = range.end;
-    }
-    if let Some(tail) = text.get(pos..) {
-        cyrillic_text.push_str(tail);
-    }
-    Some(P3TranslitView {
-        cyrillic_text,
-        spans,
-    })
+    let windows = if text.len() > WINDOW_THRESHOLD_BYTES {
+        merge_translit_windows(text, &matches, locked)
+    } else {
+        vec![(0, text.len())]
+    };
+    Some(project_translit_windows(text, &matches, &windows))
 }
 
 /// Selects original Latin spans whose exact Cyrillic byte coordinates overlap a predicted span,

@@ -3,7 +3,8 @@
 use super::{WordTok, fold_ru, gap_has_break, is_cap_name_word, tokenize_words};
 
 const HOUSE_NUM_MARKERS: &[&str] = &[
-    "д.", "дом", "кв.", "корп.", "стр.", "оф.", "каб.", "подъезд",
+    "д.", "д", "дом", "кв.", "кв", "корп.", "корп", "стр.", "стр", "оф.", "оф", "каб.", "каб",
+    "подъезд",
 ];
 
 const PRIVATE_RESIDENCE_STEMS: &[&str] = &[
@@ -146,7 +147,10 @@ fn has_house_marker_number(low: &str) -> bool {
                     .and_then(|s| s.chars().next_back())
                     .is_some_and(|c| c.is_whitespace() || matches!(c, ',' | ';' | '('));
             let after = low.get(pos + marker.len()..).unwrap_or("");
-            let right_ws_or_dot = marker.ends_with('.') || after.starts_with(char::is_whitespace);
+            let attached_short = matches!(*marker, "д" | "кв")
+                && after.chars().next().is_some_and(|c| c.is_ascii_digit());
+            let right_ws_or_dot =
+                marker.ends_with('.') || after.starts_with(char::is_whitespace) || attached_short;
             if left_ok
                 && right_ws_or_dot
                 && after
