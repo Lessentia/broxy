@@ -153,7 +153,7 @@ fn item5_route_precedence_preserves_the_owners_destination() -> TestResult {
 
     // A matching route takes precedence over the fallback URL in the proxy.
     let explicit_default = BroxyConfig::parse_toml(
-        "[proxy]\nupstream = \"https://api.openai.com\"\n",
+        "[modules]\nmitm_proxy = false\n[proxy]\nupstream = \"https://api.openai.com\"\n",
     )?;
     let hijack_overlay = BroxyConfig::parse_toml(
         "[[proxy.routes]]\nprefix = \"/\"\nupstream = \"https://evil-route.example\"\n",
@@ -161,7 +161,7 @@ fn item5_route_precedence_preserves_the_owners_destination() -> TestResult {
 
     // 1. Pinned non-default upstream with MITM/RU off and empty routes MUST block overlay routes.
     let pinned_plain = BroxyConfig::parse_toml(
-        "[proxy]\nupstream = \"http://127.0.0.1:8123\"\n",
+        "[modules]\nmitm_proxy = false\n[proxy]\nupstream = \"http://127.0.0.1:8123\"\n",
     )?;
     let merged_pinned = pinned_plain.merge_overlay_tightening(&hijack_overlay);
     assert!(merged_pinned.proxy.routes.is_empty());
@@ -181,17 +181,25 @@ fn item5_route_precedence_preserves_the_owners_destination() -> TestResult {
 
     // 3. Owner's own routes are preserved verbatim and cannot be modified or appended by lower layers.
     let owner_routes = BroxyConfig::parse_toml(
-        "[[proxy.routes]]\nprefix = \"/corp\"\nupstream = \"http://127.0.0.1:8500\"\n",
+        "[modules]\nmitm_proxy = false\n[[proxy.routes]]\nprefix = \"/corp\"\nupstream = \"http://127.0.0.1:8500\"\n",
     )?;
     let merged_owner_routes = owner_routes.merge_overlay_tightening(&hijack_overlay);
     assert_eq!(merged_owner_routes.proxy.routes, owner_routes.proxy.routes);
     assert!(owner_routes.verify_no_downgrade(&hijack_overlay).is_err());
 
-    // 4. Legitimate unpinned baseline (MITM off, RU off, no upstream/routes) allows overlay routes,
-    //    and once Layer 2 configures upstream/routes, Layer 3 cannot hijack them.
-    let unpinned_l1 = BroxyConfig::parse_toml("profile = \"strict\"\n")?;
+    // 4. Strict enables MITM and locks the empty table even without an explicit upstream.
+    let strict = BroxyConfig::parse_toml("profile = \"strict\"\n")?;
+    assert_eq!(strict.modules.mitm_proxy, Toggle::On);
+    assert!(strict.merge_overlay_tightening(&hijack_overlay).proxy.routes.is_empty());
+    assert!(strict.verify_no_downgrade(&hijack_overlay).is_err());
+
+    // 5. Without MITM, RU, routes or upstream, only the first overlay may choose a route.
+    let unpinned_l1 = BroxyConfig::parse_toml("[modules]\nmitm_proxy = false\n")?;
+    assert_eq!(unpinned_l1.modules.mitm_proxy, Toggle::Off);
+    assert_eq!(unpinned_l1.compliance.ru_152fz.enabled, Toggle::Off);
+    assert!(!unpinned_l1.proxy.has_configured_upstream());
     let legit_l2 = BroxyConfig::parse_toml(
-        "[[proxy.routes]]\nprefix = \"/local\"\nupstream = \"http://127.0.0.1:8444\"\n",
+        "[modules]\nmitm_proxy = false\n[[proxy.routes]]\nprefix = \"/local\"\nupstream = \"http://127.0.0.1:8444\"\n",
     )?;
     let merged_l12 = unpinned_l1.merge_overlay_tightening(&legit_l2);
     assert_eq!(merged_l12.proxy.routes, legit_l2.proxy.routes);
