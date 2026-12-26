@@ -162,4 +162,50 @@ impl StreamRedactor {
         buf.zeroize();
         Ok(hand_back)
     }
+
+    fn finish_strict_line_tail<C, S, R>(
+        &mut self,
+        mut rest: &str,
+        rules: (&ScannerEngine, &ScanPolicy),
+        ctx: &mut C,
+        hooks: (&mut S, &mut R),
+        out: &mut String,
+    ) -> Result<bool, ProxyError>
+    where
+        S: FnMut(&mut C, RefKind, &[u8]) -> Result<RefHandle, VaultError>,
+        R: FnMut(&mut C, &str) -> Result<String, ProxyError>,
+    {
+        let (store, redact_doc) = hooks;
+        while !rest.is_empty() {
+            match json_frame(rest, false)? {
+                JsonFrame::Text => {
+                    self.quotes.advance(rest);
+                    self.scan_into(rest, rules, ctx, store, out)?;
+                    return Ok(true);
+                }
+                JsonFrame::Pending(start) => {
+                    let (prefix, partial) = rest.split_at(start);
+                    self.quotes.advance(prefix);
+                    self.scan_into(prefix, rules, ctx, store, out)?;
+                    self.check_size(partial)?;
+                    if let RedactMode::Strict { pending, probe, .. } = &mut self.mode {
+                        *probe = (partial.len() * 2).min(STREAM_DOCUMENT_LIMIT + 1);
+                        pending.push_str(partial);
+                    }
+                    return Ok(false);
+                }
+                JsonFrame::Complete(span) => {
+                    let (prefix, tail) = rest.split_at(span.start);
+                    let (json, suffix) = tail.split_at(span.len());
+                    self.quotes.advance(prefix);
+                    self.scan_into(prefix, rules, ctx, store, out)?;
+                    self.check_size(json)?;
+                    let masked = redact_doc(ctx, json)?;
+                    self.scan_into(&masked, rules, ctx, store, out)?;
+                    rest = suffix;
+                }
+            }
+        }
+        Ok(true)
+    }
 }

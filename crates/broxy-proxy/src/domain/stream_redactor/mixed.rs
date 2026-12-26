@@ -46,6 +46,18 @@ impl StreamRedactor {
         R: FnMut(&mut C, &str) -> Result<String, ProxyError>,
     {
         let (store, redact_doc) = hooks;
+        let line_buf_empty = match &self.mode {
+            RedactMode::MixedLine { line_buf } => line_buf.is_empty(),
+            RedactMode::Strict { .. } => return Err(broken_json_error()),
+        };
+        if line_buf_empty
+            && !self.just_omitted
+            && self.scan.mode() == StreamMode::Normal
+            && let Some(consumed) =
+                self.push_mixed_plain_batch(input, rules, ctx, (store, redact_doc), out)?
+        {
+            return Ok((consumed, String::new()));
+        }
         let RedactMode::MixedLine { line_buf } = &mut self.mode else {
             return Err(broken_json_error());
         };
@@ -161,7 +173,31 @@ impl StreamRedactor {
             return self.scan_into(line, rules, ctx, store, out);
         }
 
-        match self.classify_mixed_line(body, line_ending, has_nl, ctx, redact_doc)? {
+        self.process_normal_mixed_line_from_frame(
+            (line, has_nl, None),
+            rules,
+            ctx,
+            (store, redact_doc),
+            out,
+        )
+    }
+
+    pub(super) fn process_normal_mixed_line_from_frame<C, S, R>(
+        &mut self,
+        input: (&str, bool, Option<Result<JsonFrame, ProxyError>>),
+        rules: (&ScannerEngine, &ScanPolicy),
+        ctx: &mut C,
+        hooks: (&mut S, &mut R),
+        out: &mut String,
+    ) -> Result<(), ProxyError>
+    where
+        S: FnMut(&mut C, RefKind, &[u8]) -> Result<RefHandle, VaultError>,
+        R: FnMut(&mut C, &str) -> Result<String, ProxyError>,
+    {
+        let (line, has_nl, first_frame) = input;
+        let (store, redact_doc) = hooks;
+        let (body, line_ending) = split_line_ending(line);
+        match self.classify_mixed_line((body, line_ending, has_nl), first_frame, ctx, redact_doc)? {
             LineOutcome::Plain => {
                 if !self.saw_non_json_kept_line && is_non_json_text_line(body) {
                     self.saw_non_json_kept_line = true;
@@ -214,18 +250,22 @@ impl StreamRedactor {
 
     fn classify_mixed_line<C>(
         &self,
-        body: &str,
-        line_ending: &'static str,
-        has_nl: bool,
+        line: (&str, &'static str, bool),
+        mut first_frame: Option<Result<JsonFrame, ProxyError>>,
         ctx: &mut C,
         redact_doc: &mut impl FnMut(&mut C, &str) -> Result<String, ProxyError>,
     ) -> Result<LineOutcome, ProxyError> {
+        let (body, line_ending, has_nl) = line;
         let mut rest = body;
         let mut redacted = String::new();
         let mut gaps = String::new();
         let mut saw_json = false;
         while !rest.is_empty() {
-            match json_frame(rest, !has_nl) {
+            let frame = match first_frame.take() {
+                Some(precomputed) => precomputed,
+                None => json_frame(rest, !has_nl),
+            };
+            match frame {
                 Ok(JsonFrame::Text) => {
                     if saw_json {
                         redacted.push_str(rest);
@@ -277,51 +317,5 @@ impl StreamRedactor {
             redacted_line: redacted,
             non_json_gaps: gaps,
         })
-    }
-
-    pub(super) fn finish_strict_line_tail<C, S, R>(
-        &mut self,
-        mut rest: &str,
-        rules: (&ScannerEngine, &ScanPolicy),
-        ctx: &mut C,
-        hooks: (&mut S, &mut R),
-        out: &mut String,
-    ) -> Result<bool, ProxyError>
-    where
-        S: FnMut(&mut C, RefKind, &[u8]) -> Result<RefHandle, VaultError>,
-        R: FnMut(&mut C, &str) -> Result<String, ProxyError>,
-    {
-        let (store, redact_doc) = hooks;
-        while !rest.is_empty() {
-            match json_frame(rest, false)? {
-                JsonFrame::Text => {
-                    self.quotes.advance(rest);
-                    self.scan_into(rest, rules, ctx, store, out)?;
-                    return Ok(true);
-                }
-                JsonFrame::Pending(start) => {
-                    let (prefix, partial) = rest.split_at(start);
-                    self.quotes.advance(prefix);
-                    self.scan_into(prefix, rules, ctx, store, out)?;
-                    self.check_size(partial)?;
-                    if let RedactMode::Strict { pending, probe, .. } = &mut self.mode {
-                        *probe = (partial.len() * 2).min(STREAM_DOCUMENT_LIMIT + 1);
-                        pending.push_str(partial);
-                    }
-                    return Ok(false);
-                }
-                JsonFrame::Complete(span) => {
-                    let (prefix, tail) = rest.split_at(span.start);
-                    let (json, suffix) = tail.split_at(span.len());
-                    self.quotes.advance(prefix);
-                    self.scan_into(prefix, rules, ctx, store, out)?;
-                    self.check_size(json)?;
-                    let masked = redact_doc(ctx, json)?;
-                    self.scan_into(&masked, rules, ctx, store, out)?;
-                    rest = suffix;
-                }
-            }
-        }
-        Ok(true)
     }
 }

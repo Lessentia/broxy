@@ -4,7 +4,11 @@ use std::ops::Range;
 
 use serde_json::value::RawValue;
 
-use crate::domain::{error::ProxyError, json_walk::is_sensitive_field};
+use super::frame_index::{FrameIndex, private_part_open_quote};
+use crate::domain::error::ProxyError;
+
+/// Direct scan byte budget before lazily building the O(N) [`FrameIndex`].
+const DIRECT_SCAN_BUDGET: usize = 256;
 
 /// The first embedded JSON value need not share its boundaries with a log line or read.
 pub enum JsonFrame {
@@ -16,7 +20,10 @@ pub enum JsonFrame {
 /// Return a complete document, wait for a later read, or pass through ordinary text.
 /// An unfinished credential field must never be downgraded to unstructured log text.
 pub fn json_frame(text: &str, eof: bool) -> Result<JsonFrame, ProxyError> {
-    let mut resume = 0;
+    let mut resume = 0usize;
+    let mut direct_scanned = 0usize;
+    let mut index: Option<FrameIndex> = None;
+
     for (start, _) in text.match_indices(['{', '[']) {
         if start < resume {
             continue;
@@ -24,6 +31,21 @@ pub fn json_frame(text: &str, eof: bool) -> Result<JsonFrame, ProxyError> {
         let Some(tail) = text.get(start..) else {
             break;
         };
+        if let Some((err_offset, is_array)) = fast_invalid_prefix(tail) {
+            if is_array
+                && inspect_array_or_object(
+                    text,
+                    start,
+                    eof,
+                    &mut direct_scanned,
+                    &mut index,
+                )?
+            {
+                return Ok(JsonFrame::Pending(start));
+            }
+            resume = start + err_offset;
+            continue;
+        }
         let mut items = serde_json::Deserializer::from_str(tail).into_iter::<&RawValue>();
         match items.next() {
             Some(Ok(raw)) => return Ok(JsonFrame::Complete(start..start + raw.get().len())),
@@ -35,18 +57,17 @@ pub fn json_frame(text: &str, eof: bool) -> Result<JsonFrame, ProxyError> {
                 // elements. Inspect to its matching bracket even for a bad scalar.
                 let looks_json = tail.starts_with('[')
                     || (trimmed.starts_with('"') && fragment.contains(':'));
-                let inspect = if looks_json {
-                    // A syntax error can precede a protected field on a later
-                    // line. Keep the original frame until its boundary or EOF.
-                    match super::scan::strict_balanced_json_end(tail) {
-                        Some(end) => tail.get(..end).unwrap_or(tail),
-                        None if !eof => return Ok(JsonFrame::Pending(start)),
-                        None => tail,
+                if looks_json {
+                    if inspect_array_or_object(
+                        text,
+                        start,
+                        eof,
+                        &mut direct_scanned,
+                        &mut index,
+                    )? {
+                        return Ok(JsonFrame::Pending(start));
                     }
-                } else {
-                    fragment
-                };
-                if inspect.contains(':') && private_fragment(inspect) {
+                } else if fragment.contains(':') && private_fragment(fragment) {
                     return Err(ProxyError::InvalidHttp(
                         "broken JSON with a private field".into(),
                     ));
@@ -57,6 +78,75 @@ pub fn json_frame(text: &str, eof: bool) -> Result<JsonFrame, ProxyError> {
         }
     }
     Ok(JsonFrame::Text)
+}
+
+/// Checks a damaged JSON-like array or object to its matching bracket (or EOF).
+/// Returns `Ok(true)` when `JsonFrame::Pending(start)` must be returned, `Ok(false)` to continue,
+/// or `Err` when a private field is exposed inside the damaged container.
+fn inspect_array_or_object(
+    text: &str,
+    start: usize,
+    eof: bool,
+    direct_scanned: &mut usize,
+    index: &mut Option<FrameIndex>,
+) -> Result<bool, ProxyError> {
+    let tail = text.get(start..).unwrap_or("");
+    let balanced_len = if let Some(idx) = index.as_ref() {
+        idx.balanced_end(text, start)
+    } else if *direct_scanned >= DIRECT_SCAN_BUDGET {
+        let built = FrameIndex::new(text);
+        let len = built.balanced_end(text, start);
+        *index = Some(built);
+        len
+    } else {
+        let (len, scanned) = super::scan::strict_balanced_json_end_counted(tail);
+        *direct_scanned = direct_scanned.saturating_add(scanned);
+        len
+    };
+    let end = match balanced_len {
+        Some(len) => start.saturating_add(len).min(text.len()),
+        None if !eof => return Ok(true),
+        None => text.len(),
+    };
+    let has_private = if let Some(idx) = index.as_ref() {
+        idx.has_private_fragment(text, start, end)
+    } else {
+        let inspect = text.get(start..end).unwrap_or(tail);
+        inspect.contains(':') && private_fragment(inspect)
+    };
+    if has_private {
+        return Err(ProxyError::InvalidHttp(
+            "broken JSON with a private field".into(),
+        ));
+    }
+    Ok(false)
+}
+
+/// Rejects ASCII prefixes right after `{` or `[` that RFC 8259 can never accept, avoiding
+/// `serde_json::Error` heap allocation on ordinary log tags like `[INFO]` or `{ok}`.
+fn fast_invalid_prefix(tail: &str) -> Option<(usize, bool)> {
+    let bytes = tail.as_bytes();
+    let first = *bytes.first()?;
+    let mut pos = 1usize;
+    while let Some(&b) = bytes.get(pos) {
+        if matches!(b, b' ' | b'\t' | b'\n' | b'\r') {
+            pos += 1;
+            continue;
+        }
+        if !b.is_ascii() {
+            return None;
+        }
+        let valid_start = match first {
+            b'{' => matches!(b, b'}' | b'"'),
+            b'[' => matches!(
+                b,
+                b']' | b'{' | b'[' | b'"' | b'-' | b'0'..=b'9' | b't' | b'f' | b'n'
+            ),
+            _ => return None,
+        };
+        return (!valid_start).then_some((pos, first == b'['));
+    }
+    None
 }
 
 /// A syntax error ends this candidate. Don't reparse the same invalid nested arrays
@@ -75,19 +165,6 @@ pub(super) fn damaged_prefix<'a>(text: &'a str, problem: &serde_json::Error) -> 
 }
 
 fn private_fragment(text: &str) -> bool {
-    text.split(':').any(|part| {
-        let Some(head) = part.trim_end().strip_suffix('"') else {
-            return false;
-        };
-        let Some((_, raw)) = head.rsplit_once('"') else {
-            return false;
-        };
-        let key = if raw.contains('\\') {
-            serde_json::from_str::<String>(&format!("\"{raw}\"")).ok()
-        } else {
-            None
-        };
-        let name = key.as_deref().unwrap_or(raw);
-        is_sensitive_field(name) || broxy_scanner::domain::fingerprint::identity_key(name)
-    })
+    text.split(':')
+        .any(|part| private_part_open_quote(part).is_some())
 }

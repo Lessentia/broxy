@@ -14,13 +14,27 @@ enum GapState {
 /// Returns the byte length of a strictly balanced `{...}` or `[...]` container at byte 0 of `tail`.
 /// Rejects unclosed strings, mismatched delimiters (`{]` / `[}`), and unclosed containers.
 pub(super) fn strict_balanced_json_end(tail: &str) -> Option<usize> {
+    strict_balanced_json_end_counted(tail).0
+}
+
+/// Same as [`strict_balanced_json_end`], also returning how many bytes were inspected.
+/// Uses a small inline stack to avoid heap allocation on shallow brackets like `[INFO]`.
+pub(super) fn strict_balanced_json_end_counted(tail: &str) -> (Option<usize>, usize) {
     let bytes = tail.as_bytes();
-    let first = *bytes.first()?;
-    let mut stack = vec![match first {
+    let Some(&first) = bytes.first() else {
+        return (None, 0);
+    };
+    let close = match first {
         b'{' => b'}',
         b'[' => b']',
-        _ => return None,
-    }];
+        _ => return (None, 1),
+    };
+    let mut inline = [0u8; 32];
+    if let Some(slot) = inline.first_mut() {
+        *slot = close;
+    }
+    let mut inline_len = 1usize;
+    let mut overflow: Vec<u8> = Vec::new();
     let mut in_string = false;
     let mut escaped = false;
     for (i, &b) in bytes.iter().enumerate().skip(1) {
@@ -36,20 +50,35 @@ pub(super) fn strict_balanced_json_end(tail: &str) -> Option<usize> {
         }
         match b {
             b'"' => in_string = true,
-            b'{' => stack.push(b'}'),
-            b'[' => stack.push(b']'),
-            b'}' | b']' => {
-                if stack.pop() != Some(b) {
-                    return None;
+            b'{' | b'[' => {
+                let want = if b == b'{' { b'}' } else { b']' };
+                if let Some(slot) = inline.get_mut(inline_len) {
+                    *slot = want;
+                    inline_len += 1;
+                } else {
+                    overflow.push(want);
                 }
-                if stack.is_empty() {
-                    return Some(i + 1);
+            }
+            b'}' | b']' => {
+                let popped = if !overflow.is_empty() {
+                    overflow.pop()
+                } else if let Some(next_len) = inline_len.checked_sub(1) {
+                    inline_len = next_len;
+                    inline.get(next_len).copied()
+                } else {
+                    None
+                };
+                if popped != Some(b) {
+                    return (None, i + 1);
+                }
+                if inline_len == 0 && overflow.is_empty() {
+                    return (Some(i + 1), i + 1);
                 }
             }
             _ => {}
         }
     }
-    None
+    (None, bytes.len())
 }
 
 /// Checks that outer non-JSON gaps on a single line have balanced quotes, raw strings, and brackets.

@@ -10,6 +10,7 @@ use serde_json::value::RawValue;
 use super::json_node::JsonNode;
 
 mod frame;
+mod frame_index;
 mod quotes;
 mod scan;
 pub use frame::{JsonFrame, json_frame};

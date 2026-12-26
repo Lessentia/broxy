@@ -8,6 +8,7 @@ use zeroize::{Zeroize, Zeroizing};
 use super::error::ProxyError;
 use super::mixed_json::MultilineQuoteState;
 
+mod batch;
 mod mixed;
 mod strict;
 
@@ -57,6 +58,8 @@ pub struct StreamRedactor {
     saw_non_json_kept_line: bool,
     just_omitted: bool,
     quotes: MultilineQuoteState,
+    secrets_enabled_at_last_scan: bool,
+    scanner_carry_risk: usize,
 }
 
 impl Drop for StreamRedactor {
@@ -94,6 +97,8 @@ impl StreamRedactor {
             saw_non_json_kept_line: false,
             just_omitted: false,
             quotes: MultilineQuoteState::default(),
+            secrets_enabled_at_last_scan: true,
+            scanner_carry_risk: 0,
         }
     }
 
@@ -206,6 +211,8 @@ impl StreamRedactor {
         let (engine, policy) = rules;
         let mut put = |kind, bytes: &[u8]| store(ctx, kind, bytes);
         out.push_str(&self.scan.flush(engine, policy, &mut put)?);
+        self.secrets_enabled_at_last_scan = true;
+        self.scanner_carry_risk = 0;
         if self.omitted_lines > 0 && !self.saw_non_json_kept_line {
             return Err(broken_json_error());
         }
@@ -235,6 +242,8 @@ impl StreamRedactor {
         let (engine, policy) = rules;
         let mut put = |kind, bytes: &[u8]| store(ctx, kind, bytes);
         out.push_str(&self.scan.push_bytes(text.as_bytes(), engine, policy, &mut put)?);
+        self.secrets_enabled_at_last_scan = policy.secrets.is_enabled();
+        self.scanner_carry_risk = batch::CARRY_RISK_LIMIT;
         Ok(())
     }
 }
