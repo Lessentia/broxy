@@ -1547,6 +1547,8 @@ fn acceptance_wave_fixes_cover_word_boundaries_eponyms_settlements_catalogs_clau
         "Государственный ансамбль им. Файзи Гаскарова выступил на гала-концерте.",
         "Памятник Салавату Юлаеву включён в туристический маршрут.",
         "Памятник Пушкину установлен в городском сквере.",
+        "Памятник Пушкину стоит в сквере.",
+        "Памятник Салавату Юлаеву стоит на центральной площади.",
         "На олимпиаде по физике проверяли знание закона Архимеда.",
         "В гематологии описана проба Кумбса как лабораторный метод.",
         "В курсе алгебры рассматривается неравенство Коши-Буняковского.",
@@ -1565,6 +1567,8 @@ fn acceptance_wave_fixes_cover_word_boundaries_eponyms_settlements_catalogs_clau
         ("Музей-заповедник Иванов посетил утром.", "Иванов"),
         ("Памятник Ивану Петрову поручили отмыть.", "Ивану Петрову"),
         ("Памятник Ивану Петрову стоит отмыть самому.", "Ивану Петрову"),
+        ("Памятник Ивану Петрову стоит. В сквере красиво.", "Ивану Петрову"),
+        ("Памятник Ивану Петрову стоит осмотреть в сквере.", "Ивану Петрову"),
         ("Памятник Ивану Петрову передали на реставрацию.", "Ивану Петрову"),
         ("У памятника Ивану Петрову передали документы.", "Ивану Петрову"),
         ("Памятник Иванова сфотографировала.", "Иванова"),
@@ -1828,10 +1832,18 @@ fn acceptance_wave_fixes_cover_word_boundaries_eponyms_settlements_catalogs_clau
     assert!(!utf8_doc.is_char_boundary(usp.orig_range.start - 80));
     assert!(!utf8_doc.is_char_boundary(usp.orig_range.end + 80));
 
-    // 3-word translit name / unstopped prefix never drops trailing surname.
-    let three_word = "Escalate Rustem Khairullin tomorrow.";
-    let tv = build_p3_translit_view(three_word, Genre::Business, &[]).ok_or("3-word p3")?;
-    assert!(tv.spans.iter().any(|s| s.orig_sub.contains("Khairullin")));
+    // 3-word FIO stays one span without losing surname; 4+ consecutive names split 2+2 (0 lost)!
+    let three_fio = "Forward Rustem Maratovich Khairullin tomorrow.";
+    let tv3 = build_p3_translit_view(three_fio, Genre::Business, &[]).ok_or("3-word FIO p3")?;
+    assert_eq!(tv3.spans.len(), 1);
+    assert_eq!(
+        tv3.spans.first().map(|s| s.orig_sub.as_str()),
+        Some("Rustem Maratovich Khairullin")
+    );
+    let four_names = "Ivan Petrov Rustem Khairullin";
+    let tv4 = build_p3_translit_view(four_names, Genre::Business, &[]).ok_or("4-word p3")?;
+    let four_subs: Vec<&str> = tv4.spans.iter().map(|s| s.orig_sub.as_str()).collect();
+    assert_eq!(four_subs, vec!["Ivan Petrov", "Rustem Khairullin"]);
 
     let seventeen_long = format!("{pad}{seventeen_short} {pad}");
     let sv_long = build_p3_translit_view(&seventeen_long, Genre::Business, &[])

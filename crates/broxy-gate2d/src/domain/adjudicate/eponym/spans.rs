@@ -141,6 +141,46 @@ fn is_dative_surname(raw: &str) -> bool {
             .any(|s| w.ends_with(s))
 }
 
+const MONUMENT_LOCATIVE_PLACES: &[&str] = &[
+    "сквере", "парке", "саду", "площади", "аллее", "набережной", "бульваре", "центре", "дворе",
+    "музее", "университете", "кампусе", "входа", "вокзала", "театра", "здания", "города",
+    "столицы", "улицы", "проспекта",
+];
+
+fn tok_end_no_dot(tok: WordTok, raw: &str) -> usize {
+    if raw.ends_with('.') { tok.end.saturating_sub(1) } else { tok.end }
+}
+
+fn has_monument_locative_after_stoit(text: &str, toks: &[WordTok], stoit_idx: usize) -> bool {
+    let (Some(stoit), Some(prep)) = (toks.get(stoit_idx), toks.get(stoit_idx + 1)) else {
+        return false;
+    };
+    let (s_raw, p_raw) = (stoit.raw(text), prep.raw(text));
+    if s_raw.ends_with('.')
+        || p_raw.ends_with('.')
+        || gap_has_break(text, stoit.end, prep.start)
+        || !matches!(fold_ru(p_raw).as_str(), "в" | "во" | "на" | "у" | "возле" | "около" | "перед" | "среди")
+    {
+        return false;
+    }
+    for step in 0..=1 {
+        let (Some(prev), Some(tok)) = (toks.get(stoit_idx + 1 + step), toks.get(stoit_idx + 2 + step)) else {
+            return false;
+        };
+        if prev.raw(text).ends_with('.') || gap_has_break(text, prev.end, tok.start) {
+            return false;
+        }
+        let core = tok.raw(text).trim_end_matches('.');
+        if !core.chars().all(char::is_lowercase) {
+            return false;
+        }
+        if MONUMENT_LOCATIVE_PLACES.contains(&fold_ru(core).as_str()) {
+            return true;
+        }
+    }
+    false
+}
+
 fn has_monument_state_predicate(text: &str, toks: &[WordTok], name_idx: usize) -> bool {
     let (Some(name_tok), Some(pred_tok)) = (toks.get(name_idx), toks.get(name_idx + 1)) else {
         return false;
@@ -149,18 +189,18 @@ fn has_monument_state_predicate(text: &str, toks: &[WordTok], name_idx: usize) -
         return false;
     }
     let raw = pred_tok.raw(text).trim_end_matches('.');
-    raw.chars().all(char::is_lowercase)
-        && MONUMENT_STATE_PREDICATES.contains(&fold_ru(raw).as_str())
+    if !raw.chars().all(char::is_lowercase) {
+        return false;
+    }
+    let low = fold_ru(raw);
+    MONUMENT_STATE_PREDICATES.contains(&low.as_str())
+        || (low == "стоит" && has_monument_locative_after_stoit(text, toks, name_idx + 1))
 }
 
 fn try_monument_eponym(text: &str, toks: &[WordTok], idx: usize) -> Option<PublicPlaceSpan> {
-    let head = toks.get(idx)?;
-    let t1 = toks.get(idx + 1)?;
-    if gap_has_break(text, head.end, t1.start) {
-        return None;
-    }
+    let (head, t1) = (toks.get(idx)?, toks.get(idx + 1)?);
     let raw1 = t1.raw(text);
-    if !is_cap_name_word(raw1) {
+    if gap_has_break(text, head.end, t1.start) || !is_cap_name_word(raw1) {
         return None;
     }
     let (end_tok, end_idx) = if !raw1.ends_with('.')
@@ -179,11 +219,7 @@ fn try_monument_eponym(text: &str, toks: &[WordTok], idx: usize) -> Option<Publi
     if !has_monument_state_predicate(text, toks, end_idx) {
         return None;
     }
-    let end = if end_tok.raw(text).ends_with('.') {
-        end_tok.end.saturating_sub(1)
-    } else {
-        end_tok.end
-    };
+    let end = tok_end_no_dot(*end_tok, end_tok.raw(text));
     (!followed_by_bare_house_number(text, end)).then_some(PublicPlaceSpan {
         kind: PublicPlaceKind::Eponym,
         range: head.start..end,
@@ -214,14 +250,9 @@ fn try_eponym(text: &str, toks: &[WordTok], idx: usize) -> Option<PublicPlaceSpa
         let next_raw = t1.raw(text);
         let next_core = next_raw.trim_end_matches('.');
         if is_cap_name_word(next_raw) && matches_fixed_scientific_pair(&low, &fold_ru(next_core)) {
-            let end = if next_raw.ends_with('.') {
-                t1.end.saturating_sub(1)
-            } else {
-                t1.end
-            };
             return Some(PublicPlaceSpan {
                 kind: PublicPlaceKind::Eponym,
-                range: head.start..end,
+                range: head.start..tok_end_no_dot(*t1, next_raw),
             });
         }
     }
@@ -244,11 +275,7 @@ fn try_admin_toponym(text: &str, toks: &[WordTok], idx: usize) -> Option<PublicP
         return None;
     }
     let next_raw = next.raw(text);
-    let end = if next_raw.ends_with('.') {
-        next.end.saturating_sub(1)
-    } else {
-        next.end
-    };
+    let end = tok_end_no_dot(*next, next_raw);
     if followed_by_bare_house_number(text, end) {
         return None;
     }
