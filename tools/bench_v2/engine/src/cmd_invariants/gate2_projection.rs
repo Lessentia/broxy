@@ -1,18 +1,62 @@
-//! 6B Gate 2 span projection interface parity checks (orthography, window, reverify, wire, tag).
+//! 6B Gate 2 span projection interface parity checks (orthography, window, reverify,
+//! wire, tag) verifying exact kinds, substrings, UTF-8 byte ranges, and armored locks.
 use super::{CheckKind, CheckRecord, CheckStatus};
-use crate::residual_check::{project_spans_with_prefer, regions_offsets};
+use crate::residual_check::{project_spans_with_prefer, regions_offsets, u8_to_kind};
 use broxy_gate2d::domain::{
     reverify::{Markers, structured, structured_local},
     tag::content_offsets,
     window::{chunks, merge, project},
     wire::{Hit, Kind, response},
 };
-use broxy_proxy::{Gate2Decision, Gate2Request, domain::gate2_proto::armored_ranges, verify_gate2_v1_response};
-use broxy_ru_pii::domain::orthography::normalize;
+use broxy_proxy::{
+    Gate2Decision, Gate2Request, ValidatedGate2Span, domain::gate2_proto::armored_ranges,
+    verify_gate2_v1_response,
+};
+use broxy_ru_pii::{RuEntityKind, domain::orthography::normalize};
+use std::ops::Range;
+
+fn verify_hits_exact(
+    label: &str,
+    raw: &str,
+    locked: &[Range<usize>],
+    hits: &[Hit],
+    expected: &[(&str, Kind)],
+    failures: &mut Vec<String>,
+) {
+    if hits.len() != expected.len() {
+        failures.push(format!("{label}: expected {} hits, got {}", expected.len(), hits.len()));
+        return;
+    }
+    for &(exp_sub, exp_kind) in expected {
+        let Some(hit) = hits.iter().find(|h| h.substring == exp_sub) else {
+            failures.push(format!("{label}: missing expected substring `{exp_sub}`"));
+            continue;
+        };
+        if hit.kind != exp_kind {
+            failures.push(format!(
+                "{label}: substring `{exp_sub}` expected kind {exp_kind:?}, got {:?}",
+                hit.kind
+            ));
+        }
+        let Some(start) = raw.find(exp_sub) else {
+            failures.push(format!("{label}: substring `{exp_sub}` not found in raw"));
+            continue;
+        };
+        let end = start + exp_sub.len();
+        if !raw.is_char_boundary(start) || !raw.is_char_boundary(end) {
+            failures.push(format!("{label}: non-UTF-8 bounds {start}..{end}"));
+        }
+        if locked.iter().any(|r| r.start < end && start < r.end) {
+            failures.push(format!("{label}: span {start}..{end} overlapped armored lock"));
+        }
+    }
+}
 
 fn check_regions_offsets_projection(
     raw: &str,
+    locked: &[Range<usize>],
     view: &broxy_ru_pii::domain::orthography::Normalized,
+    expected_hits: &[Hit],
     failures: &mut Vec<String>,
 ) {
     let Some(norm_start) = view.text().find("Иванов") else {
@@ -36,15 +80,45 @@ fn check_regions_offsets_projection(
     if let Some(slot) = scores.get_mut(12) {
         *slot = 10.0;
     }
-    match regions_offsets(view.text(), &cleaned, &scores)
-        .and_then(|spans| project_spans_with_prefer(raw, view, &spans))
-    {
-        Ok(par_hits) if par_hits.len() == 2 => {}
-        Ok(par_hits) => failures.push(format!(
-            "regions_offsets/project_spans_with_prefer expected 2 hits, got {}",
-            par_hits.len()
-        )),
-        Err(e) => failures.push(format!("regions_offsets projection failed: {e}")),
+    let spans = match regions_offsets(view.text(), &cleaned, &scores) {
+        Ok(s) => s,
+        Err(e) => {
+            failures.push(format!("regions_offsets failed: {e}"));
+            return;
+        }
+    };
+    let [span] = spans.as_slice() else {
+        failures.push(format!("regions_offsets expected 1 span, got {}", spans.len()));
+        return;
+    };
+    let s_start = usize::try_from(span.start_byte);
+    let s_end = usize::try_from(span.end_byte);
+    if s_start != Ok(norm_start) || s_end != Ok(norm_end) || u8_to_kind(span.kind) != Ok(Kind::Person) {
+        failures.push(format!(
+            "regions_offsets span mismatch: got {:?}..{:?} kind={}, expected {norm_start}..{norm_end} Person",
+            s_start, s_end, span.kind
+        ));
+    }
+    match project_spans_with_prefer(raw, view, &spans) {
+        Ok(par_hits) => {
+            verify_hits_exact(
+                "project_spans_with_prefer",
+                raw,
+                locked,
+                &par_hits,
+                &[("Ивa\u{200b}нoв", Kind::Person), ("Ивaнoв", Kind::Person)],
+                failures,
+            );
+            let same = par_hits.len() == expected_hits.len()
+                && par_hits
+                    .iter()
+                    .zip(expected_hits.iter())
+                    .all(|(a, b)| a.kind == b.kind && a.substring == b.substring);
+            if !same {
+                failures.push("project_spans_with_prefer diverged from window::project hits".into());
+            }
+        }
+        Err(e) => failures.push(format!("project_spans_with_prefer failed: {e}")),
     }
 }
 
@@ -67,19 +141,64 @@ fn check_window_and_regions_projection(failures: &mut Vec<String>) {
         }
     };
     let hit = Hit { substring: "Иванов".into(), kind: Kind::Person };
-    match project(raw, &view, vec![hit]) {
+    let projected = match project(raw, &view, vec![hit]) {
         Ok(hits) => {
-            let expected = ["Ивa\u{200b}нoв", "Ивaнoв"];
-            if hits.len() != 2 || !expected.iter().all(|e| hits.iter().any(|h| h.substring == *e)) {
-                failures.push(format!("window::project mismatch: got {} hits", hits.len()));
-            }
+            verify_hits_exact(
+                "window::project",
+                raw,
+                &locked,
+                &hits,
+                &[("Ивa\u{200b}нoв", Kind::Person), ("Ивaнoв", Kind::Person)],
+                failures,
+            );
+            hits
         }
-        Err(e) => failures.push(format!("window::project failed: {e}")),
-    }
+        Err(e) => {
+            failures.push(format!("window::project failed: {e}"));
+            return;
+        }
+    };
     if project(raw, &view, vec![Hit { substring: "24".into(), kind: Kind::Person }]).is_ok() {
         failures.push("window::project failed to reject armored @P24 interior".into());
     }
-    check_regions_offsets_projection(raw, &view, failures);
+    check_regions_offsets_projection(raw, &locked, &view, &projected, failures);
+}
+
+fn verify_wire_spans_exact(
+    text: &str,
+    locked: &[Range<usize>],
+    spans: &[ValidatedGate2Span],
+    expected: &[(usize, usize, RuEntityKind, &str)],
+    failures: &mut Vec<String>,
+) {
+    if spans.len() != expected.len() {
+        failures.push(format!(
+            "verify_gate2_v1_response expected {} spans, got {}",
+            expected.len(),
+            spans.len()
+        ));
+        return;
+    }
+    for (idx, (span, &(exp_s, exp_e, exp_kind, exp_sub))) in
+        spans.iter().zip(expected.iter()).enumerate()
+    {
+        let slice = text.get(span.start_byte..span.end_byte);
+        if span.start_byte != exp_s
+            || span.end_byte != exp_e
+            || span.kind != exp_kind
+            || slice != Some(exp_sub)
+            || !text.is_char_boundary(span.start_byte)
+            || !text.is_char_boundary(span.end_byte)
+        {
+            failures.push(format!(
+                "wire span[{idx}] mismatch: got ({}..{}, {:?}, {:?}), expected ({exp_s}..{exp_e}, {exp_kind:?}, {exp_sub:?})",
+                span.start_byte, span.end_byte, span.kind, slice
+            ));
+        }
+        if locked.iter().any(|r| r.start < span.end_byte && span.start_byte < r.end) {
+            failures.push(format!("wire span[{idx}] overlapped armored lock"));
+        }
+    }
 }
 
 fn check_reverify_and_wire_projection(failures: &mut Vec<String>) {
@@ -89,8 +208,16 @@ fn check_reverify_and_wire_projection(failures: &mut Vec<String>) {
         Hit { substring: "фрагмент".into(), kind: Kind::Person },
     ];
     match structured_local(rev_text, rev_hits, Markers::Blank, |_, local| local) {
-        Ok((out, promoted))
-            if promoted == 1 && out.iter().any(|h| h.substring == "фрагмент и тайна") => {}
+        Ok((out, 1)) => {
+            verify_hits_exact(
+                "reverify::structured_local",
+                rev_text,
+                &[],
+                &out,
+                &[("Клён", Kind::Person), ("фрагмент и тайна", Kind::Person)],
+                failures,
+            );
+        }
         Ok((out, promoted)) => failures.push(format!(
             "reverify::structured_local failed to widen second clause (promoted={promoted}, hits={})",
             out.len()
@@ -110,14 +237,23 @@ fn check_reverify_and_wire_projection(failures: &mut Vec<String>) {
         failures.push("reverify::structured failed to block armored lock interior".into());
     }
 
-    let wire_req = Gate2Request::new("proj-1".into(), "Ян и Ян @P1".into());
+    let wire_text = "Ян и Ян @P1";
+    let wire_locked = armored_ranges(wire_text);
+    let wire_req = Gate2Request::new("proj-1".into(), wire_text.into());
     match response(&wire_req, &[Hit { substring: "Ян".into(), kind: Kind::Person }]) {
         Ok(wire) => match verify_gate2_v1_response("proj-1", &wire_req.text, &wire) {
-            Gate2Decision::RedactSpans(spans) if spans.len() == 2 => {}
-            Gate2Decision::RedactSpans(spans) => failures.push(format!(
-                "verify_gate2_v1_response repeat closure expected 2 spans, got {}",
-                spans.len()
-            )),
+            Gate2Decision::RedactSpans(spans) => {
+                verify_wire_spans_exact(
+                    wire_text,
+                    &wire_locked,
+                    &spans,
+                    &[
+                        (0, 4, RuEntityKind::PersonName, "Ян"),
+                        (8, 12, RuEntityKind::PersonName, "Ян"),
+                    ],
+                    failures,
+                );
+            }
             Gate2Decision::Safe => failures.push("verify_gate2_v1_response returned Safe".into()),
             Gate2Decision::FailClosed(reason) => {
                 failures.push(format!("verify_gate2_v1_response returned FailClosed({reason})"));

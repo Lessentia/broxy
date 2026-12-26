@@ -68,17 +68,25 @@ class TraceResult:
     tracer_error: str | None = None
 
     def synced_reg_inodes(self) -> set[tuple[int, int]]:
+        """Regular files accept successful fsync(2) or fdatasync(2)."""
         return {
             ev.dev_ino
             for ev in self.events
-            if ev.ret == 0 and ev.kind == "reg" and ev.dev_ino is not None
+            if ev.syscall in ("fsync", "fdatasync")
+            and ev.ret == 0
+            and ev.kind == "reg"
+            and ev.dev_ino is not None
         }
 
     def synced_dir_inodes(self) -> set[tuple[int, int]]:
+        """Directories require a successful fsync(2) (fdatasync is insufficient for dir entries)."""
         return {
             ev.dev_ino
             for ev in self.events
-            if ev.ret == 0 and ev.kind == "dir" and ev.dev_ino is not None
+            if ev.syscall == "fsync"
+            and ev.ret == 0
+            and ev.kind == "dir"
+            and ev.dev_ino is not None
         }
 
 

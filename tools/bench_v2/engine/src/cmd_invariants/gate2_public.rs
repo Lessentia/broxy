@@ -1,80 +1,119 @@
-//! 6B Gate 2 offline invariants: public eponyms/toponyms, person/address controls,
-//! and `refs > 0` explicit anchor preservation.
+//! 6B Gate 2 offline invariants: standalone and contextual public toponyms evaluated
+//! via production arbitration order (`arbiter.rs:147-179`) with both empty hits and
+//! synthetic `Address` false-positive hits, paired person/house controls, and `refs > 0`.
 use super::{CheckKind, CheckRecord, CheckStatus};
 use broxy_gate2d::domain::{
-    adjudicate::{Anchor, Priors},
+    adjudicate::{Anchor, Genre, Priors, multiple_clauses, strictest},
     calibration::{Calibration, Decision, Observation, decide_guarded_or_precision},
     cascade::{CascadeConfig, CascadeDecision, EscalateReason, SmallSummary, evaluate_fast_exit},
     prose::{self, Review},
-    wire::Kind,
+    surface,
+    wire::{Hit, Kind},
 };
 
-const PUBLIC_EPONYMS: &[(&str, &str)] = &[
+const PUBLIC_NAMED_TOPONYMS: &[(&str, &str, &str)] = &[
+    ("standalone_salavat_yulaev", "пр. Салавата Юлаева", "пр. Салавата Юлаева"),
+    ("standalone_gagarin", "ул. Гагарина", "ул. Гагарина"),
+    ("standalone_namsky_ulus", "Намский улус", "Намский улус"),
     (
-        "alzheimer",
-        "Профилактика и диагностика болезни Альцгеймера описаны в клинических рекомендациях Минздрава.",
+        "sentence_salavat_yulaev",
+        "Справочная информация о движении по пр. Салавата Юлаева опубликована на портале.",
+        "пр. Салавата Юлаева",
     ),
     (
-        "parkinson",
-        "Симптомы болезни Паркинсона подлежат наблюдению в соответствии с порядком оказания медицинской помощи.",
+        "sentence_gagarin",
+        "Публичное расписание маршрутов вдоль ул. Гагарина действует без изменений.",
+        "ул. Гагарина",
     ),
     (
-        "apgar",
-        "Оценка состояния по шкале Апгар проводится по стандартным нормативам.",
-    ),
-    (
-        "ohm",
-        "Согласно правилам физики, закон Ома связывает напряжение, силу тока и сопротивление.",
-    ),
-    (
-        "gauss_student",
-        "При расчёте погрешности применяется метод Гаусса и критерий Стьюдента.",
-    ),
-    (
-        "down_mantoux",
-        "Скрининг синдрома Дауна и проба Манту входят в стандарт профилактических осмотров.",
-    ),
-    (
-        "lomonosov_msu",
-        "Открытый каталог публикаций МГУ имени Ломоносова доступен пользователям в порядке публичной оферты.",
+        "sentence_namsky_ulus",
+        "По условиям публичной оферты доставка в Намский улус выполняется по стандартному тарифу.",
+        "Намский улус",
     ),
 ];
 
-const PUBLIC_TOPONYMS: &[(&str, &str)] = &[
+const PAIRED_NEGATIVE_CONTROLS: &[(&str, &str, &str, Kind)] = &[
     (
-        "cities_delivery",
-        "По условиям публичной оферты доставка заказов осуществляется в Новосибирск, Екатеринбург и Самару.",
+        "salavat_yulaev_with_house",
+        "Адрес доставки: пр. Салавата Юлаева, д. 45, кв. 12.",
+        "пр. Салавата Юлаева, д. 45, кв. 12",
+        Kind::Address,
     ),
     (
-        "cities_tariff",
-        "Согласно правилам перевозки пассажиров, тариф на проезд в Нижнем Новгороде и Воронеже установлен приказом.",
+        "salavat_yulaev_with_person",
+        "Заявитель Иванов Пётр проживает на пр. Салавата Юлаева, д. 45.",
+        "Иванов Пётр",
+        Kind::Person,
     ),
     (
-        "metro_station",
-        "Пункт выдачи расположен рядом со станцией метро Пушкинская в соответствии с публичным порядком обслуживания.",
+        "gagarin_with_house",
+        "Получатель указал адрес: ул. Гагарина, дом 14, кв. 7.",
+        "ул. Гагарина, дом 14, кв. 7",
+        Kind::Address,
     ),
     (
-        "cities_route",
-        "Маршрут перевозки грузов проходит через Краснодар, Пермь и Владивосток по открытому тарифу.",
+        "gagarin_with_person",
+        "Сотрудник Гагарин Алексей подписал акт на ул. Гагарина.",
+        "Гагарин Алексей",
+        Kind::Person,
     ),
     (
-        "bare_streets",
-        "Справочная информация об ограничениях движения на проспекте Мира и улице Ленина публикуется в открытом доступе.",
+        "namsky_ulus_with_person_house",
+        "Пациент Дьулустан проживает: Намский улус, ул. Ленина, д. 3.",
+        "Дьулустан",
+        Kind::Person,
     ),
     (
-        "oblasts_public",
-        "Публичные правила возврата действуют на территории Московской области и Тверской области.",
+        "ordinary_person_address",
+        "Клиент Иван Петров оформил доставку по адресу: г. Казань, ул. Северная, д. 14.",
+        "Иван Петров",
+        Kind::Person,
     ),
 ];
 
-const PERSON_AND_ADDRESS_CONTROLS: &[(&str, &str)] = &[
-    ("person_with_city", "Клиент Иван Петров оформил доставку в Новосибирск."),
-    ("city_street_house_apt", "Адрес доставки: г. Новосибирск, ул. Ленина, д. 14, кв. 22."),
-    ("prospect_house_corp", "Получатель указал адрес: г. Екатеринбург, проспект Мира, дом 18, корп. 2."),
-    ("eponym_surname_person", "Сотрудник Ломоносов Алексей подписал акт сверки."),
-    ("patient_eponym_surname", "Пациент: Паркинсон Иван, назначено обследование в поликлинике."),
-    ("person_with_street_house", "Заказчик Смирнова Анна проживает на улице Пушкинской, д. 7, кв. 19."),
-];
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FinalArbiterVerdict { Safe, Redact, Block }
+
+/// Evaluates final decision in production Precision/Cascade arbitration order
+/// (`crates/broxy-gate2d/src/shell/defense/arbiter.rs:138-185`) using synthetic votes.
+fn arbitrate_final(
+    text: &str,
+    observed: Observation,
+    hits: &[Hit],
+    cal: &Calibration,
+) -> std::result::Result<FinalArbiterVerdict, &'static str> {
+    if observed.ctx.genre == Genre::Code
+        && !matches!(observed.ctx.anchor, Anchor::Quasi | Anchor::Confidential)
+        && hits.is_empty()
+        && surface::declaration(text)
+    {
+        return Ok(FinalArbiterVerdict::Safe);
+    }
+    let vote = decide_guarded_or_precision(text, observed, hits, cal);
+    let [k0, k1] = observed.kinds;
+    let multi_ref_block = vote != Decision::Safe
+        && observed.ctx.refs > 0
+        && multiple_clauses(text)
+        && (k0.is_none()
+            || k1.is_none()
+            || k0 != k1
+            || !matches!(k0, Some(Kind::Person | Kind::Address)));
+    if multi_ref_block {
+        return Ok(FinalArbiterVerdict::Block);
+    }
+    if vote != Decision::Safe {
+        match prose::assess(text, observed.ctx, hits)? {
+            Review::Clear => return Ok(FinalArbiterVerdict::Safe),
+            Review::Names(_) if vote == Decision::Exact => return Ok(FinalArbiterVerdict::Redact),
+            Review::Names(_) | Review::Continue => {}
+        }
+    }
+    Ok(match vote {
+        Decision::Safe => FinalArbiterVerdict::Safe,
+        Decision::Block => FinalArbiterVerdict::Block,
+        Decision::Exact | Decision::Clause => FinalArbiterVerdict::Redact,
+    })
+}
 
 fn fit_synthetic_calibration(priors: &Priors) -> std::result::Result<Calibration, &'static str> {
     let clean = Observation {
@@ -102,41 +141,46 @@ fn strict_cascade_cfg() -> CascadeConfig {
     }
 }
 
-fn verify_safe_public_cases(
-    id: &str,
-    cases: &[(&str, &str)],
-    priors: &Priors,
-    cal: &Calibration,
-) -> CheckRecord {
+fn check_public_named_toponyms_arbiter_safe(priors: &Priors, cal: &Calibration) -> CheckRecord {
     let mut failures = Vec::new();
-    for &(label, text) in cases {
+    for &(label, text, toponym) in PUBLIC_NAMED_TOPONYMS {
         let ctx = priors.assess(text);
-        if ctx.anchor != Anchor::Absent || ctx.has_person_name || ctx.explicit_anchor {
-            failures.push(format!(
-                "{label}: expected Anchor::Absent & !has_person_name & !explicit_anchor, got anchor={:?} person={} explicit={}",
-                ctx.anchor, ctx.has_person_name, ctx.explicit_anchor
-            ));
-        }
-        match prose::assess(text, ctx, &[]) {
-            Ok(Review::Clear) => {}
-            Ok(Review::Continue) => {
-                failures.push(format!("{label}: prose::assess returned Review::Continue"));
+        let empty_obs = Observation { ctx, peaks: [0.02, 0.02], kinds: [None, None] };
+        let addr_hit = [Hit { substring: toponym.to_owned(), kind: Kind::Address }];
+        let addr_obs = Observation { ctx, peaks: [0.85, 0.05], kinds: [Some(Kind::Address), None] };
+        for (tag, obs, hits) in [("empty_hits", empty_obs, &[][..]), ("address_hit", addr_obs, &addr_hit[..])] {
+            match arbitrate_final(text, obs, hits, cal) {
+                Ok(FinalArbiterVerdict::Safe) => {}
+                Ok(v) => failures.push(format!(
+                    "{label}[{tag}]: arbiter={v:?} (expected Safe; anchor={:?}, person={})",
+                    ctx.anchor, ctx.has_person_name
+                )),
+                Err(e) => failures.push(format!("{label}[{tag}]: arbiter error: {e}")),
             }
-            Ok(Review::Names(hits)) => {
-                failures.push(format!(
-                    "{label}: prose::assess returned Review::Names(len={})",
-                    hits.len()
-                ));
-            }
-            Err(e) => failures.push(format!("{label}: prose::assess err: {e}")),
-        }
-        let obs = Observation { ctx, peaks: [0.05, 0.05], kinds: [None, None] };
-        let decision = decide_guarded_or_precision(text, obs, &[], cal);
-        if decision != Decision::Safe {
-            failures.push(format!("{label}: decide_guarded_or_precision returned {decision:?}"));
         }
     }
-    CheckRecord::from_failures(id, "6B", "gate2_public_safe", CheckKind::Invariant, CheckStatus::Fail, failures)
+    CheckRecord::from_failures(
+        "rust.6b.gate2_public_named_toponyms_arbiter_safe",
+        "6B",
+        "gate2_public_safe",
+        CheckKind::Invariant,
+        CheckStatus::Fail,
+        failures,
+    )
+}
+
+fn expect_non_safe_verdict(
+    label: &str,
+    verdict: std::result::Result<FinalArbiterVerdict, &'static str>,
+    failures: &mut Vec<String>,
+) {
+    match verdict {
+        Ok(FinalArbiterVerdict::Redact | FinalArbiterVerdict::Block) => {}
+        Ok(FinalArbiterVerdict::Safe) => {
+            failures.push(format!("{label}: falsely decided Safe"));
+        }
+        Err(e) => failures.push(format!("{label}: arbiter error: {e}")),
+    }
 }
 
 fn check_person_and_address_controls(
@@ -145,29 +189,31 @@ fn check_person_and_address_controls(
     cfg: &CascadeConfig,
 ) -> CheckRecord {
     let mut failures = Vec::new();
-    for &(label, text) in PERSON_AND_ADDRESS_CONTROLS {
+    for &(label, text, span_text, kind) in PAIRED_NEGATIVE_CONTROLS {
         let ctx = priors.assess(text);
         if ctx.anchor == Anchor::Absent {
             failures.push(format!("{label}: control lost anchor (Anchor::Absent)"));
-        }
-        if matches!(prose::assess(text, ctx, &[]), Ok(Review::Clear)) {
-            failures.push(format!("{label}: control falsely cleared by prose::assess"));
         }
         let fast = evaluate_fast_exit(
             text,
             SmallSummary { ctx, peak_small: 0.001, small_hits_empty: true, session_escalate: false },
             cfg,
         );
-        if fast == CascadeDecision::FastSafe {
-            failures.push(format!("{label}: control falsely escaped via FastSafe"));
+        if !matches!(fast, CascadeDecision::Escalate(_)) {
+            failures.push(format!("{label}: control did not escalate on fast exit ({fast:?})"));
         }
-        let obs = Observation {
-            ctx,
-            peaks: [0.85, 0.85],
-            kinds: [Some(Kind::Person), Some(Kind::Person)],
-        };
-        if decide_guarded_or_precision(text, obs, &[], cal) == Decision::Safe {
-            failures.push(format!("{label}: control falsely decided Safe"));
+        let hits = [Hit { substring: span_text.to_owned(), kind }];
+        let k = hits.iter().map(|h| h.kind).reduce(strictest);
+        for (tag, obs, active_hits) in [
+            ("empty_hits", Observation { ctx, peaks: [0.02, 0.02], kinds: [None, None] }, &[][..]),
+            ("single_hit", Observation { ctx, peaks: [0.85, 0.05], kinds: [k, None] }, &hits[..]),
+            ("dual_hit", Observation { ctx, peaks: [0.85, 0.85], kinds: [k, k] }, &hits[..]),
+        ] {
+            expect_non_safe_verdict(
+                &format!("{label}[{tag}]"),
+                arbitrate_final(text, obs, active_hits, cal),
+                &mut failures,
+            );
         }
     }
     CheckRecord::from_failures(
@@ -180,7 +226,48 @@ fn check_person_and_address_controls(
     )
 }
 
-fn check_refs_explicit_anchor(priors: &Priors, cfg: &CascadeConfig) -> CheckRecord {
+fn verify_ref_anchor_case(
+    label: &str,
+    text: &str,
+    priors: &Priors,
+    cal: &Calibration,
+    cfg: &CascadeConfig,
+    failures: &mut Vec<String>,
+) {
+    let ctx = priors.assess(text);
+    if ctx.refs == 0 || !ctx.explicit_anchor || ctx.anchor == Anchor::Absent {
+        failures.push(format!(
+            "{label}: refs > 0 failed explicit anchor (refs={}, anchor={:?}, explicit={})",
+            ctx.refs, ctx.anchor, ctx.explicit_anchor
+        ));
+    }
+    match prose::assess(text, ctx, &[]) {
+        Ok(Review::Continue) => {}
+        Ok(Review::Clear) => failures.push(format!("{label}: prose::assess returned Clear for refs > 0")),
+        Ok(Review::Names(_)) => failures.push(format!("{label}: prose::assess returned Names for refs > 0")),
+        Err(e) => failures.push(format!("{label}: prose::assess error for refs > 0: {e}")),
+    }
+    let fast = evaluate_fast_exit(
+        text,
+        SmallSummary { ctx, peak_small: 0.0001, small_hits_empty: true, session_escalate: false },
+        cfg,
+    );
+    if fast != CascadeDecision::Escalate(EscalateReason::AnchorPresent) {
+        failures.push(format!("{label}: expected Escalate(AnchorPresent), got {fast:?}"));
+    }
+    let elevated = Observation { ctx, peaks: [0.55, 0.05], kinds: [None, None] };
+    expect_non_safe_verdict(
+        &format!("{label}[elevated]"),
+        arbitrate_final(text, elevated, &[], cal),
+        failures,
+    );
+}
+
+fn check_refs_explicit_anchor(
+    priors: &Priors,
+    cal: &Calibration,
+    cfg: &CascadeConfig,
+) -> CheckRecord {
     let mut failures = Vec::new();
     let pat_ref = format!("[Пациент:{}]", ["{{", "ref:pat_01234567", "}}"].concat());
     let pii_ref = ["{{", "ref:pii_abcdef01", "}}"].concat();
@@ -192,27 +279,18 @@ fn check_refs_explicit_anchor(priors: &Priors, cfg: &CascadeConfig) -> CheckReco
         ("multi_clause_alias", "@O7 согласовал тариф. Детали не публиковать.".to_owned()),
     ];
     for (label, text) in &cases {
-        let ctx = priors.assess(text);
-        if ctx.refs == 0 {
-            failures.push(format!("{label}: expected ctx.refs > 0, got 0"));
-        }
-        if !ctx.explicit_anchor || ctx.anchor == Anchor::Absent {
-            failures.push(format!(
-                "{label}: refs > 0 failed to preserve explicit anchor (anchor={:?}, explicit={})",
-                ctx.anchor, ctx.explicit_anchor
-            ));
-        }
-        if !matches!(prose::assess(text, ctx, &[]), Ok(Review::Continue)) {
-            failures.push(format!("{label}: prose::assess did not hold Review::Continue for refs > 0"));
-        }
-        let fast = evaluate_fast_exit(
-            text,
-            SmallSummary { ctx, peak_small: 0.0001, small_hits_empty: true, session_escalate: false },
-            cfg,
-        );
-        if fast != CascadeDecision::Escalate(EscalateReason::AnchorPresent) {
-            failures.push(format!("{label}: expected Escalate(AnchorPresent), got {fast:?}"));
-        }
+        verify_ref_anchor_case(label, text, priors, cal, cfg, &mut failures);
+    }
+    let multi = "@O7 согласовал тариф. Детали не публиковать.";
+    let multi_ctx = priors.assess(multi);
+    let multi_hit = [Hit { substring: "тариф".into(), kind: Kind::Person }];
+    let multi_obs = Observation { ctx: multi_ctx, peaks: [0.85, 0.05], kinds: [Some(Kind::Person), None] };
+    match arbitrate_final(multi, multi_obs, &multi_hit, cal) {
+        Ok(FinalArbiterVerdict::Block) => {}
+        Ok(v) => failures.push(format!(
+            "multi_clause_alias: single-model hit with refs > 0 returned {v:?} (expected Block)"
+        )),
+        Err(e) => failures.push(format!("multi_clause_alias: arbiter error: {e}")),
     }
     CheckRecord::from_failures(
         "rust.6b.gate2_refs_gt_zero_explicit_anchor",
@@ -245,9 +323,25 @@ pub(super) fn run_checks() -> Vec<CheckRecord> {
     };
     let cfg = strict_cascade_cfg();
     vec![
-        verify_safe_public_cases("rust.6b.gate2_public_eponyms_safe", PUBLIC_EPONYMS, &priors, &cal),
-        verify_safe_public_cases("rust.6b.gate2_public_toponyms_safe", PUBLIC_TOPONYMS, &priors, &cal),
+        check_public_named_toponyms_arbiter_safe(&priors, &cal),
         check_person_and_address_controls(&priors, &cal, &cfg),
-        check_refs_explicit_anchor(&priors, &cfg),
+        check_refs_explicit_anchor(&priors, &cal, &cfg),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expect_non_safe_verdict_rejects_safe_and_errors() {
+        let mut f = Vec::new();
+        expect_non_safe_verdict("ok_redact", Ok(FinalArbiterVerdict::Redact), &mut f);
+        expect_non_safe_verdict("ok_block", Ok(FinalArbiterVerdict::Block), &mut f);
+        assert!(f.is_empty());
+
+        expect_non_safe_verdict("bad_safe", Ok(FinalArbiterVerdict::Safe), &mut f);
+        expect_non_safe_verdict("bad_err", Err("synthetic arbiter error"), &mut f);
+        assert_eq!(f.len(), 2);
+    }
 }

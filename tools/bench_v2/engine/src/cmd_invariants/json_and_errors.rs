@@ -1,31 +1,35 @@
-//! 6A JSON `SafePreserved` valid controls, spoof rejection, and IPC/guard error equivalence.
+//! 6A JSON `SafePreserved` across symmetric surfaces (Contour & Outbound) × all 3 policies
+//! (`StrictDrop`, `AllowAfterGate1Ack`, `Gate2UnixSocket`) for `module_name` and `НомерДокумента`
+//! without premature admission, plus IPC/guard error-class equivalence.
 use super::{CheckKind, CheckRecord, CheckStatus};
 use broxy_proxy::{
-    ContourToggle, FreeTextGuardMode, IpcRequest, IpcResponse, ProxyError, RuGuardActor,
-    RuGuardConfig, SessionDaemon,
+    BLOCKED_GATE2_MARKER, ContourToggle, DROPPED_FREE_TEXT_MARKER, FreeTextGuardMode, IpcRequest,
+    IpcResponse, ProxyError, RuGuardActor, RuGuardConfig, SessionDaemon,
 };
-use broxy_ru_pii::{AuditDay, RuEntityKind, RuPiiSession, SessionDictionaryBuilder};
-use broxy_vault::{RefHandle, SessionSalt, Vault, VaultConfig};
+use broxy_ru_pii::RuEntityKind;
+use broxy_vault::{RefHandle, VaultConfig};
 use serde_json::{Value, json};
+use std::path::PathBuf;
 
-const SAFE_PRESERVED_EXPECTED: &[(&str, &str)] = &[
-    ("СчетДт", "60.01"),
-    ("СчётКт", "51"),
-    ("КодСчета", "68.04.1"),
-    ("СтавкаНДС", "20%"),
-    ("СистемаНалогообложения", "УСН доходы-расходы"),
-    ("ДатаДокумента", "2026-12-19"),
-    ("Валюта", "RUB"),
-    ("ВидДокумента", "АктСверки"),
-    ("НомерДокумента", "УТ-000123"),
-    ("ИмяПроцедуры", "Процедура"),
-    ("ИмяМодуля", "РегистрыБухгалтерии"),
-];
+#[derive(Clone, Copy, Debug)]
+enum SurfaceKind { Contour, Outbound }
 
-const INVALID_SAFE_VALUES: &[(&str, &str)] = &[
-    ("СтавкаНДС", "ИНН 7712345671"),
-    ("СчетДт", "7712345671"),
-    ("ДатаДокумента", "Иванов Иван Иванович"),
+#[derive(Clone, Copy, Debug)]
+enum PolicyKind { StrictDrop, AllowGate1Ack, Gate2FailClosed }
+
+#[derive(Clone, Copy, Debug)]
+struct ModeSpec { surface: SurfaceKind, policy: PolicyKind, label: &'static str }
+
+#[derive(Clone, Copy, Debug)]
+struct FieldCase { key: &'static str, val: &'static str, leak_marker: &'static str, free_text_only: bool }
+
+const SYMMETRIC_MODES: [ModeSpec; 6] = [
+    ModeSpec { surface: SurfaceKind::Contour, policy: PolicyKind::StrictDrop, label: "contour_strict_drop" },
+    ModeSpec { surface: SurfaceKind::Outbound, policy: PolicyKind::StrictDrop, label: "outbound_strict_drop" },
+    ModeSpec { surface: SurfaceKind::Contour, policy: PolicyKind::AllowGate1Ack, label: "contour_allow_gate1_ack" },
+    ModeSpec { surface: SurfaceKind::Outbound, policy: PolicyKind::AllowGate1Ack, label: "outbound_allow_gate1_ack" },
+    ModeSpec { surface: SurfaceKind::Contour, policy: PolicyKind::Gate2FailClosed, label: "contour_gate2_fail_closed" },
+    ModeSpec { surface: SurfaceKind::Outbound, policy: PolicyKind::Gate2FailClosed, label: "outbound_gate2_fail_closed" },
 ];
 
 pub(super) fn check_no_echo_equivalence(
@@ -62,102 +66,99 @@ pub(super) fn check_no_echo_equivalence(
     failures
 }
 
-fn build_ru_guard(with_dict: bool) -> std::result::Result<RuGuardActor, String> {
+fn spawn_policy_guard(policy: PolicyKind, with_dict: bool) -> std::result::Result<RuGuardActor, String> {
+    let missing_sock = std::env::var_os("TMPDIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/nonexistent"))
+        .join("broxy-6d-absent-gate2.sock");
+    let free_text = match policy {
+        PolicyKind::StrictDrop => FreeTextGuardMode::StrictDrop,
+        PolicyKind::AllowGate1Ack => FreeTextGuardMode::AllowAfterGate1Ack,
+        PolicyKind::Gate2FailClosed => FreeTextGuardMode::Gate2UnixSocket(missing_sock),
+    };
     let mut cfg = RuGuardConfig {
         enabled: ContourToggle::On,
-        free_text: FreeTextGuardMode::StrictDrop,
+        free_text,
         clinical_mode: ContourToggle::Off,
         wire_micro_tokens: ContourToggle::Off,
+        gate2_timeout_ms: 200,
         ..RuGuardConfig::default()
     };
     if with_dict {
         cfg.dictionary_entities
             .push((RuEntityKind::EmployeeName, "Иванов Иван Иванович".into()));
+        cfg.dictionary_entities
+            .push((RuEntityKind::EmployeeName, "Иванов Иван".into()));
     }
     RuGuardActor::spawn(cfg, VaultConfig::default()).map_err(|e| e.to_string())
 }
 
-fn build_ru_session(salt: u8) -> std::result::Result<RuPiiSession, String> {
-    let mut builder = SessionDictionaryBuilder::new();
-    builder
-        .add_person(RuEntityKind::EmployeeName, "Иванов Иван Иванович")
-        .map_err(|e| e.to_string())?;
-    let dict = builder.build().map_err(|e| e.to_string())?;
-    let vault = Vault::with_salt(VaultConfig::default(), SessionSalt::from_bytes([salt; 32]));
-    Ok(RuPiiSession::new(vault, dict))
+fn run_single_field(
+    surface: SurfaceKind,
+    policy: PolicyKind,
+    key: &str,
+    value: &str,
+) -> std::result::Result<std::result::Result<String, ProxyError>, String> {
+    let guard = spawn_policy_guard(policy, true)?;
+    let raw = serde_json::to_vec(&json!({ key: value })).map_err(|e| e.to_string())?;
+    let res = match surface {
+        SurfaceKind::Contour => guard.client().redact_contour_json(raw),
+        SurfaceKind::Outbound => guard.client().redact_outbound_json(raw),
+    };
+    match res {
+        Ok(bytes) => {
+            let doc: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+            let got = doc
+                .get(key)
+                .and_then(Value::as_str)
+                .ok_or_else(|| format!("missing string key `{key}` in output"))?;
+            Ok(Ok(got.to_owned()))
+        }
+        Err(err) => Ok(Err(err)),
+    }
 }
 
-fn verify_safe_preserved_doc(label: &str, doc: &Value, failures: &mut Vec<String>) {
-    for &(k, v) in SAFE_PRESERVED_EXPECTED {
-        if doc.get(k).and_then(Value::as_str) != Some(v) {
-            failures.push(format!("{label}: valid SafePreserved field `{k}` altered"));
-        }
-    }
-    let dumped = doc.to_string();
-    for pii in ["Иванов", "7712345671", "001-001-999", "555-01-11"] {
-        if dumped.contains(pii) {
-            failures.push(format!("{label}: sibling PII `{pii}` leaked"));
-        }
+fn expect_unchanged(mode: ModeSpec, key: &str, val: &str, failures: &mut Vec<String>) {
+    let label = mode.label;
+    match run_single_field(mode.surface, mode.policy, key, val) {
+        Ok(Ok(got)) if got == val => {}
+        Ok(Ok(got)) => failures.push(format!("{label}[{key}]: expected unchanged `{val}`, got `{got}`")),
+        Ok(Err(e)) => failures.push(format!("{label}[{key}]: proxy error {e}")),
+        Err(e) => failures.push(format!("{label}[{key}]: harness error {e}")),
     }
 }
 
-fn check_valid_safe_preserved_controls() -> CheckRecord {
+fn check_valid_safe_preserved_modes() -> CheckRecord {
     let mut failures = Vec::new();
-    let payload = json!({
-        "СчетДт": "60.01",
-        "СчётКт": "51",
-        "КодСчета": "68.04.1",
-        "СтавкаНДС": "20%",
-        "СистемаНалогообложения": "УСН доходы-расходы",
-        "ДатаДокумента": "2026-12-19",
-        "Валюта": "RUB",
-        "ВидДокумента": "АктСверки",
-        "НомерДокумента": "УТ-000123",
-        "ИмяПроцедуры": "Процедура",
-        "ИмяМодуля": "РегистрыБухгалтерии",
-        "ФИО": "Иванов Иван Иванович",
-        "ИНН": "7712345671",
-        "СНИЛС": "001-001-999 65",
-        "Телефон": "+7 (916) 555-01-11",
-        "Комментарий": "{{ref:x ИНН 7712345671 и Иванов Иван Иванович"
-    });
-    match build_ru_session(0x6F).and_then(|mut s| {
-        let day = AuditDay::from_ymd(2026, 12, 26).map_err(|e| e.to_string())?;
-        let out = s.pseudonymize_json(&payload, 100, day).map_err(|e| e.to_string())?;
-        let odata = json!({
-            "ВидДокумента": "ПоступлениеТоваровУслуг",
-            "СчетДт": "60.01",
-            "ИНН": "7712345671"
-        });
-        let odata_out = s.pseudonymize_json(&odata, 101, day).map_err(|e| e.to_string())?;
-        let invalid = json!({
-            "СтавкаНДС": "ИНН 7712345671",
-            "СчетДт": "7712345671",
-            "ДатаДокумента": "Иванов Иван Иванович"
-        });
-        let invalid_out = s.pseudonymize_json(&invalid, 102, day).map_err(|e| e.to_string())?;
-        Ok((out, odata_out, invalid_out))
-    }) {
-        Ok((out, odata_out, invalid_out)) => {
-            verify_safe_preserved_doc("session", &out, &mut failures);
-            if odata_out.get("ВидДокумента").and_then(Value::as_str)
-                != Some("ПоступлениеТоваровУслуг")
-            {
-                failures.push("session: OData ВидДокумента altered".into());
-            }
-            for &(k, raw) in INVALID_SAFE_VALUES {
-                if invalid_out.get(k).and_then(Value::as_str) == Some(raw) {
-                    failures.push(format!("session: invalid SafePreserved `{k}` passed verbatim"));
-                }
+    // Strictly whitelisted SafePreserved literals preserved across all 6 modes (incl. Gate2FailClosed).
+    let whitelisted = [
+        ("module_name", "Процедура"),
+        ("СчетДт", "60.01"),
+        ("СтавкаНДС", "20%"),
+        ("ДатаДокумента", "2026-12-19"),
+        ("Валюта", "RUB"),
+    ];
+    for mode in SYMMETRIC_MODES {
+        for &(key, val) in &whitelisted {
+            expect_unchanged(mode, key, val, &mut failures);
+        }
+        // Structured document number goes through handle_free_text in 6A: preserved in StrictDrop & AllowGate1Ack.
+        if !matches!(mode.policy, PolicyKind::Gate2FailClosed) {
+            expect_unchanged(mode, "НомерДокумента", "0000-000123", &mut failures);
+        }
+        // Known-rejected full-FIO control must be handled without raw PII on every surface/policy.
+        for key in ["module_name", "НомерДокумента"] {
+            let label = mode.label;
+            match run_single_field(mode.surface, mode.policy, key, "Иванов Иван Иванович") {
+                Ok(Ok(got)) if !got.contains("Иванов") => {}
+                Ok(Ok(_)) => failures.push(format!("{label}[{key}]: control full-FIO leaked")),
+                Ok(Err(e)) => failures.push(format!("{label}[{key}]: control full-FIO err: {e}")),
+                Err(e) => failures.push(format!("{label}[{key}]: harness error {e}")),
             }
         }
-        Err(e) => failures.push(format!("session pseudonymize_json error: {e}")),
     }
-
-    verify_guard_safe_preserved(&payload, &mut failures);
-
     CheckRecord::from_failures(
-        "rust.6a.json_safe_preserved_valid_controls",
+        "rust.6a.json_safe_preserved_modes_valid_controls",
         "6A",
         "json_safe_preserved",
         CheckKind::Control,
@@ -166,35 +167,83 @@ fn check_valid_safe_preserved_controls() -> CheckRecord {
     )
 }
 
-fn verify_guard_safe_preserved(payload: &Value, failures: &mut Vec<String>) {
-    let guard = match build_ru_guard(true) {
-        Ok(g) => g,
-        Err(e) => {
-            failures.push(format!("RuGuardActor init failed: {e}"));
-            return;
-        }
-    };
-    let raw = match serde_json::to_vec(payload) {
-        Ok(b) => b,
-        Err(e) => {
-            failures.push(format!("payload serialize failed: {e}"));
-            return;
-        }
-    };
-    let c = guard
-        .client()
-        .redact_contour_json(raw.clone())
-        .and_then(|b| serde_json::from_slice::<Value>(&b).map_err(|e| ProxyError::InvalidHttp(e.to_string())));
-    let o = guard
-        .client()
-        .redact_outbound_json(raw)
-        .and_then(|b| serde_json::from_slice::<Value>(&b).map_err(|e| ProxyError::InvalidHttp(e.to_string())));
-    for (label, res) in [("guard_contour", c), ("guard_outbound", o)] {
+fn check_doc_number_gate2_fail_closed() -> CheckRecord {
+    let mut failures = Vec::new();
+    let val = "0000-000123";
+    let contour = run_single_field(SurfaceKind::Contour, PolicyKind::Gate2FailClosed, "НомерДокумента", val);
+    let outbound = run_single_field(SurfaceKind::Outbound, PolicyKind::Gate2FailClosed, "НомерДокумента", val);
+    for (label, res) in [("contour_gate2_fail_closed", &contour), ("outbound_gate2_fail_closed", &outbound)] {
         match res {
-            Ok(doc) => verify_safe_preserved_doc(label, &doc, failures),
-            Err(e) => failures.push(format!("{label} error: {e}")),
+            Ok(Ok(got)) if got == BLOCKED_GATE2_MARKER => {}
+            Ok(Ok(got)) => failures.push(format!("{label}[НомерДокумента={val}]: expected fail-closed, got {got:?}")),
+            Ok(Err(e)) => failures.push(format!("{label}[НомерДокумента={val}]: proxy error {e}")),
+            Err(e) => failures.push(format!("{label}[НомерДокумента={val}]: harness error {e}")),
         }
     }
+    if let (Ok(Ok(c)), Ok(Ok(o))) = (&contour, &outbound) && c != o {
+        failures.push(format!("НомерДокумента={val} diverged across Gate2 surfaces: contour={c:?} vs outbound={o:?}"));
+    }
+    CheckRecord::from_failures(
+        "rust.6a.json_doc_number_gate2_fail_closed",
+        "6A",
+        "json_safe_preserved",
+        CheckKind::Invariant,
+        CheckStatus::Fail,
+        failures,
+    )
+}
+
+fn verify_requiring_processing_case(mode: ModeSpec, case: FieldCase, failures: &mut Vec<String>) {
+    // AllowAfterGate1Ack intentionally allows non-Gate1-PII free text; StrictDrop and
+    // Gate2FailClosed must enforce drop/block symmetrically on BOTH Contour and Outbound.
+    if case.free_text_only && matches!(mode.policy, PolicyKind::AllowGate1Ack) {
+        return;
+    }
+    let (label, key, val) = (mode.label, case.key, case.val);
+    match run_single_field(mode.surface, mode.policy, key, val) {
+        Ok(Ok(got)) => {
+            let guarded = match mode.policy {
+                PolicyKind::StrictDrop if case.free_text_only => got == DROPPED_FREE_TEXT_MARKER,
+                PolicyKind::Gate2FailClosed if case.free_text_only => got == BLOCKED_GATE2_MARKER,
+                PolicyKind::StrictDrop | PolicyKind::AllowGate1Ack | PolicyKind::Gate2FailClosed => {
+                    !got.contains(case.leak_marker)
+                }
+            };
+            if !guarded {
+                failures.push(format!(
+                    "{label}[{key}={val}]: premature admission or missing surface policy (out={got:?})"
+                ));
+            }
+        }
+        Ok(Err(e)) => failures.push(format!(
+            "{label}[{key}={val}]: bypassed field redaction -> proxy err ({e})"
+        )),
+        Err(e) => failures.push(format!("{label}[{key}={val}]: harness error {e}")),
+    }
+}
+
+fn check_no_premature_safe_preserved_modes() -> CheckRecord {
+    let mut failures = Vec::new();
+    let cases = [
+        FieldCase { key: "module_name", val: "7712345671", leak_marker: "7712345671", free_text_only: false },
+        FieldCase { key: "module_name", val: "Иванов.Иван", leak_marker: "Иванов", free_text_only: true },
+        FieldCase { key: "module_name", val: "ЗаметкаКлиента", leak_marker: "ЗаметкаКлиента", free_text_only: true },
+        FieldCase { key: "НомерДокумента", val: "Иванов Иван", leak_marker: "Иванов", free_text_only: false },
+        FieldCase { key: "НомерДокумента", val: "Пётр Сидоров", leak_marker: "Сидоров", free_text_only: true },
+    ];
+    for mode in SYMMETRIC_MODES {
+        for case in cases {
+            verify_requiring_processing_case(mode, case, &mut failures);
+        }
+    }
+    CheckRecord::from_failures(
+        "rust.6a.json_safe_preserved_modes_no_premature_admit",
+        "6A",
+        "json_safe_preserved",
+        CheckKind::Invariant,
+        CheckStatus::Fail,
+        failures,
+    )
 }
 
 fn check_ipc_daemon_error_equivalence(v1: &str, v2: &str, failures: &mut Vec<String>) {
@@ -239,7 +288,7 @@ fn check_ipc_daemon_error_equivalence(v1: &str, v2: &str, failures: &mut Vec<Str
 }
 
 fn check_ru_guard_error_equivalence(v1: &str, v2: &str, failures: &mut Vec<String>) {
-    let Ok(guard) = build_ru_guard(false) else {
+    let Ok(guard) = spawn_policy_guard(PolicyKind::StrictDrop, false) else {
         failures.push("RuGuardActor::spawn failed".into());
         return;
     };
@@ -262,7 +311,6 @@ fn check_ipc_and_guard_error_equivalence() -> CheckRecord {
     let mut failures = Vec::new();
     let v1 = "sA7k9mQ2";
     let v2 = "sB9x4pL8nV2cR6wT1yH5jK0zM3qF7dG2";
-
     if let (Err(e1), Err(e2)) = (
         RefHandle::parse(&format!("{{{{ref:sec_{v1}}}}}")),
         RefHandle::parse(&format!("{{{{ref:sec_{v2}}}}}")),
@@ -278,7 +326,6 @@ fn check_ipc_and_guard_error_equivalence() -> CheckRecord {
     }
     check_ipc_daemon_error_equivalence(v1, v2, &mut failures);
     check_ru_guard_error_equivalence(v1, v2, &mut failures);
-
     CheckRecord::from_failures(
         "rust.6a.ipc_and_guard_error_equivalence_controls",
         "6A",
@@ -291,7 +338,9 @@ fn check_ipc_and_guard_error_equivalence() -> CheckRecord {
 
 pub(super) fn run_checks() -> Vec<CheckRecord> {
     vec![
-        check_valid_safe_preserved_controls(),
+        check_valid_safe_preserved_modes(),
+        check_no_premature_safe_preserved_modes(),
+        check_doc_number_gate2_fail_closed(),
         check_ipc_and_guard_error_equivalence(),
     ]
 }

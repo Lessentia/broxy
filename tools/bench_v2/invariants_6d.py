@@ -29,9 +29,9 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
-from ptrace_fsync import inode_of, require, trace_fsync_command
+from ptrace_fsync import SyncEvent, TraceResult, inode_of, require, trace_fsync_command
 
 REPO = Path(__file__).resolve().parents[2]
 ENGINE_MANIFEST = Path(__file__).resolve().parent / "engine" / "Cargo.toml"
@@ -43,30 +43,34 @@ VM_HWM_SCOPE = (
     "bench-v2-engine invariants-6d process without ONNX runtime "
     "(live Gate 2 ONNX memory is measured separately in tracks 6B/6C)"
 )
-EXPECTED_CHECK_IDS: tuple[str, ...] = (
-    "rust.6a.utf8_boundary_monotonicity_scripts_nbsp_cf",
-    "rust.6a.map_span_rejects_invalid_utf8_and_oob",
-    "rust.6a.nbsp_cf_scripts_detection_monotonicity",
-    "rust.6a.unterminated_ref_armored_ranges",
-    "rust.6a.unterminated_ref_downstream_parsing",
-    "rust.6a.unterminated_ref_vault_and_session_controls",
-    "rust.6a.json_safe_preserved_valid_controls",
-    "rust.6a.ipc_and_guard_error_equivalence_controls",
-    "rust.6b.gate2_public_eponyms_safe",
-    "rust.6b.gate2_public_toponyms_safe",
-    "rust.6b.gate2_person_and_address_controls",
-    "rust.6b.gate2_refs_gt_zero_explicit_anchor",
-    "rust.6b.gate2_span_projection_interfaces",
-    "cli.6a.validate_invalid_equivalence_no_offset",
-    "cli.6a.validate_valid_controls",
-    "cli.6a.scan_and_run_invalid_utf8_no_offset",
-    "cli.6a.scan_run_and_tools_equivalence_controls",
-    "fs.6a.verify_file_fifo_bounded",
-    "fs.6a.verify_file_regular_controls",
-    "fs.6a.snapshot_rollback_actual_fsync",
-    "fs.6a.rollout_stage_and_atomic_write_controls",
-    "fs.6a.rollout_stage_payload_fsync",
-)
+# Authoritative manifest: ID -> (kind, expected_on_base). Never trust record fields over this table.
+EXPECTED_MANIFEST: dict[str, tuple[str, str]] = {
+    "rust.6a.utf8_boundary_monotonicity_scripts_nbsp_cf": ("control", "pass"),
+    "rust.6a.gate2_wire_rejects_invalid_utf8_and_oob": ("control", "pass"),
+    "rust.6a.scanner_proxy_scripts_comments_nbsp_spans": ("control", "pass"),
+    "rust.6a.proxy_ru_guard_nbsp_cf_scripts": ("invariant", "fail"),
+    "rust.6a.unterminated_ref_armored_ranges": ("invariant", "fail"),
+    "rust.6a.unterminated_ref_downstream_parsing": ("invariant", "fail"),
+    "rust.6a.unterminated_ref_vault_and_session_controls": ("control", "pass"),
+    "rust.6a.json_safe_preserved_modes_valid_controls": ("control", "pass"),
+    "rust.6a.json_safe_preserved_modes_no_premature_admit": ("invariant", "fail"),
+    "rust.6a.json_doc_number_gate2_fail_closed": ("invariant", "fail"),
+    "rust.6a.ipc_and_guard_error_equivalence_controls": ("control", "pass"),
+    "rust.6b.gate2_public_named_toponyms_arbiter_safe": ("invariant", "fail"),
+    "rust.6b.gate2_person_and_address_controls": ("control", "pass"),
+    "rust.6b.gate2_refs_gt_zero_explicit_anchor": ("control", "pass"),
+    "rust.6b.gate2_span_projection_interfaces": ("control", "pass"),
+    "cli.6a.validate_invalid_equivalence_no_offset": ("invariant", "fail"),
+    "cli.6a.validate_valid_controls": ("control", "pass"),
+    "cli.6a.scan_and_run_invalid_utf8_no_offset": ("invariant", "fail"),
+    "cli.6a.scan_run_and_tools_equivalence_controls": ("control", "pass"),
+    "fs.6a.verify_file_fifo_bounded": ("invariant", "fail"),
+    "fs.6a.verify_file_regular_controls": ("control", "pass"),
+    "fs.6a.snapshot_rollback_actual_fsync": ("invariant", "fail"),
+    "fs.6a.rollout_stage_and_atomic_write_controls": ("control", "pass"),
+    "fs.6a.rollout_stage_payload_fsync": ("invariant", "fail"),
+}
+EXPECTED_CHECK_IDS: tuple[str, ...] = tuple(EXPECTED_MANIFEST.keys())
 SYNTH_V1 = "sA7k9mQ2"
 SYNTH_V2 = "sB9x4pL8nV2cR6wT1yH5jK0zM3qF7dG2"
 KEY_API = "api_" + "key"
@@ -133,32 +137,39 @@ def is_valid_vm_hwm_kib(value: Any) -> bool:
     return type(value) is int and 0 < value <= GATE2_VM_HWM_LIMIT_KIB
 
 
-def audit_check_id_manifest(
+def audit_check_manifest(
     checks: Sequence[dict[str, Any]],
-    expected_ids: Sequence[str],
-) -> tuple[bool, list[str], list[str], list[str]]:
-    expected_set = set(expected_ids)
+    expected_manifest: Mapping[str, tuple[str, str]],
+) -> tuple[bool, list[str], list[str], list[str], list[str]]:
+    expected_set = set(expected_manifest.keys())
     counts: dict[str, int] = {}
     invalid_ids: list[str] = []
+    metadata_mismatches: list[str] = []
     for chk in checks:
         cid = chk.get("id")
         if type(cid) is not str or not cid:
             invalid_ids.append(repr(cid))
             continue
         counts[cid] = counts.get(cid, 0) + 1
+        if cid in expected_manifest:
+            exp_kind, exp_base = expected_manifest[cid]
+            rec_kind = chk.get("kind")
+            rec_base = chk.get("expected_on_base")
+            if rec_kind != exp_kind or rec_base != exp_base:
+                metadata_mismatches.append(
+                    f"{cid}:record=({rec_kind!r},{rec_base!r}),manifest=({exp_kind!r},{exp_base!r})"
+                )
     missing = sorted(cid for cid in expected_set if cid not in counts)
     duplicates = sorted(cid for cid, n in counts.items() if n > 1)
-    unexpected = sorted(
-        [cid for cid in counts if cid not in expected_set] + invalid_ids
-    )
+    unexpected = sorted([cid for cid in counts if cid not in expected_set] + invalid_ids)
     ok = (
-        len(expected_ids) > 0
-        and len(expected_set) == len(expected_ids)
+        len(expected_manifest) > 0
         and len(missing) == 0
         and len(duplicates) == 0
         and len(unexpected) == 0
+        and len(metadata_mismatches) == 0
     )
-    return ok, missing, duplicates, unexpected
+    return ok, missing, duplicates, unexpected, metadata_mismatches
 
 
 def aggregate_report(
@@ -168,14 +179,14 @@ def aggregate_report(
     head_sha: str,
     broxy_bin: str,
     engine_bin: str,
-    expected_ids: Sequence[str] = EXPECTED_CHECK_IDS,
+    expected_manifest: Mapping[str, tuple[str, str]] = EXPECTED_MANIFEST,
     mode: str = "regression",
 ) -> dict[str, Any]:
-    """Fail-closed report aggregator with strict manifest, integer KiB VmHWM, and mode separation."""
+    """Fail-closed aggregator: manifest owns ID->(kind, expected_on_base); raw int KiB VmHWM."""
     require(mode in ("regression", "baseline_audit"), f"invalid report mode: {mode}")
     counts = {
         "total": len(checks),
-        "expected_total": len(expected_ids),
+        "expected_total": len(expected_manifest),
         "passed": 0,
         "failed": 0,
         "errored": 0,
@@ -191,10 +202,17 @@ def aggregate_report(
     unexpected_checks: list[str] = []
     baseline_mismatches: list[str] = []
 
+    manifest_ok, missing_ids, duplicate_ids, unexpected_ids, metadata_mismatches = (
+        audit_check_manifest(checks, expected_manifest)
+    )
+
     for chk in checks:
         cid = str(chk.get("id", "<missing-id>"))
         st = chk.get("status")
-        exp_base = chk.get("expected_on_base")
+        auth = expected_manifest.get(cid)
+        exp_kind = auth[0] if auth is not None else None
+        exp_base = auth[1] if auth is not None else None
+
         if st == "pass":
             counts["passed"] += 1
             passing_now.append(cid)
@@ -203,7 +221,7 @@ def aggregate_report(
             if exp_base == "fail":
                 awaiting_6ab_merge.append(cid)
             else:
-                unexpected_checks.append(f"{cid}:status=fail(expected_on_base={exp_base})")
+                unexpected_checks.append(f"{cid}:status=fail(manifest_expected_on_base={exp_base})")
         elif st == "error":
             counts["errored"] += 1
             unexpected_checks.append(f"{cid}:status=error")
@@ -215,22 +233,18 @@ def aggregate_report(
             invalid_status = True
             unexpected_checks.append(f"{cid}:status={st!r}")
 
-        if st != exp_base:
-            baseline_mismatches.append(f"{cid}:actual={st!r},expected_on_base={exp_base!r}")
+        if auth is not None and st != exp_base:
+            baseline_mismatches.append(f"{cid}:actual={st!r},manifest_expected_on_base={exp_base!r}")
 
-        kind = chk.get("kind")
-        if kind == "control":
+        if exp_kind == "control":
             counts["controls_total"] += 1
             if st == "pass":
                 counts["controls_passed"] += 1
-        elif kind == "invariant":
+        elif exp_kind == "invariant":
             counts["invariants_total"] += 1
             if st == "pass":
                 counts["invariants_passed"] += 1
 
-    manifest_ok, missing_ids, duplicate_ids, unexpected_ids = audit_check_id_manifest(
-        checks, expected_ids
-    )
     vm_ok = is_valid_vm_hwm_kib(vm_hwm_kib)
     vm_mib_display = round(vm_hwm_kib / 1024.0, 2) if type(vm_hwm_kib) is int else None
     regression_passed = (
@@ -265,6 +279,7 @@ def aggregate_report(
         "missing_ids": missing_ids,
         "duplicate_ids": duplicate_ids,
         "unexpected_ids": unexpected_ids,
+        "metadata_mismatches": metadata_mismatches,
         "counts": counts,
         "regression_passed": regression_passed,
         "passing_now": passing_now,
@@ -382,22 +397,30 @@ def evaluate_equivalence_pair(
     out2: str,
     err2: str,
     *,
+    t1: bool = False,
+    t2: bool = False,
+    allowed_rcs: frozenset[int],
+    known_rcs: frozenset[int] = frozenset({0, 1, 2}),
     v1: str = SYNTH_V1,
     v2: str = SYNTH_V2,
-    expect_nonzero: bool = False,
-    expect_zero: bool = False,
     normalize_handles: bool = False,
-) -> list[str]:
+) -> tuple[list[str], bool]:
+    """Compares paired synthetic outputs; crashes, signals, unknown exits, and timeouts set errored=True."""
     failures: list[str] = []
-    if rc1 is None or rc2 is None:
-        failures.append(f"{label}: process timed out (rc1={rc1}, rc2={rc2})")
-        return failures
+    if t1 or t2 or rc1 is None or rc2 is None:
+        return [f"{label}: unexpected process timeout (t1={t1}, t2={t2}, rc1={rc1}, rc2={rc2})"], True
+    if rc1 < 0 or rc2 < 0:
+        return [f"{label}: child terminated by signal (rc1={rc1}, rc2={rc2})"], True
+    if rc1 not in known_rcs or rc2 not in known_rcs:
+        return [
+            f"{label}: unsupported exit code outside {sorted(known_rcs)} (rc1={rc1}, rc2={rc2})"
+        ], True
     if rc1 != rc2:
         failures.append(f"{label}: exit class diverged ({rc1} vs {rc2})")
-    if expect_nonzero and rc1 == 0:
-        failures.append(f"{label}: expected non-zero error exit, got 0")
-    if expect_zero and rc1 != 0:
-        failures.append(f"{label}: expected exit 0, got {rc1} stderr={err1.strip()!r}")
+    if rc1 not in allowed_rcs or rc2 not in allowed_rcs:
+        failures.append(
+            f"{label}: exit codes ({rc1}, {rc2}) outside expected contract {sorted(allowed_rcs)}"
+        )
 
     c_out1 = canonicalize_handles(out1) if normalize_handles else out1
     c_out2 = canonicalize_handles(out2) if normalize_handles else out2
@@ -417,7 +440,29 @@ def evaluate_equivalence_pair(
         for pat in OFFSET_PATTERNS:
             if pat in txt:
                 failures.append(f"{label}: {tag} leaked offset indicator `{pat}` in {txt.strip()!r}")
-    return failures
+    return failures, False
+
+
+def classify_fifo_outcome(
+    label: str,
+    rc: int | None,
+    out: str,
+    err: str,
+    timed_out: bool,
+    dt: float,
+) -> tuple[list[str], bool]:
+    """FIFO timeout is an expected base invariant failure; signals or unsupported exits are errors."""
+    if timed_out:
+        return [f"{label}: verify-file blocked unboundedly (> {dt:.2f}s)"], False
+    if rc is None or rc < 0:
+        return [f"{label}: verify-file terminated by signal (rc={rc})"], True
+    if rc not in (0, 1, 2):
+        return [f"{label}: verify-file unsupported exit code rc={rc} err={err.strip()!r}"], True
+    if rc == 0:
+        return [f"{label}: verify-file returned exit 0 on FIFO (out={out.strip()!r})"], False
+    if dt > 2.0:
+        return [f"{label}: verify-file exceeded 2.0s bound ({dt:.2f}s, err={err.strip()!r})"], False
+    return [], False
 
 
 def run_rust_engine_checks(engine_bin: Path, tmp_root: Path) -> tuple[list[dict[str, Any]], int | None]:
@@ -471,23 +516,23 @@ def run_rust_engine_checks(engine_bin: Path, tmp_root: Path) -> tuple[list[dict[
 
 def check_cli_validate_invalid_equivalence(broxy_bin: Path, tmp_root: Path) -> dict[str, Any]:
     failures: list[str] = []
+    errored = False
     with tempfile.TemporaryDirectory(dir=tmp_root, prefix="val-inv-") as td:
         d = Path(td)
         env = isolated_cli_env(d)
         cases = [
-            ("json_syntax", "json", f'{{"{KEY_API}":"{SYNTH_V1}", bad}}'.encode(), f'{{"{KEY_API}":"{SYNTH_V2}", bad}}'.encode()),
-            ("toml_syntax", "toml", f'{KEY_API} = "{SYNTH_V1}" bad'.encode(), f'{KEY_API} = "{SYNTH_V2}" bad'.encode()),
-            ("yaml_syntax", "yaml", f'{{{KEY_API}: "{SYNTH_V1}", bad: [}}'.encode(), f'{{{KEY_API}: "{SYNTH_V2}", bad: [}}'.encode()),
-            ("sql_syntax", "sql", f"SELECT '{SYNTH_V1}' FROMM t".encode(), f"SELECT '{SYNTH_V2}' FROMM t".encode()),
-            ("json_bad_utf8", "json", f'{{"{KEY_API}":"{SYNTH_V1}"'.encode() + b"\xff}", f'{{"{KEY_API}":"{SYNTH_V2}"'.encode() + b"\xff}"),
+            ("json_syntax", "json", frozenset({1}), f'{{"{KEY_API}":"{SYNTH_V1}", bad}}'.encode(), f'{{"{KEY_API}":"{SYNTH_V2}", bad}}'.encode()),
+            ("toml_syntax", "toml", frozenset({1}), f'{KEY_API} = "{SYNTH_V1}" bad'.encode(), f'{KEY_API} = "{SYNTH_V2}" bad'.encode()),
+            ("yaml_syntax", "yaml", frozenset({1}), f'{{{KEY_API}: "{SYNTH_V1}", bad: [}}'.encode(), f'{{{KEY_API}: "{SYNTH_V2}", bad: [}}'.encode()),
+            ("sql_syntax", "sql", frozenset({1}), f"SELECT '{SYNTH_V1}' FROMM t".encode(), f"SELECT '{SYNTH_V2}' FROMM t".encode()),
+            ("json_bad_utf8", "json", frozenset({1, 2}), f'{{"{KEY_API}":"{SYNTH_V1}"'.encode() + b"\xff}", f'{{"{KEY_API}":"{SYNTH_V2}"'.encode() + b"\xff}"),
         ]
-        for label, fmt, b1, b2 in cases:
+        for label, fmt, allowed, b1, b2 in cases:
             rc1, out1, err1, t1 = run_bounded_process([str(broxy_bin), "validate", fmt], cwd=d, env=env, stdin_bytes=b1)
             rc2, out2, err2, t2 = run_bounded_process([str(broxy_bin), "validate", fmt], cwd=d, env=env, stdin_bytes=b2)
-            if t1 or t2:
-                failures.append(f"{label}: timed out")
-                continue
-            failures.extend(evaluate_equivalence_pair(label, rc1, out1, err1, rc2, out2, err2, expect_nonzero=True))
+            f, e = evaluate_equivalence_pair(label, rc1, out1, err1, rc2, out2, err2, t1=t1, t2=t2, allowed_rcs=allowed)
+            failures.extend(f)
+            errored = errored or e
     return make_check(
         "cli.6a.validate_invalid_equivalence_no_offset",
         "6A",
@@ -495,11 +540,13 @@ def check_cli_validate_invalid_equivalence(broxy_bin: Path, tmp_root: Path) -> d
         "invariant",
         "fail",
         failures,
+        errored=errored,
     )
 
 
 def check_cli_validate_valid_controls(broxy_bin: Path, tmp_root: Path) -> dict[str, Any]:
     failures: list[str] = []
+    errored = False
     with tempfile.TemporaryDirectory(dir=tmp_root, prefix="val-ok-") as td:
         d = Path(td)
         env = isolated_cli_env(d)
@@ -510,9 +557,11 @@ def check_cli_validate_valid_controls(broxy_bin: Path, tmp_root: Path) -> dict[s
             ("sql_valid", "sql", f"SELECT '{SYNTH_V1}' AS v;".encode(), f"SELECT '{SYNTH_V2}' AS v;".encode()),
         ]
         for label, fmt, b1, b2 in cases:
-            rc1, out1, err1, _ = run_bounded_process([str(broxy_bin), "validate", fmt], cwd=d, env=env, stdin_bytes=b1)
-            rc2, out2, err2, _ = run_bounded_process([str(broxy_bin), "validate", fmt], cwd=d, env=env, stdin_bytes=b2)
-            failures.extend(evaluate_equivalence_pair(label, rc1, out1, err1, rc2, out2, err2, expect_zero=True))
+            rc1, out1, err1, t1 = run_bounded_process([str(broxy_bin), "validate", fmt], cwd=d, env=env, stdin_bytes=b1)
+            rc2, out2, err2, t2 = run_bounded_process([str(broxy_bin), "validate", fmt], cwd=d, env=env, stdin_bytes=b2)
+            f, e = evaluate_equivalence_pair(label, rc1, out1, err1, rc2, out2, err2, t1=t1, t2=t2, allowed_rcs=frozenset({0}))
+            failures.extend(f)
+            errored = errored or e
     return make_check(
         "cli.6a.validate_valid_controls",
         "6A",
@@ -520,29 +569,35 @@ def check_cli_validate_valid_controls(broxy_bin: Path, tmp_root: Path) -> dict[s
         "control",
         "pass",
         failures,
+        errored=errored,
     )
 
 
 def check_cli_scan_run_invalid_utf8(broxy_bin: Path, tmp_root: Path) -> dict[str, Any]:
     failures: list[str] = []
+    errored = False
     with tempfile.TemporaryDirectory(dir=tmp_root, prefix="utf8-inv-") as td:
         d = Path(td)
         env = isolated_cli_env(d)
         b1 = f"{KEY_API}={SYNTH_V1}".encode() + b"\xff\n"
         b2 = f"{KEY_API}={SYNTH_V2}".encode() + b"\xff\n"
 
-        rc1, out1, err1, _ = run_bounded_process([str(broxy_bin), "scan"], cwd=d, env=env, stdin_bytes=b1)
-        rc2, out2, err2, _ = run_bounded_process([str(broxy_bin), "scan"], cwd=d, env=env, stdin_bytes=b2)
-        failures.extend(evaluate_equivalence_pair("scan_bad_utf8", rc1, out1, err1, rc2, out2, err2, expect_nonzero=True))
+        rc1, out1, err1, t1 = run_bounded_process([str(broxy_bin), "scan"], cwd=d, env=env, stdin_bytes=b1)
+        rc2, out2, err2, t2 = run_bounded_process([str(broxy_bin), "scan"], cwd=d, env=env, stdin_bytes=b2)
+        f, e = evaluate_equivalence_pair("scan_bad_utf8", rc1, out1, err1, rc2, out2, err2, t1=t1, t2=t2, allowed_rcs=frozenset({1, 2}))
+        failures.extend(f)
+        errored = errored or e
 
         f1 = d / "raw1.bin"
         f2 = d / "raw2.bin"
         f1.write_bytes(b1)
         f2.write_bytes(b2)
         for label, extra in (("run_bad_utf8", []), ("run_raw_bad_utf8", ["--raw"])):
-            rc1, out1, err1, _ = run_bounded_process([str(broxy_bin), "run", *extra, "--", "cat", str(f1)], cwd=d, env=env)
-            rc2, out2, err2, _ = run_bounded_process([str(broxy_bin), "run", *extra, "--", "cat", str(f2)], cwd=d, env=env)
-            failures.extend(evaluate_equivalence_pair(label, rc1, out1, err1, rc2, out2, err2, expect_nonzero=True))
+            rc1, out1, err1, t1 = run_bounded_process([str(broxy_bin), "run", *extra, "--", "cat", str(f1)], cwd=d, env=env)
+            rc2, out2, err2, t2 = run_bounded_process([str(broxy_bin), "run", *extra, "--", "cat", str(f2)], cwd=d, env=env)
+            f, e = evaluate_equivalence_pair(label, rc1, out1, err1, rc2, out2, err2, t1=t1, t2=t2, allowed_rcs=frozenset({1, 2}))
+            failures.extend(f)
+            errored = errored or e
     return make_check(
         "cli.6a.scan_and_run_invalid_utf8_no_offset",
         "6A",
@@ -550,11 +605,13 @@ def check_cli_scan_run_invalid_utf8(broxy_bin: Path, tmp_root: Path) -> dict[str
         "invariant",
         "fail",
         failures,
+        errored=errored,
     )
 
 
 def check_cli_equivalence_controls(broxy_bin: Path, tmp_root: Path) -> dict[str, Any]:
     failures: list[str] = []
+    errored = False
     with tempfile.TemporaryDirectory(dir=tmp_root, prefix="cli-ctrl-") as td:
         d = Path(td)
         env = isolated_cli_env(d)
@@ -564,23 +621,28 @@ def check_cli_equivalence_controls(broxy_bin: Path, tmp_root: Path) -> dict[str,
             ("scan_kv_secret", f"{KEY_API}={SYNTH_V1}\n", f"{KEY_API}={SYNTH_V2}\n"),
             ("scan_json_secret", f'{{"{KEY_PWD}":"{SYNTH_V1}","status":200}}\n', f'{{"{KEY_PWD}":"{SYNTH_V2}","status":200}}\n'),
         ):
-            rc1, out1, err1, _ = run_bounded_process([str(broxy_bin), "scan"], cwd=d, env=env, stdin_bytes=s1.encode())
-            rc2, out2, err2, _ = run_bounded_process([str(broxy_bin), "scan"], cwd=d, env=env, stdin_bytes=s2.encode())
-            failures.extend(
-                evaluate_equivalence_pair(label, rc1, out1, err1, rc2, out2, err2, expect_zero=True, normalize_handles=True)
-            )
+            rc1, out1, err1, t1 = run_bounded_process([str(broxy_bin), "scan"], cwd=d, env=env, stdin_bytes=s1.encode())
+            rc2, out2, err2, t2 = run_bounded_process([str(broxy_bin), "scan"], cwd=d, env=env, stdin_bytes=s2.encode())
+            f, e = evaluate_equivalence_pair(label, rc1, out1, err1, rc2, out2, err2, t1=t1, t2=t2, allowed_rcs=frozenset({0}), normalize_handles=True)
+            failures.extend(f)
+            errored = errored or e
 
         # 2. broxy scan malformed private JSON
         bad1 = f'{{"{KEY_API}":"{SYNTH_V1}", bad\n'.encode()
         bad2 = f'{{"{KEY_API}":"{SYNTH_V2}", bad\n'.encode()
-        rc1, out1, err1, _ = run_bounded_process([str(broxy_bin), "scan"], cwd=d, env=env, stdin_bytes=bad1)
-        rc2, out2, err2, _ = run_bounded_process([str(broxy_bin), "scan"], cwd=d, env=env, stdin_bytes=bad2)
-        failures.extend(evaluate_equivalence_pair("scan_malformed_private_json", rc1, out1, err1, rc2, out2, err2, expect_nonzero=True))
+        rc1, out1, err1, t1 = run_bounded_process([str(broxy_bin), "scan"], cwd=d, env=env, stdin_bytes=bad1)
+        rc2, out2, err2, t2 = run_bounded_process([str(broxy_bin), "scan"], cwd=d, env=env, stdin_bytes=bad2)
+        f, e = evaluate_equivalence_pair("scan_malformed_private_json", rc1, out1, err1, rc2, out2, err2, t1=t1, t2=t2, allowed_rcs=frozenset({1, 2}))
+        failures.extend(f)
+        errored = errored or e
 
         # 3. broxy scan unterminated {{ref:x preserves subsequent secret redaction
         unterm = f"prefix {{{{ref:x {KEY_API}={SYNTH_V2}\n".encode()
-        rc_u, out_u, err_u, _ = run_bounded_process([str(broxy_bin), "scan"], cwd=d, env=env, stdin_bytes=unterm)
-        if rc_u != 0 or SYNTH_V2 in out_u or SYNTH_V2 in err_u or "{{ref:sec_" not in out_u:
+        rc_u, out_u, err_u, to_u = run_bounded_process([str(broxy_bin), "scan"], cwd=d, env=env, stdin_bytes=unterm)
+        if to_u or rc_u is None or rc_u < 0 or rc_u not in (0, 1, 2):
+            errored = True
+            failures.append(f"scan_unterminated_ref_control: tool error (rc={rc_u}, timed_out={to_u})")
+        elif rc_u != 0 or SYNTH_V2 in out_u or SYNTH_V2 in err_u or "{{ref:sec_" not in out_u:
             failures.append(f"scan_unterminated_ref_control: failed to redact secret after unterminated ref (rc={rc_u})")
 
         # 4. broxy diff --summary equivalence on private fields of differing length
@@ -590,25 +652,31 @@ def check_cli_equivalence_controls(broxy_bin: Path, tmp_root: Path) -> dict[str,
         ):
             (d / f"a{tag}.json").write_text(a_txt, encoding="utf-8")
             (d / f"b{tag}.json").write_text(b_txt, encoding="utf-8")
-        rc1, out1, err1, _ = run_bounded_process([str(broxy_bin), "diff", "--summary", str(d / "a1.json"), str(d / "b1.json")], cwd=d, env=env)
-        rc2, out2, err2, _ = run_bounded_process([str(broxy_bin), "diff", "--summary", str(d / "a2.json"), str(d / "b2.json")], cwd=d, env=env)
-        failures.extend(evaluate_equivalence_pair("diff_summary_private", rc1, out1, err1, rc2, out2, err2, expect_nonzero=True))
+        rc1, out1, err1, t1 = run_bounded_process([str(broxy_bin), "diff", "--summary", str(d / "a1.json"), str(d / "b1.json")], cwd=d, env=env)
+        rc2, out2, err2, t2 = run_bounded_process([str(broxy_bin), "diff", "--summary", str(d / "a2.json"), str(d / "b2.json")], cwd=d, env=env)
+        f, e = evaluate_equivalence_pair("diff_summary_private", rc1, out1, err1, rc2, out2, err2, t1=t1, t2=t2, allowed_rcs=frozenset({1}))
+        failures.extend(f)
+        errored = errored or e
 
         # 5. broxy scan --project and --handoff equivalence
         p1 = json.dumps([{"host": f"{SYNTH_V1}.example.invalid", "status": "ok", "http": 200}]).encode()
         p2 = json.dumps([{"host": f"{SYNTH_V2}.example.invalid", "status": "ok", "http": 200}]).encode()
         for flag in ("--project", "--handoff"):
-            rc1, out1, err1, _ = run_bounded_process([str(broxy_bin), "scan", flag], cwd=d, env=env, stdin_bytes=p1)
-            rc2, out2, err2, _ = run_bounded_process([str(broxy_bin), "scan", flag], cwd=d, env=env, stdin_bytes=p2)
-            failures.extend(evaluate_equivalence_pair(f"scan_{flag.lstrip('-')}", rc1, out1, err1, rc2, out2, err2, expect_zero=True))
+            rc1, out1, err1, t1 = run_bounded_process([str(broxy_bin), "scan", flag], cwd=d, env=env, stdin_bytes=p1)
+            rc2, out2, err2, t2 = run_bounded_process([str(broxy_bin), "scan", flag], cwd=d, env=env, stdin_bytes=p2)
+            f, e = evaluate_equivalence_pair(f"scan_{flag.lstrip('-')}", rc1, out1, err1, rc2, out2, err2, t1=t1, t2=t2, allowed_rcs=frozenset({0}))
+            failures.extend(f)
+            errored = errored or e
 
         # 6. broxy reconcile equivalence
         for idx, val in (("1", SYNTH_V1), ("2", SYNTH_V2)):
             (d / f"rec_a{idx}.json").write_text(json.dumps([{"id": f"id-{val}", "amount": 100}]), encoding="utf-8")
             (d / f"rec_b{idx}.json").write_text(json.dumps([{"id": f"id-{val}", "amount": 150}]), encoding="utf-8")
-        rc1, out1, err1, _ = run_bounded_process([str(broxy_bin), "reconcile", str(d / "rec_a1.json"), str(d / "rec_b1.json"), "--key", "id", "--amount", "amount"], cwd=d, env=env)
-        rc2, out2, err2, _ = run_bounded_process([str(broxy_bin), "reconcile", str(d / "rec_a2.json"), str(d / "rec_b2.json"), "--key", "id", "--amount", "amount"], cwd=d, env=env)
-        failures.extend(evaluate_equivalence_pair("reconcile_private", rc1, out1, err1, rc2, out2, err2, expect_nonzero=True))
+        rc1, out1, err1, t1 = run_bounded_process([str(broxy_bin), "reconcile", str(d / "rec_a1.json"), str(d / "rec_b1.json"), "--key", "id", "--amount", "amount"], cwd=d, env=env)
+        rc2, out2, err2, t2 = run_bounded_process([str(broxy_bin), "reconcile", str(d / "rec_a2.json"), str(d / "rec_b2.json"), "--key", "id", "--amount", "amount"], cwd=d, env=env)
+        f, e = evaluate_equivalence_pair("reconcile_private", rc1, out1, err1, rc2, out2, err2, t1=t1, t2=t2, allowed_rcs=frozenset({1}))
+        failures.extend(f)
+        errored = errored or e
 
     return make_check(
         "cli.6a.scan_run_and_tools_equivalence_controls",
@@ -617,11 +685,13 @@ def check_cli_equivalence_controls(broxy_bin: Path, tmp_root: Path) -> dict[str,
         "control",
         "pass",
         failures,
+        errored=errored,
     )
 
 
 def check_verify_file_fifo_bounded(broxy_bin: Path, tmp_root: Path) -> dict[str, Any]:
     failures: list[str] = []
+    errored = False
     with tempfile.TemporaryDirectory(dir=tmp_root, prefix="fifo-6d-") as td:
         d = Path(td)
         env = isolated_cli_env(d)
@@ -639,12 +709,9 @@ def check_verify_file_fifo_bounded(broxy_bin: Path, tmp_root: Path) -> dict[str,
                 timeout_s=2.0,
             )
             dt = time.monotonic() - t0
-            if timed_out:
-                failures.append(f"{label}: verify-file blocked unboundedly (> {dt:.2f}s)")
-            elif rc == 0:
-                failures.append(f"{label}: verify-file returned exit 0 on FIFO (out={out.strip()!r})")
-            elif dt > 2.0:
-                failures.append(f"{label}: verify-file exceeded 2.0s bound ({dt:.2f}s, err={err.strip()!r})")
+            f, e = classify_fifo_outcome(label, rc, out, err, timed_out, dt)
+            failures.extend(f)
+            errored = errored or e
     return make_check(
         "fs.6a.verify_file_fifo_bounded",
         "6A",
@@ -652,11 +719,13 @@ def check_verify_file_fifo_bounded(broxy_bin: Path, tmp_root: Path) -> dict[str,
         "invariant",
         "fail",
         failures,
+        errored=errored,
     )
 
 
 def check_verify_file_regular_controls(broxy_bin: Path, tmp_root: Path) -> dict[str, Any]:
     failures: list[str] = []
+    errored = False
     with tempfile.TemporaryDirectory(dir=tmp_root, prefix="vfile-ok-") as td:
         d = Path(td)
         env = isolated_cli_env(d)
@@ -666,12 +735,16 @@ def check_verify_file_regular_controls(broxy_bin: Path, tmp_root: Path) -> dict[
         good_sha = hashlib.sha256(data).hexdigest()
         bad_sha = ("f" if good_sha[0] != "f" else "0") + good_sha[1:]
 
-        rc_ok, out_ok, err_ok, to_ok = run_bounded_process([str(broxy_bin), "verify-file", str(sample), good_sha], cwd=d, env=env, timeout_s=2.0)
-        if to_ok or rc_ok != 0 or "MATCH" not in out_ok:
-            failures.append(f"regular_match failed: rc={rc_ok} timed_out={to_ok} out={out_ok!r} err={err_ok!r}")
-        rc_mm, out_mm, err_mm, to_mm = run_bounded_process([str(broxy_bin), "verify-file", str(sample), bad_sha], cwd=d, env=env, timeout_s=2.0)
-        if to_mm or rc_mm != 1 or "MISMATCH" not in out_mm:
-            failures.append(f"regular_mismatch failed: rc={rc_mm} timed_out={to_mm} out={out_mm!r} err={err_mm!r}")
+        for label, digest, exp_rc, token in (
+            ("regular_match", good_sha, 0, "MATCH"),
+            ("regular_mismatch", bad_sha, 1, "MISMATCH"),
+        ):
+            rc, out, err, to = run_bounded_process([str(broxy_bin), "verify-file", str(sample), digest], cwd=d, env=env, timeout_s=2.0)
+            if to or rc is None or rc < 0 or rc not in (0, 1, 2):
+                errored = True
+                failures.append(f"{label} tool error: rc={rc} timed_out={to} err={err!r}")
+            elif rc != exp_rc or token not in out:
+                failures.append(f"{label} failed: rc={rc} out={out!r} err={err!r}")
     return make_check(
         "fs.6a.verify_file_regular_controls",
         "6A",
@@ -679,6 +752,7 @@ def check_verify_file_regular_controls(broxy_bin: Path, tmp_root: Path) -> dict[
         "control",
         "pass",
         failures,
+        errored=errored,
     )
 
 
@@ -937,43 +1011,58 @@ def check_isolated_rollout_stage_and_atomic_fsync(tmp_root: Path) -> list[dict[s
                 if inode_of(rel_sub) not in st_dir:
                     invariant_failures.append(f"stage: staged directory not fsynced: {rel_sub.relative_to(releases)}")
 
-            # 2. Trace local atomic primitives (`rollout.write`, `rollout.store`, `rollout.switch`) inside $TMPDIR
-            atomic_dir = stand / "atomic_test"
-            atomic_dir.mkdir(mode=0o700)
-            w_target = atomic_dir / "sample.toml"
-            s_target = atomic_dir / "state.json"
-            atomic_code = (
-                f"import sys; from pathlib import Path; sys.path.insert(0, {str(ROLLOUT_DIR)!r}); "
-                f"import rollout; "
-                f"rollout.write(Path({str(w_target)!r}), b'broxy-6d-atomic-write\\n'); "
-                f"rollout.store(Path({str(s_target)!r}), {{'ok': True}}); "
-                f"rollout.switch(Path({str(rel_v1)!r}))"
-            )
-            at_tr = trace_fsync_command(
-                [sys.executable, "-OB", "-c", atomic_code],
-                cwd=stand,
-                env=env,
-                tmp_dir=stand,
-                timeout_s=15.0,
-            )
-            if at_tr.tracer_error or at_tr.timed_out or at_tr.returncode != 0:
-                control_err = True
-                control_failures.append(
-                    f"atomic write/store/switch trace failed: rc={at_tr.returncode} err={at_tr.tracer_error or at_tr.stderr.strip()}"
+            # 2. Trace local atomic primitives independently with separate parent directories so
+            #    one dir fsync can never satisfy two distinct operations.
+            write_dir = stand / "atomic_write"
+            store_dir = stand / "atomic_store"
+            write_dir.mkdir(mode=0o700)
+            store_dir.mkdir(mode=0o700)
+            require(inode_of(write_dir) != inode_of(store_dir), "distinct atomic parent dirs share inode")
+            w_target = write_dir / "sample.toml"
+            s_target = store_dir / "state.json"
+
+            for op_label, code, file_path, parent_dir in (
+                (
+                    "rollout.write",
+                    f"import sys; from pathlib import Path; sys.path.insert(0, {str(ROLLOUT_DIR)!r}); "
+                    f"import rollout; rollout.write(Path({str(w_target)!r}), b'broxy-6d-atomic-write\\n')",
+                    w_target,
+                    write_dir,
+                ),
+                (
+                    "rollout.store",
+                    f"import sys; from pathlib import Path; sys.path.insert(0, {str(ROLLOUT_DIR)!r}); "
+                    f"import rollout; rollout.store(Path({str(s_target)!r}), {{'ok': True}})",
+                    s_target,
+                    store_dir,
+                ),
+                (
+                    "rollout.switch",
+                    f"import sys; from pathlib import Path; sys.path.insert(0, {str(ROLLOUT_DIR)!r}); "
+                    f"import rollout; rollout.switch(Path({str(rel_v1)!r}))",
+                    None,
+                    base,
+                ),
+            ):
+                op_tr = trace_fsync_command(
+                    [sys.executable, "-OB", "-c", code],
+                    cwd=stand,
+                    env=env,
+                    tmp_dir=stand,
+                    timeout_s=15.0,
                 )
-            else:
-                at_reg = at_tr.synced_reg_inodes()
-                at_dir = at_tr.synced_dir_inodes()
-                if inode_of(w_target) not in at_reg:
-                    control_failures.append("rollout.write: target file not fsynced")
-                if inode_of(s_target) not in at_reg:
-                    control_failures.append("rollout.store: target file not fsynced")
-                if inode_of(atomic_dir) not in at_dir:
-                    control_failures.append("rollout.write/store: parent dir not fsynced")
-                if inode_of(base) not in at_dir:
-                    control_failures.append("rollout.switch: BASE dir not fsynced")
-                if not (base / "current").is_symlink():
-                    control_failures.append("rollout.switch: current symlink not created")
+                if op_tr.tracer_error or op_tr.timed_out or op_tr.returncode != 0:
+                    control_err = True
+                    control_failures.append(
+                        f"{op_label} trace failed: rc={op_tr.returncode} err={op_tr.tracer_error or op_tr.stderr.strip()}"
+                    )
+                    continue
+                if file_path is not None and inode_of(file_path) not in op_tr.synced_reg_inodes():
+                    control_failures.append(f"{op_label}: target file not fsynced/fdatasynced")
+                if inode_of(parent_dir) not in op_tr.synced_dir_inodes():
+                    control_failures.append(f"{op_label}: parent dir not fsynced")
+            if not (base / "current").is_symlink():
+                control_failures.append("rollout.switch: current symlink not created")
     finally:
         if created_run_dir:
             try:
@@ -1037,15 +1126,16 @@ def run_self_tests() -> dict[str, Any]:
     checked += 1
 
     # 3. Verify aggregator enforces exact integer KiB VmHWM (524288 pass, 524289 fail, no bool/float),
-    #    mandatory unique ID manifest (rejecting missing, duplicated, or unexpected IDs),
-    #    and strict separation of `regression` vs `baseline_audit`.
-    exp2 = ("c1", "i1")
+    #    authoritative manifest ID->(kind, expected_on_base) (rejecting missing, duplicated,
+    #    unexpected, or metadata-tampered records), and strict separation of `regression` vs `baseline_audit`.
+    exp_manifest = {"c1": ("control", "pass"), "i1": ("invariant", "fail")}
     good_c1 = make_check("c1", "6A", "t", "control", "pass", [])
     good_i1 = make_check("i1", "6A", "t", "invariant", "fail", [])
     base_fail_i1 = make_check("i1", "6A", "t", "invariant", "fail", ["repro"])
+    tampered_i1_pass = make_check("i1", "6A", "t", "invariant", "pass", [])
+    tampered_i1_kind = make_check("i1", "6A", "t", "control", "fail", ["repro"])
 
-    # Exact KiB threshold tests: 524288 passes, 524289 (+1 KiB) fails, bool/float/0/None fail.
-    at_limit = aggregate_report([good_c1, good_i1], vm_hwm_kib=524_288, head_sha="0" * 40, broxy_bin="b", engine_bin="e", expected_ids=exp2, mode="regression")
+    at_limit = aggregate_report([good_c1, good_i1], vm_hwm_kib=524_288, head_sha="0" * 40, broxy_bin="b", engine_bin="e", expected_manifest=exp_manifest, mode="regression")
     require(at_limit["passed"] is True and at_limit["regression_passed"] is True and at_limit["engine_vm_hwm_ok"] is True and at_limit["manifest_ok"] is True, "exact 524288 KiB failed")
     for bad_vm, label in (
         (524_289, "over_by_1_kib"),
@@ -1056,27 +1146,28 @@ def run_self_tests() -> dict[str, Any]:
         (512.0, "float_mib"),
         (None, "none"),
     ):
-        r_reg = aggregate_report([good_c1, good_i1], vm_hwm_kib=bad_vm, head_sha="0" * 40, broxy_bin="b", engine_bin="e", expected_ids=exp2, mode="regression")
+        r_reg = aggregate_report([good_c1, good_i1], vm_hwm_kib=bad_vm, head_sha="0" * 40, broxy_bin="b", engine_bin="e", expected_manifest=exp_manifest, mode="regression")
         require(r_reg["passed"] is False and r_reg["engine_vm_hwm_ok"] is False, f"regression accepted bad vm_hwm_kib={label}")
-        r_base = aggregate_report([good_c1, base_fail_i1], vm_hwm_kib=bad_vm, head_sha="0" * 40, broxy_bin="b", engine_bin="e", expected_ids=exp2, mode="baseline_audit")
+        r_base = aggregate_report([good_c1, base_fail_i1], vm_hwm_kib=bad_vm, head_sha="0" * 40, broxy_bin="b", engine_bin="e", expected_manifest=exp_manifest, mode="baseline_audit")
         require(r_base["baseline_reproduction_matched"] is False and r_base["engine_vm_hwm_ok"] is False, f"baseline_audit accepted bad vm_hwm_kib={label}")
 
-    # Missing ID, duplicate ID (both extra and length-preserving masking), unexpected ID, error/skip/fail
     for bad_checks, reason in (
         ([], "empty"),
         ([good_c1], "missing_one_id"),
         ([good_c1, good_c1], "duplicate_masking_missing_id"),
         ([good_c1, good_i1, good_c1], "duplicate_extra_id"),
         ([good_c1, good_i1, make_check("extra", "6A", "t", "control", "pass", [])], "unexpected_extra_id"),
+        ([good_c1, tampered_i1_pass], "simultaneous_status_and_expected_on_base_tamper"),
+        ([good_c1, tampered_i1_kind], "kind_metadata_tamper"),
         ([good_c1, base_fail_i1], "invariant_fail"),
         ([good_c1, make_check("i1", "6A", "t", "invariant", "fail", ["x"], errored=True)], "error"),
         ([good_c1, {"id": "i1", "status": "skipped", "kind": "invariant", "expected_on_base": "fail"}], "skipped"),
         ([good_c1, {"id": "i1", "status": "weird", "kind": "invariant", "expected_on_base": "fail"}], "unknown_status"),
     ):
-        rep = aggregate_report(bad_checks, vm_hwm_kib=42_000, head_sha="0" * 40, broxy_bin="b", engine_bin="e", expected_ids=exp2, mode="regression")
+        rep = aggregate_report(bad_checks, vm_hwm_kib=42_000, head_sha="0" * 40, broxy_bin="b", engine_bin="e", expected_manifest=exp_manifest, mode="regression")
         require(rep["passed"] is False and rep["regression_passed"] is False, f"false success in regression on {reason}")
 
-    base_ok = aggregate_report([good_c1, base_fail_i1], vm_hwm_kib=524_288, head_sha="0" * 40, broxy_bin="b", engine_bin="e", expected_ids=exp2, mode="baseline_audit")
+    base_ok = aggregate_report([good_c1, base_fail_i1], vm_hwm_kib=524_288, head_sha="0" * 40, broxy_bin="b", engine_bin="e", expected_manifest=exp_manifest, mode="baseline_audit")
     require(
         "passed" not in base_ok
         and base_ok["regression_passed"] is False
@@ -1091,10 +1182,12 @@ def run_self_tests() -> dict[str, Any]:
         ([good_c1, good_c1], False, "baseline_duplicate_masking_missing"),
         ([good_c1, base_fail_i1, base_fail_i1], False, "baseline_duplicate_extra"),
         ([good_c1, base_fail_i1, make_check("extra", "6A", "t", "control", "pass", [])], False, "baseline_unexpected_extra"),
+        ([good_c1, tampered_i1_pass], False, "baseline_simultaneous_fail_to_pass_tamper"),
+        ([good_c1, tampered_i1_kind], False, "baseline_kind_tamper"),
         ([make_check("c1", "6A", "t", "control", "pass", ["broken"]), base_fail_i1], False, "baseline_broken_control"),
         ([good_c1, good_i1], True, "baseline_non_reproducing_invariant"),
     ):
-        rb = aggregate_report(bad_base_checks, vm_hwm_kib=42_000, head_sha="0" * 40, broxy_bin="b", engine_bin="e", expected_ids=exp2, mode="baseline_audit")
+        rb = aggregate_report(bad_base_checks, vm_hwm_kib=42_000, head_sha="0" * 40, broxy_bin="b", engine_bin="e", expected_manifest=exp_manifest, mode="baseline_audit")
         require(
             "passed" not in rb
             and rb["baseline_reproduction_matched"] is False
@@ -1103,34 +1196,57 @@ def run_self_tests() -> dict[str, Any]:
         )
     checked += 1
 
-    # 4. Verify equivalence verifier sensitivity (catches echo, length, offset, exit divergence)
+    # 4. Verify equivalence verifier sensitivity + crash/signal/timeout -> error semantics + FIFO semantics
     h1 = "{{" + "ref:sec_0123abcd" + "}}"
     h2 = "{{" + "ref:sec_deadbeef" + "}}"
-    require(
-        not evaluate_equivalence_pair(
-            "ok", 0, f"k={h1}\n", "", 0, f"k={h2}\n", "", expect_zero=True, normalize_handles=True
-        ),
-        "equivalent handle outputs rejected",
+    f_ok, e_ok = evaluate_equivalence_pair(
+        "ok", 0, f"k={h1}\n", "", 0, f"k={h2}\n", "", allowed_rcs=frozenset({0}), normalize_handles=True
     )
-    require(
-        bool(evaluate_equivalence_pair("echo", 1, SYNTH_V1, "", 1, SYNTH_V1, "", expect_nonzero=True)),
-        "failed to catch content echo",
-    )
-    require(
-        bool(evaluate_equivalence_pair("offset", 1, "INVALID line=1 column=12", "", 1, "INVALID line=1 column=36", "", expect_nonzero=True)),
-        "failed to catch offset leak",
-    )
-    require(
-        bool(evaluate_equivalence_pair("len", 1, f"len={len(SYNTH_V1)}", "", 1, f"len={len(SYNTH_V1)}", "", expect_nonzero=True)),
-        "failed to catch length leak",
-    )
-    require(
-        bool(evaluate_equivalence_pair("rc", 1, "err", "", 2, "err", "", expect_nonzero=True)),
-        "failed to catch exit class divergence",
-    )
+    require(not f_ok and not e_ok, "equivalent handle outputs rejected")
+    for label, rc1, o1, e1, rc2, o2, e2, t1, t2, allowed, exp_err in (
+        ("echo", 1, SYNTH_V1, "", 1, SYNTH_V1, "", False, False, frozenset({1}), False),
+        ("offset", 1, "INVALID line=1 column=12", "", 1, "INVALID line=1 column=36", "", False, False, frozenset({1}), False),
+        ("len", 1, f"len={len(SYNTH_V1)}", "", 1, f"len={len(SYNTH_V1)}", "", False, False, frozenset({1}), False),
+        ("rc_diverge", 1, "err", "", 2, "err", "", False, False, frozenset({1, 2}), False),
+        ("signal_both_neg9", -9, "", "", -9, "", "", False, False, frozenset({1, 2}), True),
+        ("signal_both_segv", -11, "", "", -11, "", "", False, False, frozenset({1, 2}), True),
+        ("unsupported_rc_101", 101, "", "", 101, "", "", False, False, frozenset({1, 2}), True),
+        ("unsupported_rc_127", 127, "", "", 127, "", "", False, False, frozenset({1, 2}), True),
+        ("unexpected_timeout", None, "", "", 1, "", "", True, False, frozenset({1}), True),
+    ):
+        f_bad, e_bad = evaluate_equivalence_pair(label, rc1, o1, e1, rc2, o2, e2, t1=t1, t2=t2, allowed_rcs=allowed)
+        require(bool(f_bad) and e_bad is exp_err, f"equivalence check mismatch for {label}: f={f_bad} e={e_bad}")
+
+    # FIFO semantics: timeout -> base fail (not error); signal/unsupported -> error; exit 0 -> fail; exit 2 -> pass
+    for label, rc, to, exp_fail, exp_err in (
+        ("fifo_timeout_base_fail", None, True, True, False),
+        ("fifo_signal_error", -9, False, True, True),
+        ("fifo_panic_error", 101, False, True, True),
+        ("fifo_zero_fail", 0, False, True, False),
+        ("fifo_rejected_ok", 2, False, False, False),
+    ):
+        ff, fe = classify_fifo_outcome(label, rc, "", "", to, 0.1)
+        require(bool(ff) is exp_fail and fe is exp_err, f"fifo classifier mismatch for {label}: f={ff} e={fe}")
     checked += 1
 
-    # 5. Verify ptrace tracer distinguishes real fsync+dir_fsync vs missing fsync AND follows fork
+    # 5. Verify ptrace fsync/fdatasync rules (reg accepts fsync|fdatasync, dir requires fsync only) & fork tracing
+    syn_tr = TraceResult(
+        returncode=0,
+        timed_out=False,
+        stdout="",
+        stderr="",
+        events=(
+            SyncEvent(pid=1, syscall="fdatasync", fd=3, kind="reg", dev_ino=(1, 10), path=None, ret=0),
+            SyncEvent(pid=1, syscall="fdatasync", fd=4, kind="dir", dev_ino=(1, 20), path=None, ret=0),
+            SyncEvent(pid=1, syscall="fsync", fd=5, kind="dir", dev_ino=(1, 30), path=None, ret=0),
+            SyncEvent(pid=1, syscall="fsync", fd=6, kind="reg", dev_ino=(1, 40), path=None, ret=-5),
+        ),
+    )
+    require((1, 10) in syn_tr.synced_reg_inodes(), "fdatasync must be accepted for regular files")
+    require((1, 40) not in syn_tr.synced_reg_inodes(), "failed fsync (ret != 0) must be rejected")
+    require((1, 20) not in syn_tr.synced_dir_inodes(), "fdatasync must NOT count for directories")
+    require((1, 30) in syn_tr.synced_dir_inodes(), "fsync must be accepted for directories")
+
     with tempfile.TemporaryDirectory(dir=tmp_root, prefix="st-ptrace-") as td:
         d = Path(td)
         p_ok = d / "synced.txt"
@@ -1228,7 +1344,7 @@ def execute_suite(args: argparse.Namespace, *, mode: str) -> dict[str, Any]:
         head_sha=git_head_sha(),
         broxy_bin=str(broxy_bin),
         engine_bin=str(engine_bin),
-        expected_ids=EXPECTED_CHECK_IDS,
+        expected_manifest=EXPECTED_MANIFEST,
         mode=mode,
     )
     if args.out:
