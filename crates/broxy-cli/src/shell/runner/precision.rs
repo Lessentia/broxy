@@ -229,7 +229,8 @@ pub(super) fn run_validate(
     format: &str,
     path: Option<&Path>,
 ) -> Result<ExitCode, String> {
-    let kind = FormatKind::parse(format).map_err(|err| err.to_string())?;
+    let kind = FormatKind::parse(format)
+        .map_err(|_| "unknown validation format (expected json|yaml|toml|sql)".to_owned())?;
     let bytes = match path {
         Some(p) => read_agent_file(p, MAX_TEXT_INPUT_BYTES)?,
         None => read_bounded(io::stdin(), MAX_TEXT_INPUT_BYTES)

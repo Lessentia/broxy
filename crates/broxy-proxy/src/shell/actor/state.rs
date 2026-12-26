@@ -10,7 +10,7 @@ fn presented(result: Result<broxy_logzoom::RawSlice, LogZoomError>) -> IpcRespon
             notice: slice.truncation_notice,
             omitted_lines: 0,
         },
-        Err(error) => ipc_error_coded(log_error_code(&error), log_error(error)),
+        Err(error) => ipc_error_coded(log_error_code(&error), log_error(&error)),
     }
 }
 
@@ -89,7 +89,7 @@ impl ActorState {
                 .slice_at(&handle, start, end, now)
             {
                 Ok(text) => IpcResponse::Text { text },
-                Err(error) => ipc_error_coded(log_error_code(&error), log_error(error)),
+                Err(error) => ipc_error_coded(log_error_code(&error), log_error(&error)),
             },
             IpcRequest::LogSliceRaw { handle, start, end } =>
                 presented(self.logs.slice_raw_at(&handle, start, end, now)),
@@ -128,7 +128,7 @@ impl ActorState {
             IpcRequest::CaptureAbort { capture_id } => self.capture_abort(&capture_id),
             IpcRequest::LogTriage { handle } => match self.logs.triage_at(&handle, now) {
                 Ok(text) => IpcResponse::Text { text },
-                Err(error) => ipc_error_coded(log_error_code(&error), log_error(error)),
+                Err(error) => ipc_error_coded(log_error_code(&error), log_error(&error)),
             },
             IpcRequest::LogGrep { handle, pattern, max_matches } => {
                 self.grep_log(&handle, &pattern, max_matches, now, false)
@@ -157,7 +157,7 @@ impl ActorState {
                 hits: hits.into_iter().map(|h| IpcGrepHit { line_number: h.line_number, text: h.text }).collect(),
                 notice,
             },
-            Err(error) => ipc_error_coded(log_error_code(&error), log_error(error)),
+            Err(error) => ipc_error_coded(log_error_code(&error), log_error(&error)),
         }
     }
 

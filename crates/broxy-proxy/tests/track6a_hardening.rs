@@ -12,9 +12,9 @@ use broxy_proxy::domain::ru_guard::{
 };
 use broxy_proxy::{
     ChunkedDecoder, ContourToggle, DROPPED_FREE_TEXT_MARKER, FreeTextGuardMode, HttpRequest,
-    HttpResponseHead, IpcServer, ParsedUpstream, ProxyConfig, ProxyError, ProxyRuntimeOptions,
-    ProxyServer, RuEgressPolicy, RuGuardActor, RuGuardConfig, Scheme, SessionDaemon,
-    SessionTokenAliaser, SseMode, SseStreamProcessor,
+    HttpResponseHead, IpcErrorCode, IpcRequest, IpcResponse, IpcServer, ParsedUpstream,
+    ProxyConfig, ProxyError, ProxyRuntimeOptions, ProxyServer, RuEgressPolicy, RuGuardActor,
+    RuGuardConfig, Scheme, SessionDaemon, SessionTokenAliaser, SseMode, SseStreamProcessor,
 };
 use broxy_ru_pii::{RuEntityKind, SafeFieldReason};
 use broxy_scanner::{RehydratePolicy, ScanPolicy, ScannerEngine};
@@ -168,6 +168,28 @@ fn item1_unclosed_ref_x_does_not_armour_rest_of_stream_or_swallow_secrets() -> T
         ranges,
         vec![expected_start..expected_start + valid_handle.len()],
         "only the genuine closed handle may be locked"
+    );
+
+    // 2b. Closed opaque placeholders (used by gate2d reverify) retain edit locks while
+    //     NOT granting scanner/StrictDrop bypass permission.
+    let opaque_at = concat!("тайна {{ref:", "opaque@P1}} после");
+    let opaque_at_span = concat!("{{ref:", "opaque@P1}}");
+    let oa_start = opaque_at.find(opaque_at_span).ok_or("opaque@P1")?;
+    assert!(
+        armored_ranges(opaque_at).contains(&(oa_start..oa_start + opaque_at_span.len())),
+        "closed opaque {{{{ref:opaque@P1}}}} must remain edit-locked"
+    );
+    let opaque_dot = concat!("тайна {{ref:", "opaque. продолжение}} после");
+    let opaque_dot_span = concat!("{{ref:", "opaque. продолжение}}");
+    let od_start = opaque_dot.find(opaque_dot_span).ok_or("opaque dot")?;
+    assert_eq!(
+        armored_ranges(opaque_dot),
+        vec![od_start..od_start + opaque_dot_span.len()],
+        "closed opaque placeholder with space/period must remain edit-locked"
+    );
+    assert!(
+        !is_strict_drop_safe_structured(opaque_dot_span),
+        "edit lock must not permit opaque non-vault ref to bypass StrictDrop"
     );
 
     // 3. StrictDrop `is_strict_drop_safe_structured` must NEVER swallow secret text
@@ -743,20 +765,80 @@ fn item7_proxy_http_and_ipc_errors_are_static_without_echo_lengths_or_offsets() 
     );
     proxy2.shutdown();
 
-    // 3. Live IPC server malformed JSON must not echo input, line, or column.
+    // 3. Live IPC server malformed JSON and LogZoom errors must not echo input or coordinates.
     let tmp = TestTempDir::new("ipc")?;
     let ipc_sock = tmp.path().join("ipc.sock");
     let ipc = IpcServer::bind(ipc_sock.clone(), daemon.client())?;
-    let mut u = UnixStream::connect(&ipc_sock)?;
-    u.write_all(b"{\"CANARY_IPC\": broken}\n")?;
-    u.flush()?;
-    let mut ipc_reply = String::new();
-    BufReader::new(u).read_line(&mut ipc_reply)?;
+    let send_ipc = |payload: &str| -> Result<String, Box<dyn Error>> {
+        let mut u = UnixStream::connect(&ipc_sock)?;
+        u.write_all(payload.as_bytes())?;
+        u.write_all(b"\n")?;
+        u.flush()?;
+        let mut reply = String::new();
+        BufReader::new(u).read_line(&mut reply)?;
+        Ok(reply)
+    };
+    let ipc_reply = send_ipc("{\"CANARY_IPC\": broken}")?;
     assert!(
         !ipc_reply.contains("CANARY_IPC")
             && !ipc_reply.contains("line")
             && !ipc_reply.contains("column"),
         "{ipc_reply}"
+    );
+
+    let ingest_reply: Value = serde_json::from_str(&send_ipc(
+        &json!({"op": "log_ingest", "raw": "alpha\nbeta\ngamma\n"}).to_string(),
+    )?)?;
+    let log_handle = ingest_reply["handle"]
+        .as_str()
+        .ok_or("expected ingested log handle")?;
+
+    // LogSlice invalid range via actor state (`state.rs:92`) must stay static without `777`/`333`.
+    let actor_range = daemon.client().handle_ipc(IpcRequest::LogSlice {
+        handle: log_handle.to_owned(),
+        start: 777,
+        end: 333,
+    })?;
+    match actor_range {
+        IpcResponse::Error {
+            message,
+            code: Some(IpcErrorCode::InvalidRequest),
+        } => {
+            assert_eq!(message, "invalid 1-based line range");
+            assert!(!message.contains("777") && !message.contains("333"));
+        }
+        other => return Err(format!("expected static InvalidRange error, got {other:?}").into()),
+    }
+
+    // Wire LogSlice invalid range also stays static without echoing `777`/`333`.
+    let range_reply = send_ipc(
+        &json!({"op": "log_slice", "handle": log_handle, "start": 777, "end": 333}).to_string(),
+    )?;
+    assert!(
+        !range_reply.contains("777") && !range_reply.contains("333"),
+        "wire LogSlice range error leaked coordinates: {range_reply}"
+    );
+
+    // LogGrep invalid regex must stay static without echoing pattern or regex coordinates.
+    let grep_reply = send_ipc(
+        &json!({"op": "log_grep", "handle": log_handle, "pattern": "[CANARY_REGEX_BAD", "max_matches": 5}).to_string(),
+    )?;
+    assert!(
+        grep_reply.contains("invalid grep pattern")
+            && !grep_reply.contains("CANARY_REGEX_BAD")
+            && !grep_reply.contains("column")
+            && !grep_reply.contains("line"),
+        "LogGrep pattern error leaked input/coordinates: {grep_reply}"
+    );
+
+    // Missing log handle stays static without echoing handle ID.
+    let missing_handle = concat!("{{ref:", "log_deadbeef}}");
+    let missing_reply = send_ipc(
+        &json!({"op": "log_triage", "handle": missing_handle}).to_string(),
+    )?;
+    assert!(
+        missing_reply.contains("log reference not found") && !missing_reply.contains("deadbeef"),
+        "LogTriage missing handle leaked id: {missing_reply}"
     );
     ipc.shutdown();
     daemon.shutdown();

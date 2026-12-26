@@ -24,7 +24,7 @@ use crate::domain::args::ContourArgs;
 pub fn run(terminal: &mut dyn Terminal, args: ContourArgs) -> Outcome {
     let cfg = load_config(args.config_path.as_deref(), None)?;
     let ru_cfg = &cfg.compliance.ru_152fz;
-    let sink_id = SinkId::parse(&args.sink)?;
+    let sink_id = SinkId::parse(&args.sink).map_err(|_| "invalid sink identifier")?;
     // P0-06: Validate CLI --sink against policy-owner authorized_sinks allowlist.
     if ru_cfg.enabled.is_on() && !ru_cfg.authorized_sinks.iter().any(|s| s == &args.sink) {
         return Err(

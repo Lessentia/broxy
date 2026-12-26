@@ -230,11 +230,14 @@ fn comment_aware_stop(token: Token, text: &str) -> Option<usize> {
             return Some(i);
         }
         let rest = bytes.get(i..).unwrap_or(&[]);
-        if rest.starts_with(b"/*")
-            || rest.starts_with(b"*/")
-            || rest.starts_with(b"-->")
-            || (rest.starts_with(b"//")
-                && i.checked_sub(1).and_then(|p| bytes.get(p)) != Some(&b':'))
+        if rest.starts_with(b"/*") || rest.starts_with(b"*/") || rest.starts_with(b"-->") {
+            return Some(i);
+        }
+        // RFC 6750 Bearer grammar permits `/` (including `//` inside base64 tokens);
+        // only stop on `//` line comments for Bare values outside `://` schemes.
+        if token == Token::Bare
+            && rest.starts_with(b"//")
+            && i.checked_sub(1).and_then(|p| bytes.get(p)) != Some(&b':')
         {
             return Some(i);
         }

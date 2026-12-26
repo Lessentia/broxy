@@ -301,6 +301,103 @@ cmp "$stand/original-drop" "$drop"
 rm -f "$stand/sigterm-ready" "$stand/sigterm.err"
 echo 'PASS SIGTERM during apply rolled back atomically with no stuck applying phase'
 
+# Track 6A: Real SIGTERM right at the final store(STATE, active) commit boundary
+# (both before store() entry and at os.fsync right before os.replace) MUST roll back all 3 files + link and exit 143
+for sig_point in before-store before-replace; do
+    sig_rc=0
+    uv run --offline --no-project --no-cache --no-python-downloads python3 -OB - "$kit/rollout.py" "$sig_point" \
+        >"$stand/sigterm-active.out" 2>"$stand/sigterm-active.err" <<'PY' || sig_rc=$?
+import importlib.util, os, pathlib, signal, sys, tempfile, types
+
+rollout_path, mode = sys.argv[1], sys.argv[2]
+with tempfile.TemporaryDirectory(prefix="broxy-sigterm-active-") as tmp:
+    t = pathlib.Path(tmp)
+    home = t / "home"; xdg_run = t / "run"; xdg_cfg = t / "cfg"
+    for d in (home, xdg_run, xdg_cfg):
+        d.mkdir(mode=0o700)
+    os.environ["HOME"] = str(home)
+    os.environ["XDG_RUNTIME_DIR"] = str(xdg_run)
+    os.environ["XDG_CONFIG_HOME"] = str(xdg_cfg)
+
+    spec = importlib.util.spec_from_file_location("rollout_active_test", rollout_path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    (mod.RELEASES / "v1").mkdir(parents=True)
+    (mod.RELEASES / "v2").mkdir(parents=True)
+    mod.LINK.symlink_to("releases/v1")
+    originals = {}
+    for key, path in mod.TARGETS.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data = b'profile = "strict"\n' if key == "broxy.toml" else f"# original-{key}\n".encode()
+        path.write_bytes(data)
+        originals[key] = data
+
+    mod.verify = lambda name: None
+    mod.render = lambda kit, old, sock, prof: b'profile = "dev"\n'
+    mod.ctl = lambda *a: ""
+    mod.prop = lambda unit, key: (
+        str(mod.TARGETS[mod.UNIT]) if key == "FragmentPath" else
+        "" if key == "DropInPaths" else
+        "active" if key == "ActiveState" else "loaded"
+    )
+    mod.active = lambda unit: True
+    mod.ready = lambda: 12345
+    mod.verify_restored_gate2 = lambda sock, pid=None: None
+
+    if mode == "before-store":
+        orig_store = mod.store
+        def hook_store(path, data):
+            if path == mod.STATE and data.get("phase") == "active":
+                os.kill(os.getpid(), signal.SIGTERM)
+            return orig_store(path, data)
+        mod.store = hook_store
+    elif mode == "before-replace":
+        orig_fsync = os.fsync
+        armed = [False]
+        orig_store = mod.store
+        def hook_store(path, data):
+            if path == mod.STATE and data.get("phase") == "active":
+                armed[0] = True
+            try:
+                return orig_store(path, data)
+            finally:
+                armed[0] = False
+        def hook_fsync(fd):
+            res = orig_fsync(fd)
+            if armed[0]:
+                armed[0] = False
+                os.kill(os.getpid(), signal.SIGTERM)
+            return res
+        mod.store = hook_store
+        os.fsync = hook_fsync
+
+    args = types.SimpleNamespace(version="v2", profile="sovereign-local")
+    try:
+        mod.apply(args, None)
+    except mod.RolloutTerminated as error:
+        if not mod.LINK.is_symlink() or os.readlink(mod.LINK) != "releases/v1":
+            sys.exit(f"link not restored after {mode}: {os.readlink(mod.LINK) if mod.LINK.is_symlink() else None}")
+        if mod.STATE.exists():
+            sys.exit(f"state not cleared after {mode}: {mod.STATE.read_text()}")
+        for key, path in mod.TARGETS.items():
+            if path.read_bytes() != originals[key]:
+                sys.exit(f"target {key} not restored after {mode}")
+        leftovers = [p.name for p in mod.BASE.iterdir() if p.name.startswith("tmp")]
+        if leftovers:
+            sys.exit(f"temp files leaked after {mode}: {leftovers}")
+        print(f"rollout interrupted: {error}", file=sys.stderr)
+        sys.exit(128 + signal.SIGTERM)
+    sys.exit(f"apply unexpectedly succeeded under SIGTERM ({mode})")
+PY
+    [[ $sig_rc -eq 143 ]]
+    ! grep -Fq 'apply v2 OK' "$stand/sigterm-active.out"
+    grep -Fq 'apply failed, restoring verified snapshot' "$stand/sigterm-active.err"
+    grep -Fq 'rollout interrupted: received SIGTERM during apply' "$stand/sigterm-active.err"
+done
+rm -f "$stand/sigterm-active.out" "$stand/sigterm-active.err"
+echo 'PASS SIGTERM at active state commit boundary rolled back all 3 files + link and exited 143'
+
 # --- Wave 4 GC drill: 5 releases, pinned active + previous_release, fail-closed checks, post-gc rollback ---
 stage v4
 stage v5

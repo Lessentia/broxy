@@ -318,6 +318,35 @@ fn item7_cli_and_config_errors_are_static_without_input_echo_or_offsets() -> Tes
         run_err.contains("non-UTF-8") && !run_err.contains("offset") && run_err.contains("status 9"),
         "unexpected run non-UTF-8 stderr: {run_err}"
     );
+
+    // 6. `broxy contour serve --sink <invalid>` must not echo raw sink input.
+    let bad_sink = broxy_cmd(tmp.path())
+        .args([
+            "contour",
+            "serve",
+            "--upstream",
+            "http://127.0.0.1:8000",
+            "--sink",
+            "CANARY_SINK_BAD!",
+        ])
+        .output()?;
+    assert_eq!(bad_sink.status.code(), Some(2));
+    let sink_err = String::from_utf8_lossy(&bad_sink.stderr);
+    assert!(
+        sink_err.contains("invalid sink identifier") && !sink_err.contains("CANARY_SINK_BAD"),
+        "contour --sink error leaked input: {sink_err}"
+    );
+
+    // 7. `broxy validate <unknown_format>` must not echo raw format name.
+    let bad_fmt = broxy_cmd(tmp.path())
+        .args(["validate", "CANARY_FMT_XYZ"])
+        .output()?;
+    assert_eq!(bad_fmt.status.code(), Some(2));
+    let fmt_err = String::from_utf8_lossy(&bad_fmt.stderr);
+    assert!(
+        fmt_err.contains("unknown validation format") && !fmt_err.contains("CANARY_FMT_XYZ"),
+        "validate format error leaked input: {fmt_err}"
+    );
     Ok(())
 }
 

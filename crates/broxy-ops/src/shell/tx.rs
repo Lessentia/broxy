@@ -36,6 +36,14 @@ impl TxStore {
     /// Capture the final path component itself. Neither capture nor restoration
     /// resolves a symlink stored in that entry.
     pub fn snapshot(&self, target_path: &Path) -> Result<SnapshotMeta, OpsError> {
+        self.snapshot_with_manifest_sync(target_path, entry::sync_dir)
+    }
+
+    fn snapshot_with_manifest_sync(
+        &self,
+        target_path: &Path,
+        sync_manifest_parent: impl FnOnce(&Path) -> Result<(), OpsError>,
+    ) -> Result<SnapshotMeta, OpsError> {
         super::store::create_store(&self.root_dir)?;
         let _lock = self.acquire_manifest_lock()?;
         let target = std::path::absolute(target_path).map_err(|e| io_error(target_path, e))?;
@@ -55,13 +63,18 @@ impl TxStore {
             node,
         };
         manifest.snapshots.push(record.clone());
-        if let Err(err) = self.save_manifest(&manifest) {
-            if let FsNodeState::RegularFile { blob_name, .. } = &record.node {
-                let _removed = fs::remove_file(self.root_dir.join(blob_name));
+        match self.save_manifest_with_sync(&manifest, sync_manifest_parent) {
+            Ok(()) => Ok(record.into()),
+            Err(entry::PublishError::BeforePublish(err)) => {
+                if let FsNodeState::RegularFile { blob_name, .. } = &record.node {
+                    let _removed = fs::remove_file(self.root_dir.join(blob_name));
+                    let _synced = entry::sync_dir(&self.root_dir);
+                }
+                Err(err)
             }
-            return Err(err);
+            // Manifest rename already published `record` on disk; preserve its blob so rollback succeeds.
+            Err(entry::PublishError::AfterPublishSync(err)) => Err(err),
         }
-        Ok(record.into())
     }
 
     fn ensure_outside_store(&self, target: &Path) -> Result<PathBuf, OpsError> {
@@ -251,27 +264,40 @@ impl TxStore {
         }
     }
 
-    fn save_manifest(&self, manifest: &TxManifest) -> Result<(), OpsError> {
+    fn save_manifest_with_sync(
+        &self,
+        manifest: &TxManifest,
+        sync_parent: impl FnOnce(&Path) -> Result<(), OpsError>,
+    ) -> Result<(), entry::PublishError> {
         let path = self.root_dir.join("manifest.json");
-        entry::write_atomic(&path, 0o600, |file| {
-            let mut writer = BufWriter::new(file);
-            serde_json::to_writer_pretty(&mut writer, manifest).map_err(|e| {
-                if e.is_io() {
-                    io_error(&path, e)
-                } else {
-                    OpsError::CorruptManifest(e.to_string())
-                }
-            })?;
-            writer.flush().map_err(|e| io_error(&path, e))?;
-            let len = writer
-                .get_ref()
-                .metadata()
-                .map_err(|e| io_error(&path, e))?
-                .len();
-            check_manifest_size(&path, len)
-        })
+        entry::write_atomic_with_sync(
+            &path,
+            0o600,
+            |file| {
+                let mut writer = BufWriter::new(file);
+                serde_json::to_writer_pretty(&mut writer, manifest).map_err(|e| {
+                    if e.is_io() {
+                        io_error(&path, e)
+                    } else {
+                        OpsError::CorruptManifest(e.to_string())
+                    }
+                })?;
+                writer.flush().map_err(|e| io_error(&path, e))?;
+                let len = writer
+                    .get_ref()
+                    .metadata()
+                    .map_err(|e| io_error(&path, e))?
+                    .len();
+                check_manifest_size(&path, len)
+            },
+            sync_parent,
+        )
     }
 }
+
+#[cfg(test)]
+#[path = "tx_tests.rs"]
+mod tests;
 
 fn check_manifest_size(path: &Path, len: u64) -> Result<(), OpsError> {
     if usize::try_from(len).is_ok_and(|size| size <= MAX_MANIFEST_BYTES) {

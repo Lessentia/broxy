@@ -324,6 +324,39 @@ fn item4_non_latin_script_and_comment_exact_boundaries() -> TestResult {
         ("mySecretToken1234567890", Some(RefKind::Secret)),
         ("-->", None),
     ])?;
+    // RFC 6750 Bearer values allow `/` including `//` (e.g. base64 tokens), while real
+    // comment delimiters (`/*`, `*/`, `-->`, and space-separated `//`) still bound them.
+    let b64_slashes = concat!("abcdef123456", "//", "ghijkl789012");
+    verify_exact(&[
+        ("Authorization: Bearer ", None),
+        (b64_slashes, Some(RefKind::Secret)),
+        (" ok", None),
+    ])?;
+    verify_exact(&[
+        ("Bearer ", None),
+        (b64_slashes, Some(RefKind::Secret)),
+        (" ok", None),
+    ])?;
+    verify_exact(&[
+        ("/*Authorization: Bearer ", None),
+        ("mySecretToken1234567890", Some(RefKind::Secret)),
+        ("*/", None),
+    ])?;
+    verify_exact(&[
+        ("Authorization: Bearer ", None),
+        ("mySecretToken1234567890", Some(RefKind::Secret)),
+        ("/*comment*/", None),
+    ])?;
+    verify_exact(&[
+        ("Authorization: Bearer ", None),
+        ("mySecretToken1234567890", Some(RefKind::Secret)),
+        (" //comment\n", None),
+    ])?;
+    verify_exact(&[
+        ("//Authorization: Bearer ", None),
+        ("mySecretToken1234567890", Some(RefKind::Secret)),
+        ("\n", None),
+    ])?;
     verify_exact(&[
         ("<!--", None),
         (SK_PROJ, Some(RefKind::Secret)),
