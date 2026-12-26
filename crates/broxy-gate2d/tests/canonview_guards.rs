@@ -1878,89 +1878,56 @@ fn acceptance_wave_fixes_cover_word_boundaries_eponyms_settlements_catalogs_clau
 }
 
 #[test]
-#[ignore = "requires frozen R4 tokenizer.json and probes_multiethnic_1300.jsonl"]
-fn measure_rust_canonview_bpe_fertility_on_240_republic_probes()
--> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let tok_path = std::env::var("BROXY_R4_TOKENIZER").unwrap_or_else(|_| {
-        "/srv/agents/agent-home/.local/share/broxy/current/models/student/tokenizer.json".to_owned()
-    });
-    let probes_path = std::env::var("BROXY_PROBES_JSONL").unwrap_or_else(|_| {
-        "/srv/agents/agent-home/.t3-vint/projects/broxy/.broxy/ambitious-tests-20261225/test2_canonview_guards/probes_multiethnic_1300.jsonl".to_owned()
-    });
-    let mut tok = tokenizers::Tokenizer::from_file(&tok_path)?;
-    tok.with_truncation(None)?.with_padding(None);
-    let count_toks_and_splits =
-        |s: &str| -> Result<(usize, usize), Box<dyn std::error::Error + Send + Sync>> {
-        let enc = tok.encode(s, false)?;
-        let offs = enc.get_offsets();
-        let mut splits = 0usize;
-        for w in offs.windows(2) {
-            if let [a, b] = w
-                && b.0 < a.1
-            {
-                splits += 1;
+fn canonview_p0_p1_local_republic_roundtrip_preserves_utf8_byte_boundaries()
+-> Result<(), &'static str> {
+    let cases: [(&str, &[(&str, &str)]); 3] = [
+        (
+            "Запись: Әлфия Җәлилова и Ғәлиәхмәт Ҡаҙыров.",
+            &[
+                ("Алфия Жалилова", "Әлфия Җәлилова"),
+                ("Галиахмат Казыров", "Ғәлиәхмәт Ҡаҙыров"),
+            ],
+        ),
+        (
+            "Справка: Ӑнӑҫлӑ Ӗҫленӗ, Өксөкүлээх Үрүҥ, Өңгүр Үгер.",
+            &[
+                ("Анасла Еслене", "Ӑнӑҫлӑ Ӗҫленӗ"),
+                ("Оксокулээх Урун", "Өксөкүлээх Үрүҥ"),
+                ("Онгур Угер", "Өңгүр Үгер"),
+            ],
+        ),
+        (
+            "Контакт: Цæллагты Æхсар, ХӀажи ПӀатимат, И\u{00ad}вaн0в—Хайрулл1н.",
+            &[
+                ("Цаллагты Ахсар", "Цæллагты Æхсар"),
+                ("Хъажи Пъатимат", "ХӀажи ПӀатимат"),
+                ("Иванов-Хайруллин", "И\u{00ad}вaн0в—Хайрулл1н"),
+            ],
+        ),
+    ];
+    let lock_tok = concat!("{{", "ref:sec_a1b2}}");
+    for (raw_plain, pairs) in cases {
+        for (raw, expect_locks) in [
+            (raw_plain.to_owned(), false),
+            (format!("{raw_plain} @P1 {lock_tok}"), true),
+        ] {
+            let locks = broxy_proxy::domain::gate2_proto::armored_ranges(&raw);
+            assert_eq!(!locks.is_empty(), expect_locks);
+            let view = normalize_p0_p1(&raw, &locks)?;
+            for &(projected, expected_orig) in pairs {
+                let start = view.text().find(projected).ok_or("missing projected republic span")?;
+                let end = start + projected.len();
+                assert!(view.text().is_char_boundary(start) && view.text().is_char_boundary(end));
+                let orig = view.original(start..end)?;
+                assert!(raw.is_char_boundary(orig.start) && raw.is_char_boundary(orig.end));
+                assert_eq!(raw.get(orig), Some(expected_orig));
             }
-        }
-        Ok((enc.len(), splits))
-    };
-    let mut docs = 0usize;
-    let mut words = 0usize;
-    let mut tok_raw = 0usize;
-    let mut tok_p1 = 0usize;
-    let mut split_raw = 0usize;
-    let mut split_p1 = 0usize;
-    let mut doc_raw = 0usize;
-    let mut doc_p1 = 0usize;
-    for line in std::fs::read_to_string(&probes_path)?.lines() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        let val: serde_json::Value = serde_json::from_str(line)?;
-        if val.get("is_republic_script").and_then(serde_json::Value::as_bool) != Some(true) {
-            continue;
-        }
-        docs += 1;
-        let text = val
-            .get("text")
-            .and_then(serde_json::Value::as_str)
-            .ok_or("missing text")?;
-        let view = normalize_p0_p1(text, &[])?;
-        doc_raw += count_toks_and_splits(text)?.0;
-        doc_p1 += count_toks_and_splits(view.text())?.0;
-        let target_raw = if let Some(arr) = val.get("gold_spans").and_then(serde_json::Value::as_array)
-            && !arr.is_empty()
-        {
-            arr.iter()
-                .filter_map(|g| g.get("substring").and_then(serde_json::Value::as_str))
-                .collect::<Vec<_>>()
-                .join(" ")
-        } else {
-            text.to_owned()
-        };
-        for w in target_raw.split(|c: char| !c.is_alphabetic() && !matches!(c, '-' | '‑' | '–')) {
-            if w.chars().count() < 2 {
-                continue;
+            for lock in &locks {
+                let slice = raw.get(lock.clone()).ok_or("lock slice")?;
+                let lpos = view.text().find(slice).ok_or("missing verbatim lock")?;
+                assert!(view.original(lpos..lpos + slice.len()).is_err());
             }
-            let w_p1 = normalize_p0_p1(w, &[])?;
-            let (tr, sr) = count_toks_and_splits(w)?;
-            let (tp, sp) = count_toks_and_splits(w_p1.text())?;
-            words += 1;
-            tok_raw += tr;
-            tok_p1 += tp;
-            split_raw += sr;
-            split_p1 += sp;
         }
     }
-    let fert_raw = f64::from(u32::try_from(tok_raw)?) / f64::from(u32::try_from(words.max(1))?);
-    let fert_p1 = f64::from(u32::try_from(tok_p1)?) / f64::from(u32::try_from(words.max(1))?);
-    let fert_red = 100.0 * (1.0 - fert_p1 / fert_raw);
-    let split_red = 100.0
-        * (1.0 - f64::from(u32::try_from(split_p1)?) / f64::from(u32::try_from(split_raw.max(1))?));
-    println!(
-        "rust_canonview_bpe: docs={docs} words={words} tok={tok_raw}->{tok_p1} fert={fert_raw:.3}->{fert_p1:.3} ({fert_red:.2}%) splits={split_raw}->{split_p1} ({split_red:.2}%) doc_tok={doc_raw}->{doc_p1}"
-    );
-    assert_eq!(docs, 240);
-    assert!(fert_red >= 30.0, "fertility reduction too low: {fert_red:.2}%");
-    assert!(split_red >= 70.0, "mid-UTF8 split reduction too low: {split_red:.2}%");
     Ok(())
 }
