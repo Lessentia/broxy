@@ -191,16 +191,16 @@ fn scan_standard_codes(text: &str, pii_cue: bool, out: &mut Vec<SafeNumericSpan>
                     p += legal_scanners::skip_inline_ws(text.get(p..).unwrap_or(""));
                 }
                 let body = text.get(p..).unwrap_or("");
-                let blen: usize = body
+                let raw_len: usize = body
                     .chars()
                     .take_while(|c| c.is_ascii_digit() || matches!(c, '.' | '-'))
                     .map(char::len_utf8)
                     .sum();
+                let trimmed = body.get(..raw_len).unwrap_or("").trim_end_matches('.');
+                let blen = trimmed.len();
                 if blen > 0
                     && is_word_right(body, blen)
-                    && body
-                        .get(..blen)
-                        .is_some_and(|s| is_valid_standard_code_body(code, s))
+                    && is_valid_standard_code_body(code, trimmed)
                 {
                     out.push(SafeNumericSpan {
                         kind: SafeNumericKind::RegulatoryReference,

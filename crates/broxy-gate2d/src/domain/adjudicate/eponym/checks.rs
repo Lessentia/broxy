@@ -27,7 +27,7 @@ const PRIVATE_RESIDENCE_STEMS: &[&str] = &[
     "доставит заказ по адресу",
 ];
 
-pub(super) const HODONYM_PREFIXES: &[&str] = &[
+const HODONYM_PREFIXES: &[&str] = &[
     "ул.",
     "улица",
     "пр.",
@@ -100,16 +100,25 @@ pub(super) fn consume_cap_run(
     {
         if count > 0
             && let Some(prev) = toks.get(cur - 1)
-            && gap_has_break(text, prev.end, tok.start)
+            && (prev.raw(text).ends_with('.') || gap_has_break(text, prev.end, tok.start))
         {
             break;
         }
-        if !is_cap_name_word(tok.raw(text)) {
+        let raw = tok.raw(text);
+        if !is_cap_name_word(raw) {
             break;
         }
-        end_byte = Some(tok.end);
+        let ends_sentence = raw.ends_with('.');
+        end_byte = Some(if ends_sentence {
+            tok.end.saturating_sub(1)
+        } else {
+            tok.end
+        });
         count += 1;
         cur += 1;
+        if ends_sentence {
+            break;
+        }
     }
     end_byte
 }
@@ -173,29 +182,32 @@ fn has_six_digit_postal(text: &str) -> bool {
     false
 }
 
-fn has_hodonym_bare_house_number(text: &str) -> bool {
-    let toks = tokenize_words(text);
-    for idx in 0..toks.len() {
-        let Some(head) = toks.get(idx) else {
-            continue;
-        };
-        if !HODONYM_PREFIXES.contains(&fold_ru(head.raw(text)).as_str()) {
-            continue;
-        }
-        let mut next_idx = idx + 1;
-        if let Some(t1) = toks.get(next_idx)
-            && !gap_has_break(text, head.end, t1.start)
-            && matches!(fold_ru(t1.raw(text)).as_str(), "им." | "имени")
-        {
-            next_idx += 1;
-        }
-        if let Some(end) = consume_cap_run(text, &toks, next_idx, 3)
-            && followed_by_bare_house_number(text, end)
-        {
-            return true;
-        }
+/// If `words[idx]` is a hodonym prefix (`ул.`, `пр.`, ...) optionally followed by `"им."`/`"имени"`,
+/// returns the index of the first street-name token after verifying no gap break.
+pub(super) fn hodonym_name_start(text: &str, words: &[WordTok], idx: usize) -> Option<usize> {
+    let head = words.get(idx)?;
+    if !HODONYM_PREFIXES.contains(&fold_ru(head.raw(text)).as_str()) {
+        return None;
     }
-    false
+    let mut name_start = idx + 1;
+    if let Some(after_head) = words.get(name_start)
+        && !gap_has_break(text, head.end, after_head.start)
+        && matches!(fold_ru(after_head.raw(text)).as_str(), "им." | "имени")
+    {
+        name_start += 1;
+    }
+    let first_name = words.get(name_start)?;
+    let prev_end = words.get(name_start - 1)?.end;
+    (!gap_has_break(text, prev_end, first_name.start)).then_some(name_start)
+}
+
+fn has_hodonym_bare_house_number(text: &str) -> bool {
+    let words = tokenize_words(text);
+    (0..words.len()).any(|idx| {
+        hodonym_name_start(text, &words, idx)
+            .and_then(|name_start| consume_cap_run(text, &words, name_start, 3))
+            .is_some_and(|end| followed_by_bare_house_number(text, end))
+    })
 }
 
 /// Returns `true` when `text` contains a concrete house/apartment/office number or 6-digit RF postal index.

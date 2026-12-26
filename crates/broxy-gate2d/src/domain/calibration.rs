@@ -249,24 +249,15 @@ fn is_clinical_pathology_head(word: &str) -> bool {
     let low = word.to_lowercase().replace('ё', "е");
     matches!(
         low.as_str(),
-        "фибрилляция"
-            | "фибрилляции"
-            | "аритмия"
-            | "аритмии"
-            | "гипертензия"
-            | "гипертензии"
-            | "тахикардия"
-            | "тахикардии"
-            | "брадикардия"
-            | "брадикардии"
-            | "пневмония"
-            | "пневмонии"
-            | "ишемия"
-            | "ишемии"
-            | "анемия"
-            | "анемии"
-            | "тромбоэмболия"
-            | "тромбоэмболии"
+        "фибрилляция" | "фибрилляции"
+            | "аритмия" | "аритмии"
+            | "гипертензия" | "гипертензии"
+            | "тахикардия" | "тахикардии"
+            | "брадикардия" | "брадикардии"
+            | "пневмония" | "пневмонии"
+            | "ишемия" | "ишемии"
+            | "анемия" | "анемии"
+            | "тромбоэмболия" | "тромбоэмболии"
     )
 }
 
@@ -290,6 +281,9 @@ pub fn decide_guarded_or_precision(
         && matches!(row.ctx.genre, Genre::Medical | Genre::Public | Genre::Code);
     let hits_non_personal = !concrete_address
         && hits.iter().all(|h| {
+            if h.kind == Kind::Patient && row.ctx.anchor != Anchor::Absent {
+                return false;
+            }
             !h.substring.contains(char::is_uppercase)
                 || h.substring
                     .split(|c: char| !c.is_alphabetic())

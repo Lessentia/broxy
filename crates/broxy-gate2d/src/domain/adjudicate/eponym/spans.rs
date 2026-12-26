@@ -2,12 +2,12 @@
 
 use super::super::docs::has_ru_identity_document;
 use super::checks::{
-    HODONYM_PREFIXES, consume_cap_run, followed_by_bare_house_number,
-    has_concrete_house_or_postal, has_private_residence_cue, is_admin_toponym_modifier,
+    consume_cap_run, followed_by_bare_house_number, has_concrete_house_or_postal,
+    has_private_residence_cue, hodonym_name_start, is_admin_toponym_modifier,
 };
 use super::{
-    PublicPlaceKind, PublicPlaceSpan, WordTok, fold_ru, gap_has_break, is_initial_tok,
-    tokenize_words,
+    PublicPlaceKind, PublicPlaceSpan, WordTok, fold_ru, gap_has_break, is_cap_name_word,
+    is_initial_tok, tokenize_words,
 };
 
 const VENUE_NOUNS: &[&str] = &[
@@ -23,24 +23,54 @@ const VENUE_NOUNS: &[&str] = &[
     "скверу", "сквером", "сквере",
 ];
 
-fn try_hodonym(text: &str, toks: &[WordTok], idx: usize) -> Option<PublicPlaceSpan> {
-    let head = toks.get(idx)?;
-    if !HODONYM_PREFIXES.contains(&fold_ru(head.raw(text)).as_str()) {
-        return None;
+/// Small closed table of fixed canonical 2-word scientific/medical eponym terms
+/// (`(exact inflected head noun forms, exact eponym surname)`). NEVER matches arbitrary
+/// adjacent capitalized surnames or given names (`Пробу Иванова сдала утром`).
+const FIXED_SCIENTIFIC_EPONYMS: &[(&[&str], &str)] = &[
+    (&["синдром", "синдрома", "синдрому", "синдромом", "синдроме"], "марфана"),
+    (&["синдром", "синдрома", "синдрому", "синдромом", "синдроме"], "жильбера"),
+    (&["болезнь", "болезни", "болезнью"], "паркинсона"),
+    (&["проба", "пробы", "пробе", "пробу", "пробой"], "манту"),
+    (&["проба", "пробы", "пробе", "пробу", "пробой"], "вальсальвы"),
+    (&["таблица", "таблицы", "таблице", "таблицу", "таблицей"], "менделеева"),
+    (&["ряд", "ряда", "ряду", "ряде"], "фурье"),
+    (&["закон", "закона", "закону", "законом", "законе"], "ома"),
+    (&["теорема", "теоремы", "теореме", "теорему", "теоремой"], "пифагора"),
+    (&["шкала", "шкалы", "шкале", "шкалу", "шкалой"], "апгар"),
+    (&["триада", "триады", "триаде", "триаду", "триадой"], "вирхова"),
+    (
+        &[
+            "преобразование", "преобразования", "преобразованию", "преобразованием",
+            "преобразовании",
+        ],
+        "лапласа",
+    ),
+];
+
+fn matches_fixed_scientific_pair(head_low: &str, name_low: &str) -> bool {
+    FIXED_SCIENTIFIC_EPONYMS
+        .iter()
+        .any(|&(heads, surname)| surname == name_low && heads.contains(&head_low))
+}
+
+pub(super) fn is_fixed_scientific_span(text: &str, span: &PublicPlaceSpan) -> bool {
+    if span.kind != PublicPlaceKind::Eponym {
+        return false;
     }
-    let mut next_idx = idx + 1;
-    if let Some(t1) = toks.get(next_idx)
-        && !gap_has_break(text, head.end, t1.start)
-        && matches!(fold_ru(t1.raw(text)).as_str(), "им." | "имени")
-    {
-        next_idx += 1;
-    }
-    let first_name = toks.get(next_idx)?;
-    let prev_end = toks.get(next_idx - 1)?.end;
-    if gap_has_break(text, prev_end, first_name.start) {
-        return None;
-    }
-    let end = consume_cap_run(text, toks, next_idx, 2)?;
+    let Some(slice) = text.get(span.range.clone()) else {
+        return false;
+    };
+    let mut parts = slice.split_whitespace();
+    let (Some(a), Some(b), None) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    matches_fixed_scientific_pair(&fold_ru(a), &fold_ru(b.trim_end_matches('.')))
+}
+
+fn try_hodonym(text: &str, words: &[WordTok], idx: usize) -> Option<PublicPlaceSpan> {
+    let head = words.get(idx)?;
+    let name_start = hodonym_name_start(text, words, idx)?;
+    let end = consume_cap_run(text, words, name_start, 2)?;
     if followed_by_bare_house_number(text, end) {
         return None;
     }
@@ -89,7 +119,28 @@ fn try_venue_eponym(text: &str, toks: &[WordTok], idx: usize) -> Option<PublicPl
 
 fn try_eponym(text: &str, toks: &[WordTok], idx: usize) -> Option<PublicPlaceSpan> {
     let head = toks.get(idx)?;
-    let low = fold_ru(head.raw(text).trim_end_matches('.'));
+    let head_raw = head.raw(text);
+    if head_raw.ends_with('.') {
+        return None;
+    }
+    let low = fold_ru(head_raw);
+    if let Some(t1) = toks.get(idx + 1)
+        && !gap_has_break(text, head.end, t1.start)
+    {
+        let next_raw = t1.raw(text);
+        let next_core = next_raw.trim_end_matches('.');
+        if is_cap_name_word(next_raw) && matches_fixed_scientific_pair(&low, &fold_ru(next_core)) {
+            let end = if next_raw.ends_with('.') {
+                t1.end.saturating_sub(1)
+            } else {
+                t1.end
+            };
+            return Some(PublicPlaceSpan {
+                kind: PublicPlaceKind::Eponym,
+                range: head.start..end,
+            });
+        }
+    }
     if VENUE_NOUNS.contains(&low.as_str()) {
         return try_venue_eponym(text, toks, idx);
     }
@@ -102,9 +153,15 @@ fn try_admin_toponym(text: &str, toks: &[WordTok], idx: usize) -> Option<PublicP
     if gap_has_break(text, head.end, next.start) {
         return None;
     }
-    is_admin_toponym_modifier(head.raw(text), Some(next.raw(text))).then_some(PublicPlaceSpan {
+    let next_raw = next.raw(text);
+    let end = if next_raw.ends_with('.') {
+        next.end.saturating_sub(1)
+    } else {
+        next.end
+    };
+    is_admin_toponym_modifier(head.raw(text), Some(next_raw)).then_some(PublicPlaceSpan {
         kind: PublicPlaceKind::AdminToponym,
-        range: head.start..next.end,
+        range: head.start..end,
     })
 }
 

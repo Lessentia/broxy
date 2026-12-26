@@ -148,7 +148,14 @@ fn is_place_connector(word: &str) -> bool {
 }
 
 fn hit_covered_by_places(text: &str, hit: &Hit, places: &[PublicPlaceSpan]) -> bool {
-    if matches!(hit.kind, Kind::CommercialSecret | Kind::Patient) {
+    if hit.kind == Kind::CommercialSecret {
+        return false;
+    }
+    let allow_patient = hit.kind == Kind::Patient
+        && places
+            .iter()
+            .any(|p| spans::is_fixed_scientific_span(text, p));
+    if hit.kind == Kind::Patient && !allow_patient {
         return false;
     }
     let person_like = matches!(hit.kind, Kind::Person | Kind::Employee);
@@ -157,11 +164,17 @@ fn hit_covered_by_places(text: &str, hit: &Hit, places: &[PublicPlaceSpan]) -> b
         matched_any = true;
         for tok in tokenize_words(&hit.substring) {
             let wa = pos + tok.start;
-            let wb = pos + tok.end;
+            let raw = tok.raw(&hit.substring);
+            let wb = pos
+                + if raw.ends_with('.') {
+                    tok.end.saturating_sub(1)
+                } else {
+                    tok.end
+                };
             if places.iter().any(|p| p.range.start <= wa && wb <= p.range.end) {
                 continue;
             }
-            let word = tok.raw(&hit.substring).trim_end_matches('.');
+            let word = raw.trim_end_matches('.');
             if is_place_connector(word) {
                 continue;
             }
