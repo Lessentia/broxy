@@ -119,7 +119,7 @@ impl SsePipeline {
         client: &mut impl Write,
     ) -> Result<bool, ProxyError> {
         if !block.contains(&b'@') {
-            ensure_ru_guard_live(guard)?;
+            check_ru_guard_ready(guard)?;
             return self.push_bytes(block, env, client);
         }
         let mut wrote = false;
@@ -138,7 +138,7 @@ impl SsePipeline {
             if std::str::from_utf8(line).is_ok() {
                 wrote |= self.push_ru_decoded(guard, line, env, client)?;
             } else {
-                ensure_ru_guard_live(guard)?;
+                check_ru_guard_ready(guard)?;
                 wrote |= self.push_bytes(line, env, client)?;
             }
         }
@@ -153,7 +153,7 @@ impl SsePipeline {
         client: &mut impl Write,
     ) -> Result<bool, ProxyError> {
         if !bytes.contains(&b'@') {
-            ensure_ru_guard_live(guard)?;
+            check_ru_guard_ready(guard)?;
             return self.push_bytes(bytes, env, client);
         }
         let decoded = guard.decode_inbound_text(bytes.to_vec())?;
@@ -211,10 +211,8 @@ fn compact_pending_line(pending: &mut Vec<u8>, consumed: usize) {
     }
 }
 
-fn ensure_ru_guard_live(guard: &RuGuardClient) -> Result<(), ProxyError> {
-    if !guard.is_live() {
-        let _ignored = guard.decode_inbound_text(Vec::new())?;
-    }
+fn check_ru_guard_ready(guard: &RuGuardClient) -> Result<(), ProxyError> {
+    let _ignored = guard.decode_inbound_text(Vec::new())?;
     Ok(())
 }
 
@@ -307,10 +305,9 @@ mod tests {
         let vcfg = VaultConfig::default();
         let daemon = SessionDaemon::spawn(vcfg, ScanPolicy::default(), AntiSpinConfig::default())?;
         let mut guard = RuGuardActor::spawn(ru_cfg(), vcfg)?;
-        let _seed = guard
-            .client()
-            .redact_outbound_text("ИНН 7707083893".into())?;
-        let ctx = ctx_with(daemon.client(), guard.client())?;
+        let g = guard.client();
+        let _seed = g.redact_outbound_text("ИНН 7707083893".into())?;
+        let ctx = ctx_with(daemon.client(), g)?;
 
         let ev = ":ping\ndata: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"@O1\"}}]}\n\n";
         let writer = run_sse(&ctx, ev.repeat(2000).into_bytes())?;
@@ -335,8 +332,17 @@ mod tests {
 
         let (saturated, _hold) = RuGuardClient::saturated_for_test();
         let sat_ctx = ctx_with(daemon.client(), saturated)?;
-        let sat = run_sse(&sat_ctx, clean.to_vec());
-        assert!(matches!(sat, Err(ProxyError::ServiceUnavailable(_))));
+        let cases: [&[u8]; 5] = [
+            clean,
+            b"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"tail\"}}]}",
+            b":bad \xff\xfe\ndata: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"}}]}\n\n",
+            b":bad \xff\xfe\ndata: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"@O1\"}}]}\n\n",
+            b"data: \xff\xfe@O1",
+        ];
+        for sample in cases {
+            let res = run_sse(&sat_ctx, sample.to_vec());
+            assert!(matches!(res, Err(ProxyError::ServiceUnavailable(_))));
+        }
         Ok(())
     }
 }
