@@ -51,36 +51,56 @@ impl HashVerdict {
     }
 }
 
+const COMPARE_CHUNK_LEN: usize = 64;
+
 /// Compares `a` and `b` byte-for-byte, identifying the exact first differing byte and bit.
 #[must_use]
 pub fn compare_bytes(a: &[u8], b: &[u8]) -> EqVerdict {
-    let min_len = a.len().min(b.len());
-    for (idx, (&ba, &bb)) in a.iter().zip(b).enumerate() {
-        if ba != bb {
-            let xor = ba ^ bb;
-            let bit_in_byte = xor.leading_zeros();
-            return EqVerdict::Different {
-                len_a: a.len(),
-                len_b: b.len(),
-                first_diff_byte: idx,
-                first_diff_bit: bit_in_byte,
-                byte_a: Some(ba),
-                byte_b: Some(bb),
-            };
-        }
+    if a == b {
+        return EqVerdict::Equal { len: a.len() };
     }
-    if a.len() == b.len() {
-        EqVerdict::Equal { len: a.len() }
-    } else {
-        EqVerdict::Different {
+    if let Some((offset, left, right)) = first_diff_in_prefix(a, b) {
+        return EqVerdict::Different {
             len_a: a.len(),
             len_b: b.len(),
-            first_diff_byte: min_len,
-            first_diff_bit: 0,
-            byte_a: a.get(min_len).copied(),
-            byte_b: b.get(min_len).copied(),
+            first_diff_byte: offset,
+            first_diff_bit: (left ^ right).leading_zeros(),
+            byte_a: Some(left),
+            byte_b: Some(right),
+        };
+    }
+    let min_len = a.len().min(b.len());
+    EqVerdict::Different {
+        len_a: a.len(),
+        len_b: b.len(),
+        first_diff_byte: min_len,
+        first_diff_bit: 0,
+        byte_a: a.get(min_len).copied(),
+        byte_b: b.get(min_len).copied(),
+    }
+}
+
+fn first_diff_in_prefix(a: &[u8], b: &[u8]) -> Option<(usize, u8, u8)> {
+    let (left_blocks, _) = a.as_chunks::<COMPARE_CHUNK_LEN>();
+    let (right_blocks, _) = b.as_chunks::<COMPARE_CHUNK_LEN>();
+    for (chunk_idx, (left, right)) in left_blocks.iter().zip(right_blocks).enumerate() {
+        if left != right {
+            return first_diff_byte(left, right, chunk_idx * COMPARE_CHUNK_LEN);
         }
     }
+    let compared = left_blocks.len().min(right_blocks.len()) * COMPARE_CHUNK_LEN;
+    let left_tail = a.get(compared..)?;
+    let right_tail = b.get(compared..)?;
+    first_diff_byte(left_tail, right_tail, compared)
+}
+
+fn first_diff_byte(a: &[u8], b: &[u8], base: usize) -> Option<(usize, u8, u8)> {
+    for (idx, (&left, &right)) in a.iter().zip(b).enumerate() {
+        if left != right {
+            return Some((base + idx, left, right));
+        }
+    }
+    None
 }
 
 /// Computes lowercase hex SHA-256 of `data`.
