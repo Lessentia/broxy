@@ -92,7 +92,7 @@ fn read_body(reader: &mut impl BufRead, size: usize, path: &str) -> Result<Strin
     }
     let mut trailer = [0u8; 1];
     reader.read_exact(&mut trailer)?;
-    if trailer != [b'\n'] {
+    if trailer != *b"\n" {
         return Err(format!("missing trailing newline after blob for {path:?}").into());
     }
     Ok(String::from_utf8(content)?)
