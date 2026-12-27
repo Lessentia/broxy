@@ -262,6 +262,7 @@ fn populate_parity_fixture(repo: &Path, include_newline_names: bool) -> TestResu
     )?;
     write_rel(repo, "crates/a/README.md", b"# ignored non-rs\n")?;
     if include_newline_names {
+        write_rel(repo, "crates/a/src/domain/tab\tfile.rs", b"fn tab() {}\n")?;
         write_rel(
             repo,
             "crates/a/src/domain/line\nbreak.rs",
@@ -321,7 +322,7 @@ fn ratchet_baseline_matches_git_show_reference_byte_for_byte() -> TestResult {
 }
 
 #[test]
-fn ratchet_baseline_uses_single_cat_file_batch_and_fallback_only_for_control_paths() -> TestResult {
+fn ratchet_baseline_uses_one_oid_batch_for_all_paths() -> TestResult {
     let real_git = real_git_path()?;
     let tmp = TempDir::new("invocations")?;
     let shim_dir = tmp.path().join("shim");
@@ -337,13 +338,10 @@ fn ratchet_baseline_uses_single_cat_file_batch_and_fallback_only_for_control_pat
     )?;
     let path_env = format!("{}:{}", shim_dir.display(), std::env::var("PATH")?);
 
-    for (name, include_newline_names, expected_shows) in [
-        ("batch-only", false, 0usize),
-        ("with-fallback", true, 2usize),
-    ] {
+    for (name, include_newline_names) in [("sha1", false), ("sha256", true)] {
         let repo = tmp.path().join(name);
         fs::create_dir_all(&repo)?;
-        init_repo(&repo)?;
+        git_text(&repo, &["init", "-q", &format!("--object-format={name}")])?;
         populate_parity_fixture(&repo, include_newline_names)?;
         let base_sha = commit_all(&repo, "init")?;
         let _ = fs::remove_file(&log_file);
@@ -373,7 +371,7 @@ fn ratchet_baseline_uses_single_cat_file_batch_and_fallback_only_for_control_pat
             .filter(|line| line.starts_with("show "))
             .count();
         assert_eq!(batch_calls, 1, "{name} log:\n{logged}");
-        assert_eq!(show_calls, expected_shows, "{name} log:\n{logged}");
+        assert_eq!(show_calls, 0, "{name} log:\n{logged}");
     }
     Ok(())
 }
@@ -456,6 +454,13 @@ fn ratchet_baseline_fails_closed_on_non_utf8_blob() -> TestResult {
 
 #[test]
 fn ratchet_baseline_fails_closed_on_non_blob_entry_without_deadlock() -> TestResult {
+    for name in ["000_gitlink.rs", "line\nbreak.rs", "cr\rfile.rs"] {
+        assert_gitlink_rejected(&format!("crates/a/src/shell/{name}"))?;
+    }
+    Ok(())
+}
+
+fn assert_gitlink_rejected(path: &str) -> TestResult {
     let tmp = TempDir::new("non-blob")?;
     let repo = tmp.path().join("repo");
     fs::create_dir_all(&repo)?;
@@ -471,7 +476,7 @@ fn ratchet_baseline_fails_closed_on_non_blob_entry_without_deadlock() -> TestRes
             "update-index",
             "--add",
             "--cacheinfo",
-            &format!("160000,{seed_commit},crates/a/src/shell/000_gitlink.rs"),
+            &format!("160000,{seed_commit},{path}"),
         ],
     )?;
     let _ = git_text(
@@ -488,10 +493,7 @@ fn ratchet_baseline_fails_closed_on_non_blob_entry_without_deadlock() -> TestRes
     )?;
     let bad_sha = git_text(&repo, &["rev-parse", "HEAD"])?.trim().to_owned();
 
-    let _ = git_text(
-        &repo,
-        &["rm", "--cached", "crates/a/src/shell/000_gitlink.rs"],
-    )?;
+    let _ = git_text(&repo, &["rm", "--cached", path])?;
     let _ = commit_all(&repo, "clean head")?;
 
     let out = Command::new(broxy_gate_bin()?)
@@ -503,7 +505,7 @@ fn ratchet_baseline_fails_closed_on_non_blob_entry_without_deadlock() -> TestRes
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         stderr.contains("expected blob") && stderr.contains("commit"),
-        "unexpected stderr: {stderr}"
+        "unexpected stderr for {path:?}: {stderr}"
     );
     Ok(())
 }
@@ -518,41 +520,62 @@ fn ratchet_baseline_fails_closed_on_batch_protocol_faults() -> TestResult {
     fs::create_dir_all(&shim_dir)?;
     init_repo(&repo)?;
     write_rel(&repo, "crates/a/src/domain/lib.rs", b"pub fn ok() {}\n")?;
+    write_rel(&repo, "crates/a/src/shell/second.rs", b"fn other() {}\n")?;
     let base_sha = commit_all(&repo, "init")?;
 
     let _ = write_git_wrapper(
         &shim_dir,
-        concat!(
-            "#!/bin/sh\n",
-            "if [ \"$1\" = \"cat-file\" ] && [ \"$2\" = \"--batch\" ]; then\n",
-            "  case \"$BROXY_TEST_FAULT\" in\n",
-            "    missing)\n",
-            "      printf 'deadbeef:crates/a/src/domain/lib.rs missing\\n'\n",
-            "      exit 0\n",
-            "      ;;\n",
-            "    bad_trailer)\n",
-            "      printf '0123456789abcdef0123456789abcdef01234567 blob 4\\nabcdX'\n",
-            "      exit 0\n",
-            "      ;;\n",
-            "    extra_bytes)\n",
-            "      \"$BROXY_TEST_REAL_GIT\" \"$@\"\n",
-            "      printf '!'\n",
-            "      exit 0\n",
-            "      ;;\n",
-            "    nonzero_exit)\n",
-            "      \"$BROXY_TEST_REAL_GIT\" \"$@\"\n",
-            "      printf 'simulated cat-file failure\\n' >&2\n",
-            "      exit 1\n",
-            "      ;;\n",
-            "  esac\n",
-            "fi\n",
-            "exec \"$BROXY_TEST_REAL_GIT\" \"$@\"\n",
-        ),
+        r#"#!/bin/sh
+if [ "$1" = ls-tree ]; then
+    case "$BROXY_TEST_FAULT" in
+        short_tree_oid) printf '100644 blob abcd\tcrates/a/src/lib.rs\0'; exit 0 ;;
+        non_hex_oid) printf '100644 blob %039dz\tcrates/a/src/lib.rs\0' 0; exit 0 ;;
+        unterminated_tree) printf '100644 blob %s\tcrates/a/src/lib.rs' "$BROXY_TEST_COMMIT"; exit 0 ;;
+    esac
+fi
+if [ "$1" != cat-file ] || [ "$2" != --batch ]; then
+    exec "$BROXY_TEST_REAL_GIT" "$@"
+fi
+IFS= read -r first || exit 1
+IFS= read -r second || exit 1
+case "$BROXY_TEST_FAULT" in
+    missing) printf '%s missing\n' "$first" ;;
+    wrong_oid) printf '%s blob 4\nabcd\n' "$BROXY_TEST_COMMIT" ;;
+    reversed) printf '%s\n%s\n' "$second" "$first" | "$BROXY_TEST_REAL_GIT" "$@" ;;
+    wrong_type) printf '%s commit 4\nabcd\n' "$first" ;;
+    bad_size) printf '%s blob +4\nabcd\n' "$first" ;;
+    out_of_range) printf '%s blob %s0\n' "$first" "$BROXY_TEST_MAX_SIZE" ;;
+    overflow) printf '%s blob %s\n' "$first" "$BROXY_TEST_MAX_SIZE" ;;
+    unterminated) printf '%s blob 4' "$first" ;;
+    truncated) printf '%s blob 4\nab' "$first" ;;
+    bad_trailer) printf '%s blob 4\nabcdX' "$first" ;;
+    extra_bytes|nonzero_exit)
+        printf '%s\n%s\n' "$first" "$second" | "$BROXY_TEST_REAL_GIT" "$@" || exit 1
+        if [ "$BROXY_TEST_FAULT" = extra_bytes ]; then
+            printf '!'
+        else
+            printf 'simulated cat-file failure\n' >&2
+            exit 1
+        fi ;;
+    *) exit 1 ;;
+esac
+"#,
     )?;
     let path_env = format!("{}:{}", shim_dir.display(), std::env::var("PATH")?);
 
     for (fault, expected_msg) in [
+        ("short_tree_oid", "invalid object id"),
+        ("non_hex_oid", "invalid object id"),
+        ("unterminated_tree", "unterminated git ls-tree"),
         ("missing", "missing git object"),
+        ("wrong_oid", "object id mismatch"),
+        ("reversed", "object id mismatch"),
+        ("wrong_type", "expected blob"),
+        ("bad_size", "invalid blob size"),
+        ("out_of_range", "invalid blob size"),
+        ("overflow", "cannot reserve"),
+        ("unterminated", "unterminated git cat-file"),
+        ("truncated", "truncated blob"),
         ("bad_trailer", "trailing newline"),
         ("extra_bytes", "unexpected trailing bytes"),
         ("nonzero_exit", "simulated cat-file failure"),
@@ -562,11 +585,14 @@ fn ratchet_baseline_fails_closed_on_batch_protocol_faults() -> TestResult {
             .current_dir(&repo)
             .env("PATH", &path_env)
             .env("BROXY_TEST_REAL_GIT", &real_git)
+            .env("BROXY_TEST_COMMIT", &base_sha)
+            .env("BROXY_TEST_MAX_SIZE", usize::MAX.to_string())
             .env("BROXY_TEST_FAULT", fault)
             .output()?;
-        assert!(
-            !out.status.success(),
-            "fault {fault} unexpectedly succeeded"
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "fault {fault} did not return Err"
         );
         assert!(out.stdout.is_empty(), "fault {fault} emitted stdout");
         let stderr = String::from_utf8_lossy(&out.stderr);
