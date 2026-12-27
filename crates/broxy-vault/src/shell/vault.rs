@@ -15,8 +15,9 @@ use crate::domain::error::VaultError;
 use crate::domain::handle::{RefHandle, RefKind};
 use crate::domain::salt::SessionSalt;
 use crate::domain::scoped::SinkPolicy;
+use crate::shell::mlock::{LockStatus, MlockedBuffer};
 use leak_index::LeakPrefixIndex;
-use storage::{EntryStorage, compute_dedup_key, fresh_session_salt};
+use storage::{compute_dedup_key, fresh_session_salt};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum VaultLifecycle {
@@ -26,7 +27,7 @@ enum VaultLifecycle {
 
 struct VaultEntry {
     handle: RefHandle,
-    storage: EntryStorage,
+    buffer: MlockedBuffer,
     expires_at_ms: Millis,
     dedup_key: [u8; 32],
 }
@@ -176,34 +177,34 @@ impl Vault {
             });
         }
         let handle = self.allocate_unique_handle(kind, raw)?;
-        let storage = EntryStorage::try_new(kind.taint(), raw, self.config.mlock_policy)?;
-        self.insert_entry(handle.clone(), storage, expires_at_ms, dedup_key);
+        let buffer = MlockedBuffer::try_new(raw, self.config.mlock_policy)?;
+        self.insert_entry(handle.clone(), buffer, expires_at_ms, dedup_key);
         Ok(handle)
     }
 
     fn insert_entry(
         &mut self,
         handle: RefHandle,
-        storage: EntryStorage,
+        buffer: MlockedBuffer,
         expires_at_ms: Millis,
         dedup_key: [u8; 32],
     ) {
         let lookup_key = handle.lookup_key();
         let is_tainted = handle.is_tainted();
-        let is_mlocked = storage.is_mlocked();
+        let is_mlocked = matches!(buffer.lock_status(), LockStatus::Locked);
         if let Some(index) = &mut self.leak_index
             && is_tainted
         {
-            index.insert(&lookup_key, storage.as_bytes());
+            index.insert(&lookup_key, buffer.as_bytes());
         }
-        self.retained_bytes += storage.byte_len();
+        self.retained_bytes += buffer.len();
         self.tainted_count += usize::from(is_tainted);
         self.mlocked_count += usize::from(is_mlocked);
         self.next_expiry_ms = self.next_expiry_ms.min(expires_at_ms);
         self.dedup_index.insert(dedup_key, lookup_key.clone());
         let entry = VaultEntry {
             handle,
-            storage,
+            buffer,
             expires_at_ms,
             dedup_key,
         };
@@ -225,7 +226,7 @@ impl Vault {
     pub(super) fn resolve_raw(&mut self, handle: &RefHandle, now_ms: u64) -> Result<&[u8], VaultError> {
         let key = handle.lookup_key();
         self.live_entry(&key, now_ms)
-            .map(|entry| entry.storage.as_bytes())
+            .map(|entry| entry.buffer.as_bytes())
             .ok_or(VaultError::NotFound(key))
     }
 
@@ -249,17 +250,17 @@ impl Vault {
         let before = self.entries.len();
         let mut evicted_tainted = false;
         for (key, entry) in self.entries.extract_if(|_, entry| entry.expires_at_ms <= now) {
-            self.retained_bytes -= entry.storage.byte_len();
+            self.retained_bytes -= entry.buffer.len();
             self.dedup_index.remove(&entry.dedup_key);
-            self.mlocked_count -= usize::from(entry.storage.is_mlocked());
+            self.mlocked_count -= usize::from(matches!(entry.buffer.lock_status(), LockStatus::Locked));
             if entry.handle.is_tainted() {
                 self.tainted_count -= 1;
                 evicted_tainted = true;
                 if let Some(index) = &mut self.leak_index {
-                    index.remove(&key, entry.storage.as_bytes());
+                    index.remove(&key, entry.buffer.as_bytes());
                 }
             }
-            // Dropping the removed entry burns its dedicated page or zeroized clean buffer.
+            // Dropping the removed entry burns its page-owned buffer.
         }
         if evicted_tainted {
             if self.tainted_count == 0 {
@@ -281,7 +282,7 @@ impl Vault {
     /// Immediately zeroizes every stored entry, destroys the session salt, and seals the vault.
     pub fn burn(&mut self) -> usize {
         let count = self.entries.len();
-        self.entries.clear(); // Dropping each entry burns and releases its storage.
+        self.entries.clear(); // Dropping each MlockedBuffer burns and releases its own pages.
         self.retained_bytes = 0;
         self.tainted_count = 0;
         self.mlocked_count = 0;

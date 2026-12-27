@@ -341,7 +341,15 @@ fn evict_expired_exact_boundaries_multiple_ttls_dedup_and_burn() {
 }
 
 #[test]
-fn clean_entries_skip_mlock_while_tainted_entries_remain_page_locked() {
+fn clean_and_tainted_entries_both_honor_mlock_storage_policy_and_strict_mode() {
+    use broxy_vault::MlockPolicy;
+
+    let probe = MlockedBuffer::new(b"probe-mlock-availability");
+    let os_locks = matches!(probe.lock_status(), LockStatus::Locked);
+    drop(probe);
+
+    // BestEffort: Clean (Sha256/Uuid) and Tainted/ScopedPii entries all use MlockedBuffer
+    // and are accounted identically in mlocked_entries.
     let mut vault = Vault::new(VaultConfig {
         ttl_ms: 500,
         max_entries: 16,
@@ -357,30 +365,36 @@ fn clean_entries_skip_mlock_while_tainted_entries_remain_page_locked() {
     let clean_stats = vault.stats();
     assert_eq!(clean_stats.live_entries, 2);
     assert_eq!(clean_stats.tainted_entries, 0);
-    assert_eq!(clean_stats.mlocked_entries, 0, "Clean refs must not consume RLIMIT_MEMLOCK");
+    if os_locks {
+        assert_eq!(
+            clean_stats.mlocked_entries, 2,
+            "Clean entries must remain page-locked under unchanged storage policy"
+        );
+    } else {
+        assert!(clean_stats.mlocked_entries <= 2);
+    }
 
     let cap_sha = broxy_vault::CleanResolveCap::try_new(h_sha.clone()).expect("clean cap");
     assert_eq!(vault.resolve_clean(cap_sha, 20).expect("resolve sha"), sha);
     let cap_uuid = broxy_vault::CleanResolveCap::try_new(h_uuid.clone()).expect("clean cap");
     assert_eq!(vault.resolve_clean(cap_uuid, 20).expect("resolve uuid"), uuid);
 
-    // Tainted secret and ScopedPii still use dedicated page-locked MlockedBuffer.
-    let probe = MlockedBuffer::new(b"probe-mlock-availability");
-    let os_locks = matches!(probe.lock_status(), LockStatus::Locked);
-    drop(probe);
-
-    let _h_sec = vault.put(RefKind::Secret, b"synthetic-tainted-fixture-9999", 10).expect("put sec");
-    let _h_pii = vault.put(RefKind::Pii, "Иванов Иван".as_bytes(), 10).expect("put pii");
+    let _h_sec = vault
+        .put(RefKind::Secret, b"synthetic-tainted-fixture-9999", 10)
+        .expect("put sec");
+    let _h_pii = vault
+        .put(RefKind::Pii, "Иванов Иван".as_bytes(), 10)
+        .expect("put pii");
     let mixed_stats = vault.stats();
     assert_eq!(mixed_stats.live_entries, 4);
     assert_eq!(mixed_stats.tainted_entries, 2);
     if os_locks {
-        assert_eq!(mixed_stats.mlocked_entries, 2);
+        assert_eq!(mixed_stats.mlocked_entries, 4);
     } else {
-        assert!(mixed_stats.mlocked_entries <= 2);
+        assert!(mixed_stats.mlocked_entries <= 4);
     }
 
-    // Expiry and burn cleanly drop and zeroize both storage variants and reset counters.
+    // Expiry cleanly evicts all 4 entries and resets counters.
     assert_eq!(vault.evict_expired(510), 4);
     let after = vault.stats();
     assert_eq!(after.live_entries, 0);
@@ -388,5 +402,38 @@ fn clean_entries_skip_mlock_while_tainted_entries_remain_page_locked() {
     assert_eq!(after.mlocked_entries, 0);
     assert_eq!(vault.retained_bytes(), 0);
     let cap_expired = broxy_vault::CleanResolveCap::try_new(h_sha).expect("clean cap");
-    assert!(matches!(vault.resolve_clean(cap_expired, 511), Err(VaultError::NotFound(_))));
+    assert!(matches!(
+        vault.resolve_clean(cap_expired, 511),
+        Err(VaultError::NotFound(_))
+    ));
+
+    // Strict: Clean entries enforce MlockPolicy::Strict identically to Tainted entries.
+    let mut strict = Vault::new(VaultConfig {
+        mlock_policy: MlockPolicy::Strict,
+        ..VaultConfig::default()
+    })
+    .expect("strict vault");
+    match strict.put(RefKind::Sha256, sha, 1) {
+        Ok(_) => {
+            assert_eq!(strict.stats().live_entries, 1);
+            assert_eq!(strict.stats().tainted_entries, 0);
+            assert_eq!(strict.stats().mlocked_entries, 1);
+        }
+        Err(VaultError::MlockFailed { .. }) => {
+            assert_eq!(strict.stats().live_entries, 0);
+            assert_eq!(strict.retained_bytes(), 0);
+        }
+        Err(other) => panic!("unexpected strict mlock outcome for Clean entry: {other:?}"),
+    }
+    let before_tainted = strict.stats();
+    match strict.put(RefKind::Secret, b"synthetic-strict-secret-1234", 1) {
+        Ok(_) => assert_eq!(
+            strict.stats().mlocked_entries,
+            before_tainted.mlocked_entries + 1
+        ),
+        Err(VaultError::MlockFailed { .. }) => {
+            assert_eq!(strict.stats().live_entries, before_tainted.live_entries);
+        }
+        Err(other) => panic!("unexpected strict mlock outcome for Tainted entry: {other:?}"),
+    }
 }

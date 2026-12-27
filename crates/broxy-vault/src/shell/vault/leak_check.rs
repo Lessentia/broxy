@@ -56,7 +56,7 @@ impl Vault {
             if !entry.handle.is_tainted() {
                 continue;
             }
-            let needle = entry.storage.as_bytes();
+            let needle = entry.buffer.as_bytes();
             if needle.len() < MIN_VAULT_CHECK_SECRET_LEN || needle.len() > hay.len() {
                 continue;
             }
@@ -72,7 +72,7 @@ impl Vault {
         let mut index = Box::new(LeakPrefixIndex::new(&self.salt, self.generation));
         for (key, entry) in &self.entries {
             if entry.handle.is_tainted() {
-                index.insert(key, entry.storage.as_bytes());
+                index.insert(key, entry.buffer.as_bytes());
             }
         }
         self.leak_index = Some(index);
@@ -126,7 +126,7 @@ impl Vault {
             let Some(entry) = self.entries.get(key) else {
                 continue;
             };
-            let needle = entry.storage.as_bytes();
+            let needle = entry.buffer.as_bytes();
             let Some(end) = start.checked_add(needle.len()) else {
                 continue;
             };
