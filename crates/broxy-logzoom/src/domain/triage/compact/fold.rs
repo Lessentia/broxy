@@ -4,6 +4,7 @@
 use super::super::super::command::ReportMode;
 use super::super::super::diagnostics::is_error_line;
 use super::super::scrub::{has_diagnostic_substance, scrub_prose};
+use super::banner::compact_decorative_line;
 use super::classify::{
     ParsedProgress, ProgressKind, classify_progress, go_pass_duration_ns, go_run_name,
 };
@@ -141,11 +142,11 @@ fn fold_segment(rows: &[&str], start: usize, failed: bool, acc: &mut FoldAcc) {
 
 pub(super) fn render_agent_line(line: &str) -> (String, bool) {
     if !is_leveled_log_line(line) && !is_error_line(line) {
-        return (line.to_owned(), false);
+        return (compact_decorative_line(line).into_owned(), false);
     }
     let (safe, _) = scrub_prose(line, ReportMode::Agent);
     if !scrub_changed_content(line, &safe) {
-        return (line.to_owned(), false);
+        return (compact_decorative_line(line).into_owned(), false);
     }
     let indent_len = line.len().saturating_sub(line.trim_start_matches([' ', '\t']).len());
     let indent = line.get(..indent_len).unwrap_or("");
@@ -156,7 +157,7 @@ pub(super) fn render_agent_line(line: &str) -> (String, bool) {
     if line.ends_with('\n') {
         rendered.push('\n');
     }
-    (rendered, true)
+    (compact_decorative_line(&rendered).into_owned(), true)
 }
 
 pub(super) fn scrub_changed_content(raw: &str, scrubbed: &str) -> bool {

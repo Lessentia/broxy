@@ -12,6 +12,7 @@ use super::super::progress;
 use super::scrub::scrub_json_fields;
 use super::BUDGET;
 
+mod banner;
 mod classify;
 mod diff;
 mod fold;
