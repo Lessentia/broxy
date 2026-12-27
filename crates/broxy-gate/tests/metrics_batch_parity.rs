@@ -3,10 +3,11 @@ use serde_json::json;
 use std::{
     collections::BTreeSet,
     fs,
-    os::unix::fs::PermissionsExt,
+    os::unix::{fs::PermissionsExt, process::CommandExt},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Output, Stdio},
     sync::atomic::{AtomicUsize, Ordering},
+    time::{Duration, Instant},
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -245,6 +246,12 @@ fn populate_parity_fixture(repo: &Path, include_newline_names: bool) -> TestResu
         "pub const GREETING: &str = \"привет 🦀\";\n".as_bytes(),
     )?;
     write_rel(repo, "crates/a/src/shell/empty.rs", b"")?;
+    write_rel(
+        repo,
+        "crates/a/src/domain/\"quoted\".rs",
+        b"fn double() {}\n",
+    )?;
+    write_rel(repo, "crates/a/src/shell/'quoted'.rs", b"fn single() {}\n")?;
     write_rel(
         repo,
         "crates/a/src/domain/no_newline.rs",
@@ -510,6 +517,41 @@ fn assert_gitlink_rejected(path: &str) -> TestResult {
     Ok(())
 }
 
+fn signal_group(group: &str, signal: &str) -> std::io::Result<bool> {
+    let result = Command::new("kill")
+        .arg(signal)
+        .arg("--")
+        .arg(group)
+        .output()?;
+    Ok(result.status.success())
+}
+
+fn fault_output(cmd: &mut Command, fault: &str) -> Result<Output, Box<dyn std::error::Error>> {
+    // These faults emit one short diagnostic. Give the gate and its Git shim
+    // their own process group so a timeout also stops the sleeping shim.
+    let mut gate = cmd
+        .process_group(0)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let group = format!("-{}", gate.id());
+    let start = Instant::now();
+    while gate.try_wait()?.is_none() {
+        if start.elapsed() >= Duration::from_secs(3) {
+            let _ = signal_group(&group, "-KILL");
+            let _ = gate.kill();
+            gate.wait()?;
+            return Err(format!("ratchet timed out on {fault}").into());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if fault == "broken_pipe" && signal_group(&group, "-0")? {
+        let _ = signal_group(&group, "-KILL");
+        return Err("Git survived a failed batch write".into());
+    }
+    Ok(gate.wait_with_output()?)
+}
+
 #[test]
 fn ratchet_baseline_fails_closed_on_batch_protocol_faults() -> TestResult {
     let real_git = real_git_path()?;
@@ -519,7 +561,8 @@ fn ratchet_baseline_fails_closed_on_batch_protocol_faults() -> TestResult {
     fs::create_dir_all(&repo)?;
     fs::create_dir_all(&shim_dir)?;
     init_repo(&repo)?;
-    write_rel(&repo, "crates/a/src/domain/lib.rs", b"pub fn ok() {}\n")?;
+    // The broken-pipe shim returns this first object's complete, empty body.
+    write_rel(&repo, "crates/a/src/domain/lib.rs", b"")?;
     write_rel(&repo, "crates/a/src/shell/second.rs", b"fn other() {}\n")?;
     let base_sha = commit_all(&repo, "init")?;
 
@@ -536,12 +579,32 @@ fi
 if [ "$1" != cat-file ] || [ "$2" != --batch ]; then
     exec "$BROXY_TEST_REAL_GIT" "$@"
 fi
-IFS= read -r first || exit 1
-IFS= read -r second || exit 1
 case "$BROXY_TEST_FAULT" in
+    extra_bytes|nonzero_exit)
+        "$BROXY_TEST_REAL_GIT" "$@" || exit 1
+        if [ "$BROXY_TEST_FAULT" = extra_bytes ]; then
+            printf '!'
+            exit 0
+        fi
+        printf 'simulated cat-file failure\n' >&2
+        exit 1 ;;
+esac
+IFS= read -r first || exit 1
+case "$BROXY_TEST_FAULT" in
+    broken_pipe)
+        # Close the read end before replying so the next request cannot race us.
+        exec 0<&-
+        printf '%s blob 0\n\n' "$first"
+        exec sleep 8 ;;
     missing) printf '%s missing\n' "$first" ;;
     wrong_oid) printf '%s blob 4\nabcd\n' "$BROXY_TEST_COMMIT" ;;
-    reversed) printf '%s\n%s\n' "$second" "$first" | "$BROXY_TEST_REAL_GIT" "$@" ;;
+    reversed)
+        second=$("$BROXY_TEST_REAL_GIT" rev-parse "$BROXY_TEST_COMMIT:crates/a/src/shell/second.rs") || exit 1
+        exec "$BROXY_TEST_REAL_GIT" "$@" <<EOF
+$second
+$first
+EOF
+        ;;
     wrong_type) printf '%s commit 4\nabcd\n' "$first" ;;
     bad_size) printf '%s blob +4\nabcd\n' "$first" ;;
     out_of_range) printf '%s blob %s0\n' "$first" "$BROXY_TEST_MAX_SIZE" ;;
@@ -549,14 +612,6 @@ case "$BROXY_TEST_FAULT" in
     unterminated) printf '%s blob 4' "$first" ;;
     truncated) printf '%s blob 4\nab' "$first" ;;
     bad_trailer) printf '%s blob 4\nabcdX' "$first" ;;
-    extra_bytes|nonzero_exit)
-        printf '%s\n%s\n' "$first" "$second" | "$BROXY_TEST_REAL_GIT" "$@" || exit 1
-        if [ "$BROXY_TEST_FAULT" = extra_bytes ]; then
-            printf '!'
-        else
-            printf 'simulated cat-file failure\n' >&2
-            exit 1
-        fi ;;
     *) exit 1 ;;
 esac
 "#,
@@ -567,6 +622,7 @@ esac
         ("short_tree_oid", "invalid object id"),
         ("non_hex_oid", "invalid object id"),
         ("unterminated_tree", "unterminated git ls-tree"),
+        ("broken_pipe", "BrokenPipe"),
         ("missing", "missing git object"),
         ("wrong_oid", "object id mismatch"),
         ("reversed", "object id mismatch"),
@@ -578,17 +634,17 @@ esac
         ("truncated", "truncated blob"),
         ("bad_trailer", "trailing newline"),
         ("extra_bytes", "unexpected trailing bytes"),
-        ("nonzero_exit", "simulated cat-file failure"),
+        ("nonzero_exit", "git cat-file --batch failed"),
     ] {
-        let out = Command::new(broxy_gate_bin()?)
-            .args(["ratchet", "--baseline", &base_sha, "--json"])
+        let mut cmd = Command::new(broxy_gate_bin()?);
+        cmd.args(["ratchet", "--baseline", &base_sha, "--json"])
             .current_dir(&repo)
             .env("PATH", &path_env)
             .env("BROXY_TEST_REAL_GIT", &real_git)
             .env("BROXY_TEST_COMMIT", &base_sha)
             .env("BROXY_TEST_MAX_SIZE", usize::MAX.to_string())
-            .env("BROXY_TEST_FAULT", fault)
-            .output()?;
+            .env("BROXY_TEST_FAULT", fault);
+        let out = fault_output(&mut cmd, fault)?;
         assert_eq!(
             out.status.code(),
             Some(2),

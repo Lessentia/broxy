@@ -1,10 +1,9 @@
 use crate::domain::ratchet::{Table, add};
-use crate::shell::process::{Error, Result, git};
+use crate::shell::process::{Result, git};
 use std::{
-    io::{self, BufRead, BufReader, BufWriter, Read, Write},
+    io::{BufRead, BufReader, Read, Write},
     path::Path,
-    process::{Child, ChildStderr, ChildStdin, Command, ExitStatus, Stdio},
-    thread::{self, Builder},
+    process::{Child, ChildStdin, Command, Stdio},
 };
 
 struct Blob {
@@ -99,70 +98,44 @@ fn read_body(reader: &mut impl BufRead, size: usize, path: &str) -> Result<Strin
     Ok(String::from_utf8(content)?)
 }
 
-fn read_blobs(mut reader: impl BufRead, blobs: &[Blob]) -> Result<Table> {
+fn request_blob(stdin: &mut ChildStdin, blob: &Blob) -> Result<()> {
+    let Blob { oid, path } = blob;
+    writeln!(stdin, "{oid}")
+        .and_then(|()| stdin.flush())
+        .map_err(|err| {
+            let kind = err.kind();
+            format!("git cat-file request for {path:?} ({kind:?}): {err}").into()
+        })
+}
+
+fn exchange_blobs(
+    mut stdin: ChildStdin,
+    mut reader: impl BufRead,
+    blobs: &[Blob],
+) -> Result<Table> {
     // A SHA-256, type and decimal byte count fit even with a 64-bit size.
     const HEADER_LIMIT: u64 = 128;
     let mut header = String::new();
     let mut totals = Table::new();
     for blob in blobs {
+        // Only one OID is in flight. A failed write must stop us before the next read.
+        request_blob(&mut stdin, blob)?;
         header.clear();
         reader.by_ref().take(HEADER_LIMIT).read_line(&mut header)?;
         let size = parse_header(&header, blob)?;
         let content = read_body(&mut reader, size, &blob.path)?;
         add(&mut totals, &blob.path, &content)?;
     }
+    drop(stdin);
     if !reader.fill_buf()?.is_empty() {
         return Err("unexpected trailing bytes from git cat-file --batch".into());
     }
     Ok(totals)
 }
 
-fn write_queries(stdin: ChildStdin, blobs: &[Blob]) -> io::Result<()> {
-    let mut writer = BufWriter::new(stdin);
-    for blob in blobs {
-        writeln!(writer, "{}", blob.oid)?;
-    }
-    writer.flush()
-}
+struct ChildGuard(Child);
 
-fn read_stderr(mut stderr: ChildStderr) -> io::Result<Vec<u8>> {
-    let mut buf = Vec::new();
-    stderr.read_to_end(&mut buf)?;
-    Ok(buf)
-}
-
-fn with_stderr(err: Error, stderr_text: &str) -> Error {
-    if stderr_text.is_empty() {
-        err
-    } else {
-        format!("{err} (git stderr: {stderr_text})").into()
-    }
-}
-
-fn finish_batch(
-    status: ExitStatus,
-    read: Result<Table>,
-    written: io::Result<()>,
-    stderr: io::Result<Vec<u8>>,
-) -> Result<Table> {
-    let (text, stderr_err) = match stderr {
-        Ok(bytes) => (String::from_utf8_lossy(&bytes).trim().to_owned(), None),
-        Err(err) => (String::new(), Some(err)),
-    };
-    let totals = read.map_err(|err| with_stderr(err, &text))?;
-    written.map_err(|err| with_stderr(err.into(), &text))?;
-    if let Some(err) = stderr_err {
-        return Err(format!("failed reading git cat-file stderr: {err}").into());
-    }
-    if !status.success() {
-        return Err(format!("git cat-file --batch failed ({status}): {text}").into());
-    }
-    Ok(totals)
-}
-
-struct BatchChild(Child);
-
-impl Drop for BatchChild {
+impl Drop for ChildGuard {
     fn drop(&mut self) {
         if !matches!(self.0.try_wait(), Ok(Some(_))) {
             let _ = self.0.kill();
@@ -171,13 +144,13 @@ impl Drop for BatchChild {
     }
 }
 
-fn start_batch(repo: &Path) -> Result<BatchChild> {
+fn start_batch(repo: &Path) -> Result<ChildGuard> {
     let mut cmd = Command::new("git");
     cmd.args(["cat-file", "--batch"]).current_dir(repo);
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    Ok(BatchChild(cmd.spawn()?))
+        .stderr(Stdio::null());
+    Ok(ChildGuard(cmd.spawn()?))
 }
 
 pub(super) fn revision_inventory(repo: &Path, commit: &str) -> Result<Table> {
@@ -185,26 +158,13 @@ pub(super) fn revision_inventory(repo: &Path, commit: &str) -> Result<Table> {
     if blobs.is_empty() {
         return Ok(Table::new());
     }
-    thread::scope(|scope| {
-        // Drop the child before the scope joins a blocked worker if either spawn fails.
-        let mut child = start_batch(repo)?;
-        let stdin = child.0.stdin.take().ok_or("missing git cat-file stdin")?;
-        let stdout = child.0.stdout.take().ok_or("missing git cat-file stdout")?;
-        let stderr = child.0.stderr.take().ok_or("missing git cat-file stderr")?;
-        let writer = Builder::new().spawn_scoped(scope, || write_queries(stdin, &blobs))?;
-        let errors = Builder::new().spawn_scoped(scope, move || read_stderr(stderr))?;
-        let read = read_blobs(BufReader::new(stdout), &blobs);
-        if read.is_err() {
-            let _ = child.0.kill();
-        }
-        let written = writer
-            .join()
-            .map_err(|_| io::Error::other("git cat-file writer thread panicked"))
-            .flatten();
-        let stderr = errors
-            .join()
-            .map_err(|_| io::Error::other("git cat-file stderr thread panicked"))
-            .flatten();
-        finish_batch(child.0.wait()?, read, written, stderr)
-    })
+    let mut child = start_batch(repo)?;
+    let stdin = child.0.stdin.take().ok_or("missing git cat-file stdin")?;
+    let stdout = child.0.stdout.take().ok_or("missing git cat-file stdout")?;
+    let totals = exchange_blobs(stdin, BufReader::new(stdout), &blobs)?;
+    let status = child.0.wait()?;
+    if !status.success() {
+        return Err(format!("git cat-file --batch failed ({status})").into());
+    }
+    Ok(totals)
 }
