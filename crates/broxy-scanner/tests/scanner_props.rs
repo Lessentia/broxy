@@ -3292,6 +3292,32 @@ fn check_embedded_handles<'a>(
     Ok(())
 }
 
+fn check_pem_replacement(actual: &str, public: &str) -> Result<(), TestCaseError> {
+    let wire = actual
+        .strip_prefix(public)
+        .and_then(|s| s.strip_suffix(" ok"))
+        .ok_or_else(|| TestCaseError::fail("PEM boundary"))?;
+    let handle = broxy_vault::RefHandle::parse(wire)
+        .map_err(|_| TestCaseError::fail("expected exactly one PEM handle"))?;
+    prop_assert_eq!(handle.kind(), broxy_vault::RefKind::Pem);
+    Ok(())
+}
+
+#[test]
+fn pem_replacement_requires_exactly_one_typed_handle() -> Result<(), TestCaseError> {
+    let public = "-----BEGIN XXXX\n";
+    let mut vault = test_vault();
+    let handle = vault.put(broxy_vault::RefKind::Pem, b"synthetic body", 1)?;
+    let pem = handle.as_str();
+    check_pem_replacement(&format!("{public}{pem} ok"), public)?;
+    for extra in [format!("X{pem}"), format!("{pem}X"), format!("{pem}{pem}")] {
+        assert!(check_pem_replacement(&format!("{public}{extra} ok"), public).is_err());
+    }
+    let other = vault.put(broxy_vault::RefKind::Secret, b"other", 1)?;
+    assert!(check_pem_replacement(&format!("{public}{} ok", other.as_str()), public).is_err());
+    Ok(())
+}
+
 // Preserve the minimized inputs from scanner_props.proptest-regressions when
 // changing generator distributions (a seed alone depends on the strategy).
 #[test]
@@ -3341,7 +3367,10 @@ proptest! {
         let input = format!("-----BEGIN {malformed}\n-----BEGIN PRIVATE KEY-----{}-----END PRIVATE KEY----- ok", "X".repeat(size));
         let actual = partitioned(&input, &width)?;
         prop_assert_eq!(&actual, &partitioned(&input, &[input.len()])?);
-        prop_assert!(actual.contains("{{ref:pem_") && !actual.contains("XXXX") && actual.ends_with(" ok"), "PEM boundary");
+        // The generated header can itself contain XXXX or be redacted independently.
+        let prefix = format!("-----BEGIN {malformed}\n");
+        let public = partitioned(&prefix, &[prefix.len()])?;
+        check_pem_replacement(&actual, &public)?;
     }
 
     #[test]
