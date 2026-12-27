@@ -162,7 +162,8 @@ fn rejects_malformed_metadata_and_invalid_deserialized_descriptors() {
 
 mod oracle_reference {
     use broxy_contour::{
-        ClassificationPolicy, ClassificationRule, FieldDescriptor, FieldType, SecurityClass,
+        ClassificationPolicy, ClassificationRule, FieldClassification, FieldDescriptor, FieldType,
+        RedactionAction, SecurityClass,
     };
 
     pub const DIRECT_PII_ID_EXACT: &[&str] = &[
@@ -371,6 +372,48 @@ mod oracle_reference {
         STRUCTURAL_FLAG_EXACT,
     ];
 
+    pub fn classify_field(
+        entity_name: &str,
+        field: &FieldDescriptor,
+        policy: ClassificationPolicy,
+    ) -> FieldClassification {
+        let (class, rule, matched_token) = evaluate(entity_name, field, policy);
+        let action = resolve_action(class, policy);
+        FieldClassification {
+            entity: entity_name.to_owned(),
+            field: field.name().to_owned(),
+            class,
+            action,
+            rule,
+            matched_token,
+        }
+    }
+
+    const fn resolve_action(
+        class: SecurityClass,
+        policy: ClassificationPolicy,
+    ) -> RedactionAction {
+        match class {
+            SecurityClass::DirectPii => RedactionAction::MaskSemanticToken,
+            SecurityClass::FreeTextDanger => {
+                if policy.strict_drop_free_text {
+                    RedactionAction::DropFreeText
+                } else {
+                    RedactionAction::RouteGate2Slm
+                }
+            }
+            SecurityClass::QuasiId => RedactionAction::GeneralizeQuasi,
+            SecurityClass::Commercial => {
+                if policy.protect_commercial {
+                    RedactionAction::MaskCommercial
+                } else {
+                    RedactionAction::PreserveVerbatim
+                }
+            }
+            SecurityClass::StructuralSafe => RedactionAction::PreserveVerbatim,
+        }
+    }
+
     pub fn evaluate(
         entity_name: &str,
         field: &FieldDescriptor,
@@ -494,7 +537,7 @@ mod oracle_reference {
             .any(|&needle| lower.contains(needle))
     }
 
-    fn compact_alnum(input: &str) -> String {
+    pub fn compact_alnum(input: &str) -> String {
         input.chars().filter(|c| c.is_alphanumeric()).collect()
     }
 
@@ -571,11 +614,15 @@ fn assert_matches_oracle(
 ) {
     let field = FieldDescriptor::new(field_name, field_type, true).expect("valid descriptor");
     let actual = classify_field(entity_name, &field, policy);
-    let expected = oracle_reference::evaluate(entity_name, &field, policy);
+    let expected = oracle_reference::classify_field(entity_name, &field, policy);
     assert_eq!(
-        (actual.class, actual.rule, actual.matched_token),
-        expected,
+        actual, expected,
         "mismatch on entity={entity_name:?} field={field_name:?} type={field_type:?} policy={policy:?}"
+    );
+    assert_eq!(
+        format!("{actual:?}"),
+        format!("{expected:?}"),
+        "Debug mismatch on entity={entity_name:?} field={field_name:?}"
     );
 }
 
@@ -809,4 +856,293 @@ fn stress_classifies_five_thousand_mixed_schema_fields_with_oracle_parity() {
         }
     }
     assert!(actual_iter.next().is_none());
+}
+
+fn maximal_overlap_fusion(left: &str, right: &str) -> Option<String> {
+    if left == right {
+        return None;
+    }
+    let left_chars: Vec<char> = left.chars().collect();
+    let right_chars: Vec<char> = right.chars().collect();
+    let max_overlap = left_chars.len().min(right_chars.len()).saturating_sub(1);
+    for overlap in (1..=max_overlap).rev() {
+        let start = left_chars.len().saturating_sub(overlap);
+        let left_tail = left_chars.get(start..)?;
+        let right_head = right_chars.get(..overlap)?;
+        if left_tail == right_head {
+            let mut fused = String::from(left);
+            for &ch in right_chars.get(overlap..)? {
+                fused.push(ch);
+            }
+            return Some(fused);
+        }
+    }
+    None
+}
+
+fn is_nested_needle(short: &str, long: &str) -> bool {
+    if short == long {
+        return false;
+    }
+    let short_compact = oracle_reference::compact_alnum(short);
+    let long_compact = oracle_reference::compact_alnum(long);
+    long.contains(short) || long_compact.contains(&short_compact)
+}
+
+#[test]
+fn cartesian_product_of_conflicting_tier_pairs_matches_main_oracle() {
+    let representatives: &[&str] = &[
+        // Tier 0: DirectPiiIdExact
+        "инн",
+        "фио",
+        "inn",
+        "passport",
+        // Tier 1: DirectPiiIdSubstr
+        "паспорт",
+        "снилс",
+        "patient_name",
+        "физлицо",
+        // Tier 2: DirectPiiContactSubstr (including е/ё variants)
+        "телефон",
+        "phone",
+        "email",
+        "расчетныйсчет",
+        "расчётныйсчёт",
+        // Tier 3: FreeTextSubstr
+        "комментар",
+        "clinical_note",
+        "notes",
+        "note",
+        // Tier 4: QuasiDemographicExact
+        "пол",
+        "sex",
+        // Tier 5: QuasiDemographicSubstr
+        "датарождения",
+        "birth_date",
+        "возраст",
+        "age",
+        // Tier 6: QuasiTemporalGeoSubstr
+        "город",
+        "city",
+        "zip_code",
+        "датадокумента",
+        // Tier 7: CommercialSubstr
+        "цена",
+        "контрагент",
+        "price",
+        "amount",
+        // Tier 8: StructuralCodeSubstr
+        "счетдт",
+        "мкб10",
+        "мкб",
+        "icd_10",
+        "uom",
+        // Tier 9: StructuralFlagExact
+        "код",
+        "code",
+        "ref_key",
+        "id",
+        "счет",
+    ];
+    let policy = ClassificationPolicy::standard();
+    let field_type = FieldType::String { max_len: Some(128) };
+
+    for &left in representatives {
+        let left_pascal = to_pascal_case(left);
+        let left_upper = left.to_uppercase();
+        for &right in representatives {
+            let right_pascal = to_pascal_case(right);
+            let forms = [
+                format!("{left}_{right}"),
+                format!("{left}{right}"),
+                format!("{left_pascal}{right_pascal}"),
+                format!("{left_upper}-{right}"),
+            ];
+            for name in &forms {
+                assert_matches_oracle("Catalog_Контрагенты", name, field_type, policy);
+            }
+        }
+    }
+
+    // Cross every single needle from all 10 lexicons against a representative of every tier.
+    let one_per_tier: [&str; 10] = [
+        "inn",
+        "snils",
+        "phone",
+        "comment",
+        "sex",
+        "age",
+        "city",
+        "price",
+        "icd_10",
+        "ref_key",
+    ];
+    for lexicon in oracle_reference::ALL_LEXICONS {
+        for &needle in *lexicon {
+            for other in one_per_tier {
+                assert_matches_oracle(
+                    "mis_encounters",
+                    &format!("{needle}_{other}"),
+                    field_type,
+                    policy,
+                );
+                assert_matches_oracle(
+                    "mis_encounters",
+                    &format!("{other}_{needle}"),
+                    field_type,
+                    policy,
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn all_overlapping_nested_bilingual_and_yo_conflicts_match_main_oracle() {
+    let all_needles: Vec<&str> = oracle_reference::ALL_LEXICONS
+        .iter()
+        .flat_map(|lex| lex.iter().copied())
+        .collect();
+    let policy = ClassificationPolicy::standard();
+    let field_type = FieldType::String { max_len: Some(128) };
+
+    let mut overlap_count = 0usize;
+    let mut nested_count = 0usize;
+    for &left in &all_needles {
+        for &right in &all_needles {
+            if let Some(fused) = maximal_overlap_fusion(left, right) {
+                overlap_count += 1;
+                assert_matches_oracle("Catalog_Overlap", &fused, field_type, policy);
+                assert_matches_oracle(
+                    "Catalog_Overlap",
+                    &fused.to_uppercase(),
+                    field_type,
+                    policy,
+                );
+                assert_matches_oracle(
+                    "Catalog_Overlap",
+                    &format!("pre_{fused}_post"),
+                    field_type,
+                    policy,
+                );
+            }
+            if is_nested_needle(left, right) {
+                nested_count += 1;
+                let nested_forms = [
+                    format!("{left}_{right}"),
+                    format!("{right}_{left}"),
+                    format!("{left}{right}"),
+                    format!("{right}{left}"),
+                    format!("{}{}", to_pascal_case(left), to_pascal_case(right)),
+                ];
+                for name in &nested_forms {
+                    assert_matches_oracle("Catalog_Nested", name, field_type, policy);
+                }
+            }
+        }
+    }
+    assert!(overlap_count > 500, "expected >500 overlap pairs, got {overlap_count}");
+    assert!(nested_count > 30, "expected >30 nested pairs, got {nested_count}");
+
+    let bilingual_and_yo = [
+        "inn_password_email_phone_id",
+        "id_phone_email_password_inn",
+        "password_email_phone_id",
+        "email_phone_id",
+        "phone_email_id",
+        "фио_телефон_комментарий_возраст_город_цена_мкб10_код",
+        "код_мкб10_цена_город_возраст_комментарий_телефон_фио",
+        "id_vat_doc_type_amount_city_position_sex_note_contact_info_физлицо_инн",
+        "ИНН_Password_Email_Телефон_ID",
+        "ПолеФиоPhoneКомментарийAgeCityPriceIcd10Code",
+        "телефономерудостовер",
+        "полисомснилс",
+        "физлицотчество",
+        "СчетДт_РасчетныйСчет",
+        "РасчетныйСчет_СчетДт",
+        "Счёт_РасчётныйСчёт",
+        "РасчётныйСчёт_РасчетныйСчет",
+        "РасчетныйСчет_РасчётныйСчёт",
+        "расчетныйсчет",
+        "расчётныйсчёт",
+        "РасчетныйСчет",
+        "РасчётныйСчёт",
+        "РАСЧЕТНЫЙСЧЕТ",
+        "РАСЧЁТНЫЙСЧЁТ",
+        "РасчётныйСчет",
+        "РасчетныйСчёт",
+        "расчётный_счёт",
+        "расчетный_счет",
+        "счёт",
+        "Счёт",
+        "СЧЁТ",
+        "счет",
+        "Счет",
+        "СЧЕТ",
+        "счётдт",
+        "СчётДт",
+        "проведён",
+        "Проведён",
+        "проведен",
+        "Проведен",
+        "i_n_n",
+        "p_o_l",
+        "r_e_f_k_e_y",
+        "р_а_с_ч_е_т_н_ы_й_с_ч_е_т",
+        "р_а_с_ч_ё_т_н_ы_й_с_ч_ё_т",
+        "ё_инн",
+        "Ё_ИНН",
+        "е_инн",
+        "Е_ИНН",
+    ];
+    let policies = [
+        ClassificationPolicy::standard(),
+        ClassificationPolicy::high_compliance(),
+        ClassificationPolicy {
+            protect_commercial: false,
+            strict_drop_free_text: false,
+            fail_closed_unknown_strings: false,
+        },
+    ];
+    for p in policies {
+        for name in bilingual_and_yo {
+            assert_matches_oracle("Document_Реализация", name, field_type, p);
+        }
+    }
+
+    // Explicit sanity assertions locking down key conflict winners.
+    let classify = |name: &str| {
+        let f = FieldDescriptor::new(name, field_type, true).expect("valid");
+        classify_field("Document_Реализация", &f, policy)
+    };
+    let hit = classify("inn_password_email_phone_id");
+    assert_eq!(hit.class, SecurityClass::DirectPii);
+    assert_eq!(hit.rule, ClassificationRule::DirectPiiIdentifier);
+    assert_eq!(hit.matched_token.as_deref(), Some("inn"));
+
+    let hit = classify("password_email_phone_id");
+    assert_eq!(hit.class, SecurityClass::DirectPii);
+    assert_eq!(hit.rule, ClassificationRule::DirectPiiContactOrBank);
+    assert_eq!(hit.matched_token.as_deref(), Some("phone"));
+
+    let hit = classify("телефономерудостовер");
+    assert_eq!(hit.rule, ClassificationRule::DirectPiiIdentifier);
+    assert_eq!(hit.matched_token.as_deref(), Some("номерудостовер"));
+
+    let hit = classify("полисомснилс");
+    assert_eq!(hit.rule, ClassificationRule::DirectPiiIdentifier);
+    assert_eq!(hit.matched_token.as_deref(), Some("снилс"));
+
+    let hit = classify("РасчётныйСчёт_РасчетныйСчет");
+    assert_eq!(hit.rule, ClassificationRule::DirectPiiContactOrBank);
+    assert_eq!(hit.matched_token.as_deref(), Some("расчетныйсчет"));
+
+    let hit = classify("РасчётныйСчёт");
+    assert_eq!(hit.rule, ClassificationRule::DirectPiiContactOrBank);
+    assert_eq!(hit.matched_token.as_deref(), Some("расчётныйсчёт"));
+
+    let hit = classify("СчётДт");
+    assert_eq!(hit.class, SecurityClass::FreeTextDanger);
+    assert_eq!(hit.rule, ClassificationRule::UnknownTextFailClosed);
+    assert_eq!(hit.matched_token, None);
 }
