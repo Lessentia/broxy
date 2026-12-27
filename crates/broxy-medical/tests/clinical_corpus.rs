@@ -621,3 +621,107 @@ fn semd_xml_strict_attribute_parser_matrix() -> TestResult {
 
     Ok(())
 }
+
+#[test]
+fn semd_xml_quote_gt_and_unicode_attr_regression_matrix() -> TestResult {
+    use broxy_medical::domain::semd_xml::strip_semd_headers_and_times;
+
+    let anchor = TimelineAnchor::new(ClinicalDate::new(2024, 5, 1)?);
+
+    // 6 attribute families x 4 quote/spacing forms = 24 cases (covers all 20 colab-23 matrix
+    // cells plus combined Unicode/diacritic/combining-mark/quoted `/>` cases).
+    let attr_families = [
+        ("ascii", "code=\"x\" xsi:type='TS'"),
+        ("note_gt_dq", "note=\"a > b\""),
+        ("note_gt_sq", "note='a > b'"),
+        ("note_selfclose", "note='x/>y'"),
+        ("local_cyr", "метка=\"x\" дата='y'"),
+        ("local_uni", "étiquette=\"x\" ns:метка='z' e\u{0301}t·1=\"ok\""),
+    ];
+    let value_forms = [
+        ("value=\"20240501\"", "value=\"T+0d\""),
+        ("value='20240501'", "value='T+0d'"),
+        ("value = \"2024-05-01\"", "value = \"T+0d\""),
+        ("value\t=\n\r '20240501'", "value\t=\n\r 'T+0d'"),
+    ];
+
+    for (family_name, prefix_attrs) in attr_families {
+        for (raw_val_attr, expected_val_attr) in value_forms {
+            let xml = format!(
+                "<hl7:ClinicalDocument xmlns:hl7=\"urn:hl7-org:v3\">\
+                 <hl7:recordTarget note=\"a > b\"><hl7:name>Иванов</hl7:name></hl7:recordTarget>\
+                 <hl7:author note=\"x/>y\"><hl7:author note=\"a > b\"/>СекретВрач</hl7:author>\
+                 <hl7:effectiveTime {prefix_attrs} {raw_val_attr}/>\
+                 <hl7:text>Диагноз J18.9, CRP 84, 500 мг.</hl7:text>\
+                 </hl7:ClinicalDocument>"
+            );
+            let (out, stripped, shifted) = strip_semd_headers_and_times(&xml, anchor)?;
+            assert_eq!(
+                stripped, 2,
+                "header strip failed for {family_name} / {raw_val_attr}"
+            );
+            assert_eq!(
+                shifted, 1,
+                "date shift failed for {family_name} / {raw_val_attr}: {out}"
+            );
+            assert!(
+                out.contains(expected_val_attr),
+                "expected `{expected_val_attr}` for {family_name}, got: {out}"
+            );
+            for forbidden in ["Иванов", "СекретВрач", "20240501", "2024-05-01"] {
+                assert!(
+                    !out.contains(forbidden),
+                    "leaked `{forbidden}` for {family_name} / {raw_val_attr} in {out}"
+                );
+            }
+
+            let report = scrub_semd_xml(&xml, anchor)?;
+            assert!(
+                report.preservation.is_fully_preserved(),
+                "missing signals for {family_name}: {:?}",
+                report.preservation
+            );
+            assert_eq!(report.risk.decision, QuasiIdDecision::Low);
+        }
+    }
+
+    // Decoy `value='20240501'` inside a quoted attribute containing `>` must stay untouched,
+    // while the real `value` attribute after it is shifted.
+    let decoy_xml = concat!(
+        "<hl7:ClinicalDocument xmlns:hl7=\"urn:hl7-org:v3\">",
+        "<мед:recordTarget метка=\"а > б\"><мед:name>Сидоров</мед:name></мед:recordTarget>",
+        "<мед:effectiveTime note=\"a > b value='20240501'\" метка = 'тест' value = \"20240503\"/>",
+        "</hl7:ClinicalDocument>",
+    );
+    let (decoy_out, decoy_stripped, decoy_shifted) =
+        strip_semd_headers_and_times(decoy_xml, anchor)?;
+    assert_eq!(decoy_stripped, 1);
+    assert_eq!(decoy_shifted, 1);
+    assert!(!decoy_out.contains("Сидоров"));
+    assert!(decoy_out.contains("note=\"a > b value='20240501'\""));
+    assert!(decoy_out.contains("value = \"T+2d\""));
+
+    // Fail-closed on unclosed quotes inside stripped header tags (zero PII leaks).
+    let fail_closed_headers = [
+        "<hl7:ClinicalDocument><hl7:recordTarget note=\"unclosed><hl7:name>Иванов</hl7:name></hl7:recordTarget></hl7:ClinicalDocument>",
+        "<hl7:ClinicalDocument><hl7:author><hl7:author note='unclosed>Секрет</hl7:author></hl7:author></hl7:ClinicalDocument>",
+    ];
+    for broken in fail_closed_headers {
+        let err = strip_semd_headers_and_times(broken, anchor);
+        assert!(
+            matches!(err, Err(MedicalError::MalformedXml(_))),
+            "expected fail-closed MalformedXml on `{broken}`, got `{err:?}`"
+        );
+    }
+
+    // Fail-safe on unclosed quote inside `<effectiveTime>`: no panic, and subsequent header
+    // blocks are still stripped cleanly without leaking patient names.
+    let unclosed_et = "<hl7:ClinicalDocument><hl7:effectiveTime note=\"unclosed><hl7:recordTarget><hl7:name>Иванов</hl7:name></hl7:recordTarget></hl7:ClinicalDocument>";
+    let (safe_out, safe_stripped, safe_shifted) =
+        strip_semd_headers_and_times(unclosed_et, anchor)?;
+    assert_eq!(safe_stripped, 1);
+    assert_eq!(safe_shifted, 0);
+    assert!(!safe_out.contains("Иванов"));
+
+    Ok(())
+}
