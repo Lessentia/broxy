@@ -1,6 +1,10 @@
+use zeroize::{Zeroize, Zeroizing};
+
 use super::ProxyError;
 
 const MAX_CHUNK_SIZE_LINE: usize = 64;
+const MAX_TRAILER_LINE: usize = 8192;
+const COMPACT_THRESHOLD: usize = 4096;
 
 /// Output of one step of [`ChunkedDecoder`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,7 +31,11 @@ enum ChunkState {
 #[derive(Debug)]
 pub struct ChunkedDecoder {
     state: ChunkState,
-    buf: Vec<u8>,
+    buf: Zeroizing<Vec<u8>>,
+    /// Cursor into `buf`; invariant: `read_pos <= buf.len()`.
+    read_pos: usize,
+    /// Offset relative to `read_pos` already scanned without finding `\r\n`.
+    scan_pos: usize,
     max_total_bytes: usize,
     decoded_total: usize,
 }
@@ -38,7 +46,9 @@ impl ChunkedDecoder {
     pub fn new(max_total_bytes: usize) -> Self {
         Self {
             state: ChunkState::SizeLine,
-            buf: Vec::new(),
+            buf: Zeroizing::new(Vec::new()),
+            read_pos: 0,
+            scan_pos: 0,
             max_total_bytes,
             decoded_total: 0,
         }
@@ -47,10 +57,11 @@ impl ChunkedDecoder {
     /// Feeds raw wire bytes into the decoder.
     pub fn push(&mut self, bytes: &[u8]) -> Result<(), ProxyError> {
         if !bytes.is_empty() {
+            self.compact_if_needed();
             self.buf.extend_from_slice(bytes);
         }
         if self.state == ChunkState::SizeLine {
-            bounded_line_end(&self.buf, MAX_CHUNK_SIZE_LINE)?;
+            self.scan_line_end(MAX_CHUNK_SIZE_LINE)?;
         }
         Ok(())
     }
@@ -61,11 +72,11 @@ impl ChunkedDecoder {
             match self.state {
                 ChunkState::Done => return Ok(ChunkStep::Complete),
                 ChunkState::SizeLine => {
-                    let Some(crlf) = bounded_line_end(&self.buf, MAX_CHUNK_SIZE_LINE)? else {
+                    let Some(crlf) = self.scan_line_end(MAX_CHUNK_SIZE_LINE)? else {
                         return Ok(ChunkStep::NeedMore);
                     };
-                    let size = parse_chunk_size(self.buf.get(..crlf).unwrap_or(&[]))?;
-                    self.buf.drain(..crlf + 2);
+                    let size = parse_chunk_size(self.unread().get(..crlf).unwrap_or(&[]))?;
+                    self.consume(crlf.saturating_add(2));
                     if size == 0 {
                         self.state = ChunkState::Trailers;
                     } else {
@@ -79,13 +90,15 @@ impl ChunkedDecoder {
                     }
                 }
                 ChunkState::Data { remaining } => {
-                    if self.buf.is_empty() {
+                    let unread = self.unread();
+                    if unread.is_empty() {
                         return Ok(ChunkStep::NeedMore);
                     }
-                    let take = remaining.min(self.buf.len());
-                    let data: Vec<u8> = self.buf.drain(..take).collect();
+                    let take = remaining.min(unread.len());
+                    let data = unread.get(..take).unwrap_or(&[]).to_vec();
+                    self.consume(take);
                     self.decoded_total = self.decoded_total.saturating_add(take);
-                    let left = remaining - take;
+                    let left = remaining.saturating_sub(take);
                     self.state = if left == 0 {
                         ChunkState::DataCrlf
                     } else {
@@ -94,27 +107,28 @@ impl ChunkedDecoder {
                     return Ok(ChunkStep::Data(data));
                 }
                 ChunkState::DataCrlf => {
-                    if self.buf.len() < 2 {
+                    let unread = self.unread();
+                    if unread.len() < 2 {
                         return Ok(ChunkStep::NeedMore);
                     }
-                    if self.buf.get(..2) != Some(b"\r\n".as_slice()) {
+                    if unread.get(..2) != Some(b"\r\n".as_slice()) {
                         return Err(ProxyError::InvalidHttp(
                             "missing CRLF delimiter after chunk payload".to_string(),
                         ));
                     }
-                    self.buf.drain(..2);
+                    self.consume(2);
                     self.state = ChunkState::SizeLine;
                 }
                 ChunkState::Trailers => {
-                    if self.buf.len() >= 2 && self.buf.get(..2) == Some(b"\r\n".as_slice()) {
-                        self.buf.drain(..2);
+                    if self.unread().get(..2) == Some(b"\r\n".as_slice()) {
+                        self.consume(2);
                         self.state = ChunkState::Done;
                         return Ok(ChunkStep::Complete);
                     }
-                    let Some(crlf) = bounded_line_end(&self.buf, 8192)? else {
+                    let Some(crlf) = self.scan_line_end(MAX_TRAILER_LINE)? else {
                         return Ok(ChunkStep::NeedMore);
                     };
-                    self.buf.drain(..crlf + 2);
+                    self.consume(crlf.saturating_add(2));
                 }
             }
         }
@@ -130,6 +144,50 @@ impl ChunkedDecoder {
             ))
         }
     }
+
+    fn unread(&self) -> &[u8] {
+        self.buf.get(self.read_pos..).unwrap_or(&[])
+    }
+
+    fn consume(&mut self, n: usize) {
+        self.read_pos = self.read_pos.saturating_add(n).min(self.buf.len());
+        self.scan_pos = 0;
+        if self.read_pos == self.buf.len() {
+            self.clear_buf();
+        }
+    }
+
+    fn clear_buf(&mut self) {
+        if !self.buf.is_empty() {
+            self.buf.as_mut_slice().zeroize();
+            self.buf.clear();
+        }
+        self.read_pos = 0;
+    }
+
+    fn compact_if_needed(&mut self) {
+        if self.read_pos == 0 {
+            return;
+        }
+        if self.read_pos >= self.buf.len() {
+            self.clear_buf();
+            return;
+        }
+        let unread_len = self.buf.len().saturating_sub(self.read_pos);
+        if self.read_pos >= COMPACT_THRESHOLD && self.read_pos >= unread_len {
+            self.buf.copy_within(self.read_pos.., 0);
+            if let Some(tail) = self.buf.get_mut(unread_len..) {
+                tail.zeroize();
+            }
+            self.buf.truncate(unread_len);
+            self.read_pos = 0;
+        }
+    }
+
+    fn scan_line_end(&mut self, limit: usize) -> Result<Option<usize>, ProxyError> {
+        let unread = self.buf.get(self.read_pos..).unwrap_or(&[]);
+        bounded_line_end(unread, limit, &mut self.scan_pos)
+    }
 }
 
 /// Encodes one HTTP/1.1 chunked-transfer frame (`<hex>\r\n<bytes>\r\n`).
@@ -143,15 +201,28 @@ pub fn encode_http_chunk(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
-fn bounded_line_end(buf: &[u8], limit: usize) -> Result<Option<usize>, ProxyError> {
-    let end = buf.windows(2).position(|w| w == b"\r\n");
-    let len = end.unwrap_or_else(|| buf.strip_suffix(b"\r").unwrap_or(buf).len());
+fn bounded_line_end(
+    buf: &[u8],
+    limit: usize,
+    scan_pos: &mut usize,
+) -> Result<Option<usize>, ProxyError> {
+    let window_len = buf.len().min(limit.saturating_add(2));
+    let window = buf.get(..window_len).unwrap_or(buf);
+    let search_from = scan_pos.saturating_sub(1).min(window.len());
+    let tail = window.get(search_from..).unwrap_or(&[]);
+    if let Some(rel) = tail.windows(2).position(|w| w == b"\r\n") {
+        let crlf = search_from.saturating_add(rel);
+        *scan_pos = crlf;
+        return Ok(Some(crlf));
+    }
+    let len = window.strip_suffix(b"\r").unwrap_or(window).len();
     if len > limit {
         return Err(ProxyError::InvalidHttp(
             "oversized HTTP chunk framing line".into(),
         ));
     }
-    Ok(end)
+    *scan_pos = window.len();
+    Ok(None)
 }
 
 fn parse_chunk_size(line_bytes: &[u8]) -> Result<usize, ProxyError> {
