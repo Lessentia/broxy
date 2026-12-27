@@ -22,8 +22,20 @@ impl NormalizedText {
     /// Maps a normalized byte range `norm_start..norm_end` back to original UTF-8 byte bounds.
     #[must_use]
     pub fn map_span(&self, norm_start: usize, norm_end: usize) -> Option<(usize, usize)> {
-        if norm_start >= norm_end || self.spans.is_empty() {
+        if norm_start >= norm_end {
             return None;
+        }
+        if self.spans.is_empty() {
+            if self.stripped_invisibles != 0
+                || self.obfuscated_chars != 0
+                || self.text.is_empty()
+                || norm_start >= self.text.len()
+            {
+                return None;
+            }
+            let start = self.text.floor_char_boundary(norm_start);
+            let end = self.text.ceil_char_boundary(norm_end.min(self.text.len()));
+            return Some((start, end));
         }
         let first_idx = self.spans.partition_point(|s| s.norm_end <= norm_start);
         let last_idx = self.spans.partition_point(|s| s.norm_start < norm_end);
@@ -40,11 +52,24 @@ impl NormalizedText {
 /// Used before checksum scanning so inserted ZWSP/ZWNJ cannot evade digit validators.
 #[must_use]
 pub fn strip_invisibles(orig: &str) -> NormalizedText {
+    let Some((prefix, tail)) = split_at_first_strip_change(orig) else {
+        return NormalizedText {
+            text: orig.to_owned(),
+            spans: Vec::new(),
+            obfuscated_chars: 0,
+            stripped_invisibles: 0,
+        };
+    };
+
     let mut text = String::with_capacity(orig.len());
-    let mut spans = Vec::with_capacity(orig.chars().count());
+    text.push_str(prefix);
+    let mut spans = Vec::with_capacity(orig.len().div_ceil(2));
+    push_identity_prefix_spans(prefix, &mut spans);
+    let first_change = prefix.len();
     let mut stripped_invisibles = 0usize;
 
-    for (orig_start, ch) in orig.char_indices() {
+    for (rel_start, ch) in tail.char_indices() {
+        let orig_start = first_change + rel_start;
         let orig_end = orig_start + ch.len_utf8();
         if is_invisible(ch) {
             stripped_invisibles += 1;
@@ -75,32 +100,40 @@ pub fn strip_invisibles(orig: &str) -> NormalizedText {
 #[must_use]
 pub fn normalize_for_match(orig: &str) -> NormalizedText {
     let mut text = String::with_capacity(orig.len());
-    let mut spans = Vec::with_capacity(orig.chars().count());
+    let mut spans = Vec::new();
+    let mut identity = true;
     let mut obfuscated_chars = 0usize;
     let mut stripped_invisibles = 0usize;
 
     for (orig_start, ch) in orig.char_indices() {
-        let orig_end = orig_start + ch.len_utf8();
+        let orig_len = ch.len_utf8();
         if is_invisible(ch) {
             stripped_invisibles += 1;
+            if identity {
+                identity = false;
+                materialize_identity_prefix(orig, orig_start, &mut spans);
+            }
             continue;
         }
-        let space_norm = normalize_space(ch);
-        let (folded, was_confusable) = fold_confusable_to_cyrillic(space_norm);
+        let (folded, was_confusable) = fold_confusable_to_cyrillic(normalize_space(ch));
         if was_confusable {
             obfuscated_chars += 1;
         }
         let norm_start = text.len();
-        for lower in folded.to_lowercase() {
-            let final_ch = if lower == 'ё' { 'е' } else { lower };
-            text.push(final_ch);
-        }
+        let emitted = push_lowercase_folded(folded, &mut text);
         let norm_end = text.len();
+        if identity {
+            if !was_confusable && emitted == 1 && norm_end == norm_start + orig_len {
+                continue;
+            }
+            identity = false;
+            materialize_identity_prefix(orig, orig_start, &mut spans);
+        }
         spans.push(CharSpan {
             norm_start,
             norm_end,
             orig_start,
-            orig_end,
+            orig_end: orig_start + orig_len,
         });
     }
 
@@ -110,6 +143,70 @@ pub fn normalize_for_match(orig: &str) -> NormalizedText {
         obfuscated_chars,
         stripped_invisibles,
     }
+}
+
+/// Splits `orig` at the first invisible or exotic-space character using UTF-8 lead bytes.
+/// Every char matched by `is_invisible` or `normalize_space` starts with `0xC2`, `0xE2`, or `0xEF`.
+fn split_at_first_strip_change(orig: &str) -> Option<(&str, &str)> {
+    let bytes = orig.as_bytes();
+    let mut pos = 0usize;
+    while let Some(tail) = bytes.get(pos..) {
+        let rel = tail.iter().position(|&b| matches!(b, 0xC2 | 0xE2 | 0xEF))?;
+        let idx = pos + rel;
+        let rest = orig.get(idx..)?;
+        let ch = rest.chars().next()?;
+        if is_invisible(ch) || normalize_space(ch) != ch {
+            return Some((orig.get(..idx)?, rest));
+        }
+        pos = idx + ch.len_utf8();
+    }
+    None
+}
+
+fn push_identity_prefix_spans(prefix: &str, spans: &mut Vec<CharSpan>) {
+    for (start, ch) in prefix.char_indices() {
+        let end = start + ch.len_utf8();
+        spans.push(CharSpan {
+            norm_start: start,
+            norm_end: end,
+            orig_start: start,
+            orig_end: end,
+        });
+    }
+}
+
+fn materialize_identity_prefix(orig: &str, byte_end: usize, spans: &mut Vec<CharSpan>) {
+    spans.reserve(orig.len().div_ceil(2));
+    if let Some(prefix) = orig.get(..byte_end) {
+        push_identity_prefix_spans(prefix, spans);
+    }
+}
+
+#[inline]
+fn fast_lowercase_folded(ch: char) -> Option<char> {
+    if ch.is_ascii() {
+        return Some(ch.to_ascii_lowercase());
+    }
+    match ch {
+        'а'..='я' => Some(ch),
+        'А'..='Я' => char::from_u32(u32::from(ch) + 0x20),
+        'Ё' | 'ё' => Some('е'),
+        _ => None,
+    }
+}
+
+#[inline]
+fn push_lowercase_folded(folded: char, text: &mut String) -> usize {
+    if let Some(lower) = fast_lowercase_folded(folded) {
+        text.push(lower);
+        return 1;
+    }
+    let mut count = 0usize;
+    for lower in folded.to_lowercase() {
+        text.push(if lower == 'ё' { 'е' } else { lower });
+        count += 1;
+    }
+    count
 }
 
 /// Returns true if an original span contains zero-width/invisible chars or Latin lookalikes.
