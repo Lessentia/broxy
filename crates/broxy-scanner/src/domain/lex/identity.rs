@@ -101,6 +101,19 @@ fn incomplete(text: &str, handles: &[(usize, usize)], ends: &mut Ends) -> Option
     lead.read(text, context, text.len(), handles, ends)
 }
 
+fn is_uri_login(left: &str) -> bool {
+    let Some(before) = left.strip_suffix("://") else {
+        return false;
+    };
+    let prefix = before
+        .trim_end_matches(|c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+    let scheme = left[prefix.len()..].to_ascii_lowercase();
+    matches!(scheme.as_str(), "http://" | "https://" | "ws://" | "wss://")
+        || super::RULES
+            .iter()
+            .any(|(rule, names)| *rule == super::Rule::Uri && names.contains(&scheme.as_str()))
+}
+
 fn field(
     text: &str,
     sep: usize,
@@ -118,20 +131,8 @@ fn field(
     let left = &head_all[..context];
     // A URI login named "user" or "host" must not start a second field that eats the host.
     // Limit this to protocols with their own credential grammar and the colon separator.
-    if !quoted
-        && text.as_bytes().get(sep) == Some(&b':')
-        && let Some(before) = left.strip_suffix("://")
-    {
-        let prefix = before
-            .trim_end_matches(|c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
-        let scheme = left[prefix.len()..].to_ascii_lowercase();
-        if matches!(scheme.as_str(), "http://" | "https://" | "ws://" | "wss://")
-            || super::RULES
-                .iter()
-                .any(|(rule, names)| *rule == super::Rule::Uri && names.contains(&scheme.as_str()))
-        {
-            return None;
-        }
+    if !quoted && text.as_bytes().get(sep) == Some(&b':') && is_uri_login(left) {
+        return None;
     }
     let after_sep = &text[sep + 1..];
     let tail = if quoted {

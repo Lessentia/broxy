@@ -43,6 +43,17 @@ impl ActorState {
             .map_err(normalize_missing)
     }
 
+    fn stats_response(&self) -> IpcResponse {
+        let s = self.vault.stats();
+        IpcResponse::Stats {
+            live_entries: s.live_entries,
+            tainted_entries: s.tainted_entries,
+            mlocked_entries: s.mlocked_entries,
+            burned_total: s.burned_total,
+            logs_stored: self.logs.len(),
+        }
+    }
+
     pub(super) fn process_ipc(&mut self, request: IpcRequest, now: u64) -> IpcResponse {
         match request {
             IpcRequest::Redact { text } => match self.redact(&text, now) {
@@ -54,16 +65,7 @@ impl ActorState {
             }
             IpcRequest::ResolveCleanHandle { handle } => self.resolve_clean_handle(&handle, now),
             IpcRequest::Burn => self.burn_with(Vault::burn_and_reseed),
-            IpcRequest::Stats => {
-                let s = self.vault.stats();
-                IpcResponse::Stats {
-                    live_entries: s.live_entries,
-                    tainted_entries: s.tainted_entries,
-                    mlocked_entries: s.mlocked_entries,
-                    burned_total: s.burned_total,
-                    logs_stored: self.logs.len(),
-                }
-            }
+            IpcRequest::Stats => self.stats_response(),
             IpcRequest::LogIngest { raw } => self
                 .ingest_log(&raw, now)
                 .unwrap_or_else(|(code, err)| ipc_error_coded(code, err)),

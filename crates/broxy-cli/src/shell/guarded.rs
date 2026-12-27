@@ -154,6 +154,14 @@ fn prepare(
     Ok((plan, intent))
 }
 
+fn invocation_key(source: &Invocation) -> String {
+    let key = match source {
+        Invocation::Script(s) => s.to_owned(),
+        Invocation::Argv { program, args } => format!("{program:?} {args:?}"),
+    };
+    broxy_ops::domain::compare::sha256_hex(key.as_bytes())
+}
+
 pub fn run(
     terminal: &mut dyn Terminal,
     config: Option<PathBuf>,
@@ -207,11 +215,7 @@ pub fn run(
             err.message
         })?;
     }
-    let key = match &source {
-        Invocation::Script(s) => s.to_owned(),
-        Invocation::Argv { program, args } => format!("{program:?} {args:?}"),
-    };
-    let key = broxy_ops::domain::compare::sha256_hex(key.as_bytes());
+    let key = invocation_key(&source);
     fail(terminal, Stage::Reference, FailureReason::PolicyBlocked);
     let (plan, git_intent) = prepare(source, &ep, prior)?;
     fail(terminal, Stage::Policy, FailureReason::PolicyBlocked);

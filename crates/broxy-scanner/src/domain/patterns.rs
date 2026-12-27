@@ -142,14 +142,7 @@ impl ScannerEngine {
                         data_fields.push((lexeme, units));
                         return;
                     }
-                    if lexeme.accepted {
-                        candidates.push(DetectedSpan {
-                            context_start: e.context,
-                            start: e.value_range.start,
-                            end: e.value_range.end,
-                            kind: e.kind,
-                        });
-                    }
+                    push_accepted(&mut candidates, &lexeme);
                     witness(lexeme);
                 },
             );
@@ -175,14 +168,7 @@ impl ScannerEngine {
                 policy.secrets.is_enabled(),
                 policy.fingerprint.is_enabled(),
                 |hit| {
-                    if hit.accepted {
-                        candidates.push(DetectedSpan {
-                            context_start: hit.evidence.context,
-                            start: hit.evidence.value_range.start,
-                            end: hit.evidence.value_range.end,
-                            kind: hit.evidence.kind,
-                        });
-                    }
+                    push_accepted(&mut candidates, &hit);
                     witness(hit);
                 },
             );
@@ -232,6 +218,17 @@ impl ScannerEngine {
     #[must_use]
     pub fn has_pem_marker(&self, text: &str) -> bool {
         text.contains(super::pem::BEGIN)
+    }
+}
+
+fn push_accepted(candidates: &mut Vec<DetectedSpan>, hit: &Lexeme) {
+    if hit.accepted {
+        candidates.push(DetectedSpan {
+            context_start: hit.evidence.context,
+            start: hit.evidence.value_range.start,
+            end: hit.evidence.value_range.end,
+            kind: hit.evidence.kind,
+        });
     }
 }
 

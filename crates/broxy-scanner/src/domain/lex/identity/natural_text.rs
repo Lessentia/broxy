@@ -81,6 +81,57 @@ fn device(text: &str, at: usize) -> Option<std::ops::Range<usize>> {
     Some(at - owner.len()..at + right.len() - tail.len())
 }
 
+fn skip_bare_name(
+    text: &str,
+    word: &str,
+    role: &str,
+    name: &str,
+    offset: usize,
+    end: usize,
+) -> bool {
+    let assigned = text
+        .get(..offset)
+        .is_some_and(|s| s.ends_with("for ") || s.ends_with("для "));
+    let predicate = role == word
+        && (assigned && name == "in"
+            || !assigned
+                && matches!(
+                    (role, name),
+                    ("client" | "server" | "peer", "TLS" | "HTTP" | "TCP")
+                        | ("owner" | "user" | "tenant", "policy" | "permissions")
+                ));
+    // In network diagnostics a bare terminal OS status after server: is a predicate.
+    // Quoted values, assignments, role arguments and longer names remain private.
+    if !assigned
+        && word == "server:"
+        && matches!(name, "ECONNREFUSED" | "ECONNRESET" | "ETIMEDOUT")
+        && text.get(end..).is_some_and(|s| {
+            let rest = s.trim_start_matches([' ', '\t']);
+            rest.is_empty() || rest.starts_with(['\r', '\n'])
+        })
+    {
+        return true;
+    }
+    predicate
+        || name.is_empty()
+        || name.starts_with(['=', ':', '{', '['])
+        || name.contains('=')
+        || matches!(
+            name.trim_end_matches(':'),
+            "INFO" | "WARN" | "DEBUG" | "FATAL" | "TRACE" | "ERROR"
+        )
+        || (!assigned
+            && !name.starts_with(char::is_uppercase)
+            && !matches!(
+                role,
+                "tenant" | "customer" | "owner" | "contact" | "maintainer" | "author"
+            ))
+        || matches!(
+            name,
+            "not" | "is" | "of" | "missing" | "unavailable" | "failed" | "timeout" | "HTTP" | "ID"
+        )
+}
+
 pub(super) fn prose(
     text: &str,
     handles: &[(usize, usize)],
@@ -137,56 +188,7 @@ pub(super) fn prose(
             let Some(name) = text.get(start..end) else {
                 continue;
             };
-            let assigned = text
-                .get(..range.start)
-                .is_some_and(|s| s.ends_with("for ") || s.ends_with("для "));
-            let predicate = role == word
-                && (assigned && name == "in"
-                    || !assigned
-                        && matches!(
-                            (role, name),
-                            ("client" | "server" | "peer", "TLS" | "HTTP" | "TCP")
-                                | ("owner" | "user" | "tenant", "policy" | "permissions")
-                        ));
-            // In network diagnostics a bare terminal OS status after server: is a predicate.
-            // Quoted values, assignments, role arguments and longer names remain private.
-            if !assigned
-                && word == "server:"
-                && matches!(name, "ECONNREFUSED" | "ECONNRESET" | "ETIMEDOUT")
-                && text.get(end..).is_some_and(|s| {
-                    let rest = s.trim_start_matches([' ', '\t']);
-                    rest.is_empty() || rest.starts_with(['\r', '\n'])
-                })
-            {
-                continue;
-            }
-            if predicate
-                || name.is_empty()
-                || name.starts_with(['=', ':', '{', '['])
-                || name.contains('=')
-                || matches!(
-                    name.trim_end_matches(':'),
-                    "INFO" | "WARN" | "DEBUG" | "FATAL" | "TRACE" | "ERROR"
-                )
-                || (!assigned
-                    && !name.starts_with(char::is_uppercase)
-                    && !matches!(
-                        role,
-                        "tenant" | "customer" | "owner" | "contact" | "maintainer" | "author"
-                    ))
-                || matches!(
-                    name,
-                    "not"
-                        | "is"
-                        | "of"
-                        | "missing"
-                        | "unavailable"
-                        | "failed"
-                        | "timeout"
-                        | "HTTP"
-                        | "ID"
-                )
-            {
+            if skip_bare_name(text, word, role, name, range.start, end) {
                 continue;
             }
             let next = text

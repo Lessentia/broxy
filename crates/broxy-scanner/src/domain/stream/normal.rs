@@ -90,16 +90,7 @@ impl StreamScanner {
 
         // The forced cut is inside a connected component of lexical intervals. Commit a
         // complete component, or carry its outermost still-open grammar through the next frame.
-        let mut end = target;
-        loop {
-            let next = ranges()
-                .filter(|&(s, _)| s < end)
-                .fold(end, |acc, (_, e)| acc.max(e));
-            if next == end {
-                break;
-            }
-            end = next;
-        }
+        let end = component_end(target, ranges);
         let partial = find_partial_handle_start(text);
         let open = facts
             .iter()
@@ -191,6 +182,21 @@ impl StreamScanner {
         self.heads = heads;
         self.phase = Phase::Token(continuation);
         Ok(())
+    }
+}
+
+fn component_end<I: Iterator<Item = (usize, usize)>>(
+    mut end: usize,
+    ranges: impl Fn() -> I,
+) -> usize {
+    loop {
+        let next = ranges()
+            .filter(|&(s, _)| s < end)
+            .fold(end, |acc, (_, e)| acc.max(e));
+        if next == end {
+            return end;
+        }
+        end = next;
     }
 }
 

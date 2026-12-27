@@ -150,7 +150,10 @@ fn diagnostic<T: TryFrom<i64> + Copy>(
     Ok(best)
 }
 
-fn parse_object(map: &BTreeMap<String, Tree>) -> Result<Option<Fact>, &'static str> {
+fn node_and_ip(
+    map: &BTreeMap<String, Tree>,
+    status: Option<&str>,
+) -> Result<(Option<String>, Option<IpAddr>), &'static str> {
     const HOSTS: &[&str] = &[
         "host",
         "hostname",
@@ -164,6 +167,33 @@ fn parse_object(map: &BTreeMap<String, Tree>) -> Result<Option<Fact>, &'static s
         "machine",
     ];
     const IPS: &[&str] = &["ip", "client_ip", "clientIp", "remote_addr", "remoteAddr"];
+    let raw_addr = str_of(map, &["address"]);
+    let is_dev = broxy_scanner::domain::fingerprint::environment_marker("status", status)
+        || ["lastReachedAt", "environmentId", "deviceId", "machineId"]
+            .iter()
+            .any(|k| map.contains_key(*k));
+    let ip = match (str_of(map, IPS), raw_addr) {
+        (Some(s), _) => Some(s.parse::<IpAddr>().map_err(|_| INVALID)?),
+        (None, Some(s)) => s.parse::<IpAddr>().ok(),
+        (None, None) => None,
+    };
+    let node = str_of(map, HOSTS)
+        .or_else(|| is_dev.then(|| str_of(map, &["label"])).flatten())
+        .or_else(|| ip.is_none().then_some(raw_addr).flatten())
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase);
+    Ok((node, ip))
+}
+
+fn http_rank(c: u16) -> Health {
+    match c {
+        400..=599 => Health::Failing,
+        200..=299 => Health::Healthy,
+        _ => Health::Unknown,
+    }
+}
+
+fn parse_object(map: &BTreeMap<String, Tree>) -> Result<Option<Fact>, &'static str> {
     let mut status = None;
     let mut numeric_status = None;
     for key in ["status", "state"] {
@@ -189,15 +219,9 @@ fn parse_object(map: &BTreeMap<String, Tree>) -> Result<Option<Fact>, &'static s
         return Err(INVALID);
     }
     let raw_error = str_of(map, &errors).map(str::trim);
-    let raw_addr = str_of(map, &["address"]);
     let port: Option<u16> = diagnostic(map, &["port", "dst_port", "target_port"], |_| {
         Health::Healthy
     })?;
-    let http_rank = |c| match c {
-        400..=599 => Health::Failing,
-        200..=299 => Health::Healthy,
-        _ => Health::Unknown,
-    };
     let http_field = diagnostic(
         map,
         &["http", "http_status", "status_code", "statusCode"],
@@ -212,21 +236,7 @@ fn parse_object(map: &BTreeMap<String, Tree>) -> Result<Option<Fact>, &'static s
         0 => Health::Healthy,
         _ => Health::Unknown,
     })?;
-    let is_dev =
-        broxy_scanner::domain::fingerprint::environment_marker("status", status.map(|(_, s)| s))
-            || ["lastReachedAt", "environmentId", "deviceId", "machineId"]
-                .iter()
-                .any(|k| map.contains_key(*k));
-    let ip = match (str_of(map, IPS), raw_addr) {
-        (Some(s), _) => Some(s.parse::<IpAddr>().map_err(|_| INVALID)?),
-        (None, Some(s)) => s.parse::<IpAddr>().ok(),
-        (None, None) => None,
-    };
-    let node = str_of(map, HOSTS)
-        .or_else(|| is_dev.then(|| str_of(map, &["label"])).flatten())
-        .or_else(|| ip.is_none().then_some(raw_addr).flatten())
-        .filter(|s| !s.is_empty())
-        .map(str::to_ascii_lowercase);
+    let (node, ip) = node_and_ip(map, status.map(|(_, s)| s))?;
     let sha256 = match str_of(map, &["sha256", "digest", "checksum"]) {
         Some(h) if h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()) => {
             Some(h.to_ascii_lowercase())

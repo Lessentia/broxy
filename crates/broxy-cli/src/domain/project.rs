@@ -142,12 +142,10 @@ fn bound_ports(all: BTreeMap<u16, usize>) -> (BTreeMap<u16, usize>, usize, usize
 }
 
 fn render_summary(facts: &[Fact]) -> Result<String, &'static str> {
-    let (mut by_status, mut by_http, mut by_error, mut all_ports) = (
-        BTreeMap::new(),
-        BTreeMap::new(),
-        BTreeMap::new(),
-        BTreeMap::new(),
-    );
+    let mut by_status = BTreeMap::new();
+    let mut by_http = BTreeMap::new();
+    let mut by_error = BTreeMap::new();
+    let mut all_ports = BTreeMap::new();
     let (mut all_addrs, mut all_digests) = (BTreeSet::new(), BTreeSet::new());
     let (mut groups, mut nodes): (BTreeMap<DiagFields, GroupAcc>, HashMap<String, NodeAgg>) =
         (BTreeMap::new(), HashMap::new());
