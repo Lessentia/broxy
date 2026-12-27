@@ -1,10 +1,12 @@
 //! Compact closed-world structural config diff for JSON, TOML, YAML, and text coordinates.
 //! Emits changed key paths and safe scalar deltas while withholding secrets and private strings.
 mod compare;
+mod json_numbers;
 use compare::compare_trees;
 
-use super::diff::{DiffOutcome, diff_bytes};
+use super::diff::{text, unified_diff};
 use super::validate::{FormatKind, validate_syntax};
+use super::yaml::scalar;
 use saphyr_parser::{Event, Parser, ScalarStyle};
 use serde::{
     Deserialize, Deserializer, Serialize,
@@ -96,8 +98,6 @@ struct StructuralDiff {
 #[derive(Serialize)]
 struct TextSummary {
     format: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    identical: Option<bool>,
     added_lines: usize,
     removed_lines: usize,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -166,9 +166,28 @@ fn detect_and_parse(ta: &str, tb: &str, ha: &str, hb: &str) -> Option<(&'static 
         ("yaml" | "yml", _) | (_, "yaml" | "yml") => &["yaml"],
         _ => &["json", "toml", "yaml"],
     };
-    order
-        .iter()
-        .find_map(|&fmt| Some((fmt, parse_doc(fmt, ta)?, parse_doc(fmt, tb)?)))
+    for &fmt in order {
+        if let Some(a) = parse_doc(fmt, ta)
+            && let Some(b) = parse_doc(fmt, tb)
+        {
+            if fmt == "json" && !(json_numbers::fit(ta) && json_numbers::fit(tb)) {
+                return None;
+            }
+            return Some((fmt, a, b));
+        }
+        // [1e500] overflows Tree but is valid JSON. Do not reinterpret it
+        // as a TOML table header when comparing two JSON documents.
+        if fmt == "json"
+            && order.len() > 1
+            && [ta, tb].iter().all(|s| {
+                s.trim_start().starts_with(['{', '['])
+                    && serde_json::from_str::<serde::de::IgnoredAny>(s).is_ok()
+            })
+        {
+            return None;
+        }
+    }
+    None
 }
 
 fn parse_doc(fmt: &str, text: &str) -> Option<Tree> {
@@ -204,8 +223,8 @@ fn parse_yaml(text: &str) -> Option<Tree> {
             | Event::DocumentStart(_)
             | Event::DocumentEnd
             | Event::Nothing => {}
-            Event::MappingStart(_, _) => stack.push(YamlFrame::Map(BTreeMap::new(), None)),
-            Event::SequenceStart(_, _) => stack.push(YamlFrame::Seq(Vec::new())),
+            Event::MappingStart(_, None) => stack.push(YamlFrame::Map(BTreeMap::new(), None)),
+            Event::SequenceStart(_, None) => stack.push(YamlFrame::Seq(Vec::new())),
             Event::MappingEnd => {
                 let Some(YamlFrame::Map(m, None)) = stack.pop() else {
                     return None;
@@ -218,34 +237,32 @@ fn parse_yaml(text: &str) -> Option<Tree> {
                 };
                 push_yaml(&mut stack, &mut root, Tree::Seq(s))?;
             }
-            Event::Scalar(val, style, _, _) => {
-                push_yaml(&mut stack, &mut root, yaml_scalar(&val, style))?
+            Event::Scalar(val, style, _, None) => {
+                push_yaml(&mut stack, &mut root, yaml_scalar(&val, style)?)?
             }
-            Event::Alias(_) => return None,
+            Event::Alias(_)
+            | Event::Scalar(_, _, _, Some(_))
+            | Event::MappingStart(_, Some(_))
+            | Event::SequenceStart(_, Some(_)) => return None,
         }
     }
     stack.is_empty().then_some(root).flatten()
 }
 
-fn yaml_scalar(val: &str, style: ScalarStyle) -> Tree {
-    if style != ScalarStyle::Plain {
-        return Tree::Str(val.to_owned());
-    }
-    match val {
-        "" | "null" | "Null" | "NULL" | "~" => Tree::Null,
-        "true" | "True" | "TRUE" => Tree::Bool(true),
-        "false" | "False" | "FALSE" => Tree::Bool(false),
-        _ => val
-            .parse::<i64>()
-            .map(Tree::Int)
-            .or_else(|_| {
-                val.parse::<f64>()
-                    .ok()
-                    .filter(|f| f.is_finite())
-                    .map(Tree::Float)
-                    .ok_or(())
-            })
-            .unwrap_or_else(|()| Tree::Str(val.to_owned())),
+fn yaml_scalar(val: &str, style: ScalarStyle) -> Option<Tree> {
+    let (tag, value) = scalar::resolve(val, style, None).ok()?;
+    match tag.strip_prefix(scalar::CORE)? {
+        "null" => Some(Tree::Null),
+        "bool" => value.parse().ok().map(Tree::Bool),
+        "int" => value.parse().ok().map(Tree::Int),
+        "str" => Some(Tree::Str(value)),
+        "float" => {
+            let n = value.parse::<f64>().ok()?;
+            let (_, roundtrip) =
+                scalar::resolve(&format!("{n:e}"), ScalarStyle::Plain, None).ok()?;
+            (n.is_finite() && roundtrip == value).then_some(Tree::Float(n))
+        }
+        _ => None,
     }
 }
 
@@ -262,14 +279,13 @@ fn push_yaml(stack: &mut [YamlFrame], root: &mut Option<Tree>, val: Tree) -> Opt
         }
         Some(YamlFrame::Map(map, slot)) => {
             if let Some(key) = slot.take() {
-                map.insert(key, val);
+                if map.insert(key, val).is_some() {
+                    return None;
+                }
             } else {
-                *slot = Some(match val {
-                    Tree::Str(s) => s,
-                    Tree::Int(n) => n.to_string(),
-                    Tree::Bool(b) => b.to_string(),
-                    Tree::Null | Tree::Float(_) | Tree::Seq(_) | Tree::Map(_) => return None,
-                });
+                // Only string keys can be represented without erasing YAML key types.
+                let Tree::Str(key) = val else { return None };
+                *slot = Some(key);
             }
             Some(())
         }
@@ -277,36 +293,27 @@ fn push_yaml(stack: &mut [YamlFrame], root: &mut Option<Tree>, val: Tree) -> Opt
 }
 
 fn text_or_binary_summary(bytes_a: &[u8], bytes_b: &[u8]) -> Result<(bool, String), String> {
-    let outcome = diff_bytes(bytes_a, bytes_b, "a", "b");
-    let identical = matches!(outcome, DiffOutcome::Identical);
-    let (format, added, removed, hunks) = match &outcome {
-        DiffOutcome::Identical => ("exact", 0, 0, Vec::new()),
-        DiffOutcome::BinaryDiffer { .. } => ("binary", 0, 0, Vec::new()),
-        DiffOutcome::TextUnified(unified) => {
-            let (mut add, mut rem, mut hunks) = (0usize, 0usize, Vec::new());
-            for line in unified.lines() {
-                if let Some(c) = parse_hunk(line) {
-                    if hunks.len() < MAX_CHANGES {
-                        hunks.push(c);
-                    }
-                } else if line.starts_with('+') && !line.starts_with("+++ ") {
-                    add += 1;
-                } else if line.starts_with('-') && !line.starts_with("--- ") {
-                    rem += 1;
-                }
-            }
-            ("text", add, rem, hunks)
-        }
-    };
+    let (format, added_lines, removed_lines, hunks) =
+        if let (Some(a), Some(b)) = (text(bytes_a), text(bytes_b)) {
+            let report = unified_diff(a, b, "a", "b");
+            let hunks = report
+                .unified
+                .lines()
+                .filter_map(parse_hunk)
+                .take(MAX_CHANGES)
+                .collect();
+            ("text", report.added_lines, report.removed_lines, hunks)
+        } else {
+            ("binary", 0, 0, Vec::new())
+        };
     let out = serde_json::to_string(&TextSummary {
         format,
-        identical: identical.then_some(true),
-        added_lines: added,
-        removed_lines: removed,
+        added_lines,
+        removed_lines,
         hunks,
     })
     .map_err(|e| e.to_string())?;
-    Ok((identical, out))
+    Ok((false, out))
 }
 
 fn parse_hunk(line: &str) -> Option<[usize; 4]> {

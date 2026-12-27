@@ -14,10 +14,10 @@ Refined empirically from Stage 1 30-pair `reasoning_content` analysis:
 Uses tools/gate2_lab/flash4/transport.sh (never prints DEEPSEEK_API_KEY; strictly Zero-PII templates only).
 Durable per-job `.sent` idempotency markers prevent blind retries.
 """
+import argparse
 import hashlib
 import json
 import re
-import sys
 from collections import Counter
 from pathlib import Path
 
@@ -1121,13 +1121,29 @@ def cmd_decode():
     main_batch().decode(build_catalog(), summarize=summarize)
 
 
-if __name__ == "__main__":
-    cmd = sys.argv[1] if len(sys.argv) > 1 else ""
-    if cmd == "prepare":
+def parse_decode_only(argv=None):
+    parser = argparse.ArgumentParser(allow_abbrev=False, description="Submit pending jobs and decode results.")
+    parser.add_argument("--decode-only", action="store_true", help="decode local results without submitting jobs")
+    return parser.parse_args(argv).decode_only
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    commands = parser.add_subparsers(dest="cmd", required=True)
+    commands.add_parser("prepare")
+    commands.add_parser("decode")
+    submit = commands.add_parser("submit")
+    submit.add_argument("workers", nargs="?", type=int, default=12)
+    args = parser.parse_args(argv)
+    if args.cmd == "prepare":
         cmd_prepare()
-    elif cmd == "submit":
-        cmd_submit(int(sys.argv[2]) if len(sys.argv) > 2 else 12)
-    elif cmd == "decode":
-        cmd_decode()
+    elif args.cmd == "submit":
+        if args.workers < 1:
+            parser.error("workers must be positive")
+        cmd_submit(args.workers)
     else:
-        raise SystemExit("Usage: flash_r6.py prepare|submit [workers]|decode")
+        cmd_decode()
+
+
+if __name__ == "__main__":
+    main()

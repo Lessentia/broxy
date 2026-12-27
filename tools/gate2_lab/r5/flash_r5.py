@@ -4,13 +4,13 @@
 Uses tools/gate2_lab/flash4/transport.sh (never reads or prints DEEPSEEK_API_KEY).
 Durable per-job .sent marker prevents blind retries; concurrent -P worker pool submits jobs.
 """
+import argparse
 import concurrent.futures
 import hashlib
 import json
 import os
 import re
 import subprocess
-import sys
 from pathlib import Path
 
 ROOT = Path(".broxy/gate2-round5/flash")
@@ -998,13 +998,29 @@ def cmd_decode():
     print(json.dumps(stats, ensure_ascii=False))
 
 
-if __name__ == "__main__":
-    cmd = sys.argv[1] if len(sys.argv) > 1 else ""
-    if cmd == "prepare":
+def parse_decode_only(argv=None):
+    parser = argparse.ArgumentParser(allow_abbrev=False, description="Submit pending jobs and decode results.")
+    parser.add_argument("--decode-only", action="store_true", help="decode local results without submitting jobs")
+    return parser.parse_args(argv).decode_only
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    commands = parser.add_subparsers(dest="cmd", required=True)
+    commands.add_parser("prepare")
+    commands.add_parser("decode")
+    submit = commands.add_parser("submit")
+    submit.add_argument("workers", nargs="?", type=int, default=8)
+    args = parser.parse_args(argv)
+    if args.cmd == "prepare":
         cmd_prepare()
-    elif cmd == "submit":
-        cmd_submit(int(sys.argv[2]) if len(sys.argv) > 2 else 8)
-    elif cmd == "decode":
-        cmd_decode()
+    elif args.cmd == "submit":
+        if args.workers < 1:
+            parser.error("workers must be positive")
+        cmd_submit(args.workers)
     else:
-        raise SystemExit("Usage: flash_r5.py prepare|submit [workers]|decode")
+        cmd_decode()
+
+
+if __name__ == "__main__":
+    main()
