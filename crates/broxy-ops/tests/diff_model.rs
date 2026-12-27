@@ -925,3 +925,79 @@ fn sparse20_sparse30_columns_and_long_prefix_preserve_exact_parity() -> Result<(
     assert_eq!(apply_unified_patch(&old_s4, &s4_patch.unified)?, new_s4);
     Ok(())
 }
+
+#[test]
+fn mid_line_alpha_bravo_and_probe_offset_edge_cases_round_trip() -> Result<(), String> {
+    // 1. 50,000 ~180 B lines with `alpha -> bravo` in the middle of each line:
+    // exercises probe_offset-guided histogram + single-reserve hunks formatting.
+    const N: usize = 50_000;
+    let pre = "p".repeat(80);
+    let suf = "s".repeat(80);
+    let mut old_mid = String::with_capacity(N * 180);
+    let mut new_mid = String::with_capacity(N * 180);
+    for idx in 0..N {
+        old_mid.push_str(&format!("{idx:06}-{pre}-alpha-{suf}\n"));
+        new_mid.push_str(&format!("{idx:06}-{pre}-bravo-{suf}\n"));
+    }
+    let mid_patch = unified_diff(&old_mid, &new_mid, "A", "B");
+    assert_eq!((mid_patch.removed_lines, mid_patch.added_lines), (N, N));
+    assert_eq!(apply_unified_patch(&old_mid, &mid_patch.unified)?, new_mid);
+
+    // 2. Prefix / length-cutoff edge case (old is strict prefix of new's first line).
+    let pref_patch = unified_diff("prefix", "prefix-extended\nsecond\n", "A", "B");
+    assert_eq!((pref_patch.removed_lines, pref_patch.added_lines), (1, 2));
+    assert_eq!(
+        apply_unified_patch("prefix", &pref_patch.unified)?,
+        "prefix-extended\nsecond\n"
+    );
+
+    // 3. Mixed line lengths (< 8 B short lines + medium + > 80 B lines) where line 0
+    // differs by length, plus no trailing LF on both files.
+    const M: usize = 3_000;
+    let mut old_mix = String::new();
+    let mut new_mix = String::new();
+    old_mix.push_str("hdr\n");
+    new_mix.push_str("hdr-extended-payload-beyond-thirty-two-bytes-segment\n");
+    for idx in 1..M {
+        if idx % 3 == 0 {
+            old_mix.push_str(&format!("o{idx}\n"));
+            new_mix.push_str(&format!("n{idx}\n"));
+        } else if idx % 3 == 1 {
+            old_mix.push_str(&format!("s{idx:04}\n"));
+            new_mix.push_str(&format!("t{idx:04}\n"));
+        } else {
+            old_mix.push_str(&format!("{idx:05}-{pre}-old-val\n"));
+            new_mix.push_str(&format!("{idx:05}-{pre}-new-val\n"));
+        }
+    }
+    old_mix.pop();
+    new_mix.pop();
+    let mix_patch = unified_diff(&old_mix, &new_mix, "A", "B");
+    assert_eq!((mix_patch.removed_lines, mix_patch.added_lines), (M, M));
+    assert_eq!(apply_unified_patch(&old_mix, &mix_patch.unified)?, new_mix);
+
+    // 4. Multi-byte UTF-8 lines where line 0 differs mid-codepoint ('а' 0xd0 0xb0 vs 'б' 0xd0 0xb1)
+    // mixed with short (< 8 B) UTF-8 lines: probe_offset operates on bytes so UTF-8 never panics.
+    let mut old_utf8 = String::new();
+    let mut new_utf8 = String::new();
+    for idx in 0..M {
+        if idx > 0 && idx % 10 == 0 {
+            old_utf8.push_str("а\n");
+            new_utf8.push_str("я\n");
+        } else {
+            old_utf8.push_str(&format!(
+                "{idx:05}-строка-префикс-данных-статус-а-хвост-записи-длинный\n"
+            ));
+            new_utf8.push_str(&format!(
+                "{idx:05}-строка-префикс-данных-статус-б-хвост-записи-длинный\n"
+            ));
+        }
+    }
+    let utf8_patch = unified_diff(&old_utf8, &new_utf8, "A", "B");
+    assert_eq!((utf8_patch.removed_lines, utf8_patch.added_lines), (M, M));
+    assert_eq!(
+        apply_unified_patch(&old_utf8, &utf8_patch.unified)?,
+        new_utf8
+    );
+    Ok(())
+}

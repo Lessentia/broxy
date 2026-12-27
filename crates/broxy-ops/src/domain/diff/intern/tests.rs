@@ -244,3 +244,69 @@ fn full_line_histogram_catches_single_byte_edits_at_all_positions() -> Result<()
     assert!(histogram_l1_exceeds_budget(&oc_refs, &nc_refs, BUDGET));
     Ok(())
 }
+
+#[test]
+fn first_diff_offset_and_mid_line_alpha_bravo_edge_cases() {
+    const BUDGET: usize = 2_048;
+
+    // Prefix / length-cutoff / empty / short (< 8 B) / identical cases.
+    assert_eq!(first_diff_offset("", ""), 0);
+    assert_eq!(first_diff_offset("", "abc"), 0);
+    assert_eq!(first_diff_offset("abc", ""), 0);
+    assert_eq!(first_diff_offset("abc", "abcdef"), 3);
+    assert_eq!(first_diff_offset("abcdef", "abc"), 3);
+    assert_eq!(first_diff_offset("same", "same"), 4);
+    assert_eq!(first_diff_offset("a\n", "b\n"), 0);
+    assert_eq!(first_diff_offset("ab1\n", "ab2\n"), 2);
+
+    // UTF-8 mid-codepoint difference: 'а' (0xd0 0xb0) vs 'б' (0xd0 0xb1) shares byte 0.
+    assert_eq!(first_diff_offset("а\n", "б\n"), 1);
+    assert_eq!(first_diff_offset("привет\n", "приём\n"), 6);
+
+    // Non-char-boundary probe_offset and out-of-range probe_offset never panic and stay deterministic.
+    let utf8_line = "длинный-префикс-строки-статус-а-хвост-длинный-префикс\n";
+    let (u1, u2) = (line_bucket(utf8_line, 1, 4_095), line_bucket(utf8_line, 1, 4_095));
+    assert_eq!(u1, u2);
+    assert!(u1 <= 4_095);
+    let (s1, s2) = (line_bucket("а\n", 1, 4_095), line_bucket("а\n", 1, 4_095));
+    assert_eq!(s1, s2);
+    assert!(s1 <= 4_095);
+    let (o1, o2) = (line_bucket("short\n", 500, 4_095), line_bucket("short\n", 500, 4_095));
+    assert_eq!(o1, o2);
+    assert!(o1 <= 4_095);
+
+    // 50k columnar `alpha -> bravo` in the middle of ~180 B lines caught without HashMap.
+    let pre = "p".repeat(80);
+    let suf = "s".repeat(80);
+    let old_mid: Vec<String> = (0..50_000usize)
+        .map(|i| format!("{i:06}-{pre}-alpha-{suf}\n"))
+        .collect();
+    let new_mid: Vec<String> = (0..50_000usize)
+        .map(|i| format!("{i:06}-{pre}-bravo-{suf}\n"))
+        .collect();
+    let om_refs: Vec<&str> = old_mid.iter().map(String::as_str).collect();
+    let nm_refs: Vec<&str> = new_mid.iter().map(String::as_str).collect();
+    assert!(histogram_l1_exceeds_budget(&om_refs, &nm_refs, BUDGET));
+
+    // UTF-8 mid-codepoint columnar diff (`а` vs `б` in middle of > 60 B UTF-8 lines).
+    let old_u: Vec<String> = (0..3_000usize)
+        .map(|i| format!("{i:05}-строка-префикс-данных-статус-а-хвост-записи-длинный\n"))
+        .collect();
+    let new_u: Vec<String> = (0..3_000usize)
+        .map(|i| format!("{i:05}-строка-префикс-данных-статус-б-хвост-записи-длинный\n"))
+        .collect();
+    let ou_refs: Vec<&str> = old_u.iter().map(String::as_str).collect();
+    let nu_refs: Vec<&str> = new_u.iter().map(String::as_str).collect();
+    assert!(histogram_l1_exceeds_budget(&ou_refs, &nu_refs, BUDGET));
+
+    // Strict prefix cutoff on line 0 (`old[0]` shorter than `new[0]`, no trailing LF on `old[0]`).
+    let mut old_pre: Vec<String> = vec!["prefix-line".into()];
+    let mut new_pre: Vec<String> = vec!["prefix-line-extended-beyond-thirty-two-bytes-tail".into()];
+    for i in 1..3_000usize {
+        old_pre.push(format!("o-{i:05}-payload-alpha-000000000000000000000\n"));
+        new_pre.push(format!("n-{i:05}-payload-bravo-000000000000000000000\n"));
+    }
+    let op_refs: Vec<&str> = old_pre.iter().map(String::as_str).collect();
+    let np_refs: Vec<&str> = new_pre.iter().map(String::as_str).collect();
+    assert!(histogram_l1_exceeds_budget(&op_refs, &np_refs, BUDGET));
+}

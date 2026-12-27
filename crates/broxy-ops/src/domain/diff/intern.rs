@@ -12,10 +12,10 @@
 //! Simultaneously, Pass 2 tracks `max_lcs = sum_s min(count_old(s), count_new(s))`,
 //! yielding an exact lower bound `D >= (n - max_lcs) + (m - max_lcs)`. Before
 //! allocating the `HashMap`, large inputs also run a zero-allocation stack
-//! histogram L1 pre-check over a full-line deterministic bucket projection
-//! (`B = 1024` or `4096`), proving `D >= sum_b |c_old[b] - c_new[b]| > budget`
-//! with `0%` false positives so dense and columnar mismatches skip `HashMap`
-//! construction altogether.
+//! histogram L1 pre-check over an `O(1)` deterministic bucket projection guided
+//! by `probe_offset = first_diff_offset(old[0], new[0])` (`B = 1024` or `4096`),
+//! proving `D >= sum_b |c_old[b] - c_new[b]| > budget` with `0%` false positives
+//! so dense and columnar mismatches skip `HashMap` construction altogether.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -119,15 +119,19 @@ fn histogram_l1_exceeds<const N: usize>(old: &[&str], new: &[&str], budget: usiz
     let Ok(budget_u64) = u64::try_from(budget) else {
         return false;
     };
+    let probe_offset = old
+        .first()
+        .zip(new.first())
+        .map_or(0, |(&a, &b)| first_diff_offset(a, b));
     let mask = N - 1;
     let mut counts = [0i32; N];
     for &line in old {
-        if let Some(cell) = counts.get_mut(line_bucket(line, mask)) {
+        if let Some(cell) = counts.get_mut(line_bucket(line, probe_offset, mask)) {
             *cell = cell.wrapping_add(1);
         }
     }
     for &line in new {
-        if let Some(cell) = counts.get_mut(line_bucket(line, mask)) {
+        if let Some(cell) = counts.get_mut(line_bucket(line, probe_offset, mask)) {
             *cell = cell.wrapping_sub(1);
         }
     }
@@ -141,27 +145,57 @@ fn histogram_l1_exceeds<const N: usize>(old: &[&str], new: &[&str], budget: usiz
     false
 }
 
-/// Full-line 2-lane `u64` hash over 100% of `line` bytes (`as_chunks::<8>()` + tail).
+/// First differing byte index between `a` and `b` (or `min(a.len(), b.len())`
+/// when one is a prefix of the other). Works on raw bytes so UTF-8 codepoint
+/// boundaries are never sliced.
 #[inline]
-fn line_bucket(line: &str, mask: usize) -> usize {
+fn first_diff_offset(a: &str, b: &str) -> usize {
+    a.as_bytes()
+        .iter()
+        .zip(b.as_bytes())
+        .take_while(|(x, y)| x == y)
+        .count()
+}
+
+/// `O(1)` deterministic bucket projection (`0..=mask`) for fixed `probe_offset`:
+/// - lines `<= 32` bytes hash all bytes without overlap (`as_chunks::<8>()` + tail);
+/// - longer lines hash `len`, first 8 bytes, last 8 bytes, and up to 8 bytes at
+///   `probe_offset` (`<= 24` bytes read per line, `0%` false positives because
+///   `probe_offset` is constant across the entire histogram call).
+#[inline]
+fn line_bucket(line: &str, probe_offset: usize, mask: usize) -> usize {
     let bytes = line.as_bytes();
-    let (chunks, rem) = bytes.as_chunks::<8>();
-    let (pairs, odd_chunk) = chunks.as_chunks::<2>();
-    let mut h0 = fold_short(&bytes.len().to_le_bytes()).wrapping_add(MIX_K1);
-    let mut h1 = MIX_K3;
-    for [c0, c1] in pairs {
-        h0 = (h0 ^ u64::from_le_bytes(*c0)).wrapping_mul(MIX_K2);
-        h1 = (h1 ^ u64::from_le_bytes(*c1)).wrapping_mul(MIX_K3);
+    let mut h = fold_short(&bytes.len().to_le_bytes()).wrapping_add(MIX_K1);
+    if bytes.len() <= 32 {
+        let (chunks, rem) = bytes.as_chunks::<8>();
+        for chunk in chunks {
+            h = (h ^ u64::from_le_bytes(*chunk)).wrapping_mul(MIX_K2);
+        }
+        if !rem.is_empty() {
+            h = (h ^ fold_short(rem)).wrapping_mul(MIX_K3);
+        }
+    } else {
+        let first = bytes.first_chunk::<8>().copied().map_or(0, u64::from_le_bytes);
+        let last = bytes.last_chunk::<8>().copied().map_or(0, u64::from_le_bytes);
+        let probe = read_window(bytes, probe_offset);
+        h = (h ^ first).wrapping_mul(MIX_K2);
+        h = (h ^ probe).wrapping_mul(MIX_K3);
+        h = (h ^ last).wrapping_mul(MIX_K1);
     }
-    for chunk in odd_chunk {
-        h0 = (h0 ^ u64::from_le_bytes(*chunk)).wrapping_mul(MIX_K2);
-    }
-    if !rem.is_empty() {
-        h1 = (h1 ^ fold_short(rem)).wrapping_mul(MIX_K1);
-    }
-    let mixed = mix64(h0 ^ h1.rotate_left(29));
-    let [b0, b1, ..] = mixed.to_le_bytes();
+    let [b0, b1, ..] = mix64(h).to_le_bytes();
     usize::from(u16::from_le_bytes([b0, b1])) & mask
+}
+
+#[inline]
+fn read_window(bytes: &[u8], offset: usize) -> u64 {
+    let Some(tail) = bytes.get(offset..) else {
+        return 0;
+    };
+    if let Some(chunk) = tail.first_chunk::<8>() {
+        u64::from_le_bytes(*chunk)
+    } else {
+        fold_short(tail)
+    }
 }
 
 #[inline]
