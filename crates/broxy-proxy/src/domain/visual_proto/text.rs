@@ -85,20 +85,20 @@ impl VisualTextStream {
         self.drain_ready(ctx, false)
     }
 
-    /// Flushes any buffered incomplete prefix verbatim (restoring any complete trailing aliases).
+    /// Flushes any buffered incomplete prefix verbatim (restoring any complete trailing aliases)
+    /// and resets boundary state so reusing the stream cannot bleed prior stream context.
     #[must_use]
     pub fn flush(&mut self, ctx: &VisualReplyContext) -> String {
-        if self.pending.is_empty() {
-            return String::new();
-        }
-        if ctx.is_empty() {
-            let tail = std::mem::take(&mut self.pending);
-            if let Some(&b) = tail.as_bytes().last() {
-                self.prev_byte = Some(b);
-            }
-            return tail;
-        }
-        self.drain_ready(ctx, true)
+        let tail = if self.pending.is_empty() {
+            String::new()
+        } else if ctx.is_empty() {
+            std::mem::take(&mut self.pending)
+        } else {
+            self.drain_ready(ctx, true)
+        };
+        self.pending.clear();
+        self.prev_byte = None;
+        tail
     }
 
     fn left_boundary_ok(&self, pos: usize) -> bool {

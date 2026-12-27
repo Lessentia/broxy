@@ -402,3 +402,392 @@ fn turn_index_tracks_1024_unique_turns_replays_and_latches_saturated_on_1025th()
     assert_eq!(acc.summary(), expected_saturated);
     Ok(())
 }
+
+#[test]
+fn two_session_ids_isolate_risk_escalation_saturation_and_reset_freshly() -> Result {
+    use broxy_proxy::domain::session_risk::{RiskSummary, Verdict};
+
+    let harness = Harness::new(Default::default())?;
+    let session_a = harness.bind("iso-session-a")?;
+    let session_b = harness.bind("iso-session-b")?;
+
+    assert_eq!(session_a.session.session_risk_summary()?, None);
+    assert_eq!(session_b.session.session_risk_summary()?, None);
+
+    // Escalate session A across 3 categories (9 + 6 + 10 = 25 bits).
+    assert!(!session_a.chat(&[message("фельдшер")])?);
+    assert!(!session_a.chat(&[message("Москва")])?);
+    let upstream_before_block = harness.count();
+    assert!(session_a.chat(&[message("миастения")])?);
+    assert_eq!(harness.count(), upstream_before_block);
+    assert_eq!(
+        session_a.session.session_risk_summary()?,
+        Some(RiskSummary {
+            verdict: Verdict::Escalate,
+            cumulative_bits: 25,
+            distinct_categories: 3,
+            unique_turns: 3,
+            unique_attributes: 3,
+        })
+    );
+
+    // Session B MUST remain completely untouched and unblocked by session A's escalation.
+    assert_eq!(session_b.session.session_risk_summary()?, None);
+    assert!(!session_b.chat(&[message("миастения")])?);
+    assert!(!session_b.chat(&[message("Москва")])?);
+    let b_mid = RiskSummary {
+        verdict: Verdict::Normal,
+        cumulative_bits: 16,
+        distinct_categories: 2,
+        unique_turns: 2,
+        unique_attributes: 2,
+    };
+    assert_eq!(session_b.session.session_risk_summary()?, Some(b_mid));
+
+    // Session A remains escalated even after session B traffic.
+    let upstream_before_repeat = harness.count();
+    assert!(session_a.chat(&[message("нейтральный запрос")])?);
+    assert_eq!(harness.count(), upstream_before_repeat);
+
+    // Burning session A MUST reset A freshly without leaving traces in B.
+    session_a.burn()?;
+    assert_eq!(session_a.session.session_risk_summary()?, None);
+    assert_eq!(session_b.session.session_risk_summary()?, Some(b_mid));
+
+    assert!(!session_a.chat(&[message("село")])?);
+    assert_eq!(
+        session_a.session.session_risk_summary()?,
+        Some(RiskSummary {
+            verdict: Verdict::Normal,
+            cumulative_bits: 10,
+            distinct_categories: 1,
+            unique_turns: 1,
+            unique_attributes: 1,
+        })
+    );
+
+    // Saturate session A (65 distinct attributes) and verify B still stays Normal.
+    session_a.burn()?;
+    let mut ages: Vec<serde_json::Value> =
+        (1..=64).map(|age| message(&format!("{age} лет"))).collect();
+    assert!(!session_a.chat(&ages)?);
+    ages.push(message("65 лет"));
+    assert!(session_a.chat(&ages)?);
+    assert_eq!(
+        session_a
+            .session
+            .session_risk_summary()?
+            .ok_or("missing saturated A")?
+            .verdict,
+        Verdict::Saturated
+    );
+    assert!(!session_b.chat(&[message("обычный вопрос без признаков")])?);
+    assert_eq!(
+        session_b.session.session_risk_summary()?,
+        Some(RiskSummary {
+            unique_turns: 3,
+            ..b_mid
+        })
+    );
+
+    // A brand-new SessionId starts with fresh state while A is Saturated and B holds 16 bits.
+    let session_c = harness.bind("iso-session-c")?;
+    assert_eq!(session_c.session.session_risk_summary()?, None);
+    assert!(!session_c.chat(&[message("миастения")])?);
+    assert_eq!(
+        session_c.session.session_risk_summary()?,
+        Some(RiskSummary {
+            verdict: Verdict::Normal,
+            cumulative_bits: 10,
+            distinct_categories: 1,
+            unique_turns: 1,
+            unique_attributes: 1,
+        })
+    );
+
+    // Burning session B leaves C intact and A saturated.
+    session_b.burn()?;
+    assert_eq!(session_b.session.session_risk_summary()?, None);
+    assert_eq!(
+        session_c
+            .session
+            .session_risk_summary()?
+            .ok_or("missing C after B burn")?
+            .cumulative_bits,
+        10
+    );
+    assert_eq!(
+        session_a
+            .session
+            .session_risk_summary()?
+            .ok_or("missing A after B burn")?
+            .verdict,
+        Verdict::Saturated
+    );
+    Ok(())
+}
+
+struct MainRefRiskAccumulator {
+    escalate_bits: u16,
+    min_categories: usize,
+    salt: [u8; 32],
+    category_bits: [u16; broxy_ru_pii::domain::session_risk::CATEGORY_COUNT],
+    attributes: Vec<[u8; 16]>,
+    seen_turn_hashes: Vec<[u8; 16]>,
+    verdict: broxy_proxy::domain::session_risk::Verdict,
+}
+
+impl MainRefRiskAccumulator {
+    fn new(salt: [u8; 32], escalate_bits: u16, min_categories: usize) -> Self {
+        Self {
+            escalate_bits,
+            min_categories,
+            salt,
+            category_bits: [0; broxy_ru_pii::domain::session_risk::CATEGORY_COUNT],
+            attributes: Vec::new(),
+            seen_turn_hashes: Vec::new(),
+            verdict: broxy_proxy::domain::session_risk::Verdict::Normal,
+        }
+    }
+
+    fn fingerprint(salt: &[u8; 32], domain: &[u8], label: &[u8], value: &str) -> [u8; 16] {
+        let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, salt);
+        let mut ctx = ring::hmac::Context::with_key(&key);
+        ctx.update(domain);
+        ctx.update(&label.len().to_le_bytes());
+        ctx.update(label);
+        ctx.update(value.as_bytes());
+        let tag = ctx.sign();
+        let mut prefix = [0u8; 16];
+        for (out, byte) in prefix.iter_mut().zip(tag.as_ref()) {
+            *out = *byte;
+        }
+        prefix
+    }
+
+    fn summary(&self) -> broxy_proxy::domain::session_risk::RiskSummary {
+        broxy_proxy::domain::session_risk::RiskSummary {
+            verdict: self.verdict,
+            cumulative_bits: self.category_bits.iter().sum(),
+            distinct_categories: self.category_bits.iter().filter(|&&n| n != 0).count(),
+            unique_turns: self.seen_turn_hashes.len(),
+            unique_attributes: self.attributes.len(),
+        }
+    }
+
+    fn observe_turn(
+        &mut self,
+        role: &str,
+        text: &str,
+    ) -> broxy_proxy::domain::session_risk::Verdict {
+        use broxy_proxy::domain::session_risk::{MAX_TURNS, Verdict};
+        use broxy_ru_pii::domain::session_risk::{CATEGORY_COUNT, extract_turn_signals};
+
+        if self.verdict != Verdict::Normal {
+            return self.verdict;
+        }
+        let mut normalized = String::with_capacity(text.len());
+        for token in text.split_whitespace() {
+            if !normalized.is_empty() {
+                normalized.push(' ');
+            }
+            normalized.push_str(token);
+        }
+        let role = role.trim().to_ascii_lowercase();
+        let id = Self::fingerprint(&self.salt, b"turn", role.as_bytes(), &normalized);
+        if normalized.is_empty() || self.seen_turn_hashes.contains(&id) {
+            return self.verdict;
+        }
+        if self.seen_turn_hashes.len() >= MAX_TURNS {
+            self.verdict = Verdict::Saturated;
+            return self.verdict;
+        }
+        self.seen_turn_hashes.push(id);
+        let mut out = [None; CATEGORY_COUNT];
+        extract_turn_signals(
+            &normalized,
+            |cat, key| Self::fingerprint(&self.salt, b"attribute", &cat.index().to_le_bytes(), key),
+            &mut out,
+        );
+        for signal in out.into_iter().flatten() {
+            if self.attributes.contains(&signal.bucket_tag) {
+                continue;
+            }
+            if self.attributes.len() >= 64 {
+                self.verdict = Verdict::Saturated;
+                return self.verdict;
+            }
+            self.attributes.push(signal.bucket_tag);
+            if let Some(bits) = self.category_bits.get_mut(signal.category.index()) {
+                *bits = bits
+                    .saturating_add(signal.bits)
+                    .min(signal.category.max_bits());
+            }
+        }
+        let summary = self.summary();
+        if summary.cumulative_bits >= self.escalate_bits
+            && summary.distinct_categories >= self.min_categories
+        {
+            self.verdict = Verdict::Escalate;
+        }
+        self.verdict
+    }
+}
+
+#[test]
+fn session_risk_table_isolates_namespaces_salts_and_matches_main_reference() -> Result {
+    use broxy_proxy::domain::session_risk::{
+        MAX_TURNS, RiskSummary, SessionRiskAccumulator, SessionRiskConfig, SessionRiskTable,
+        Verdict,
+    };
+
+    // 1. Distinct namespaces get distinct salts lazily and never cross-contaminate on escalate/burn/TTL.
+    let mut table = SessionRiskTable::new(4usize.try_into()?, 100, SessionRiskConfig::default());
+    let mut issued_salts: Vec<(u32, u8)> = Vec::new();
+    let mut next_salt = 1u8;
+
+    for ns in [1u32, 2, 3] {
+        let _ = table.access_or_try_init(
+            ns,
+            0,
+            || -> std::result::Result<[u8; 32], &'static str> {
+                let s = next_salt;
+                next_salt = next_salt.saturating_add(1);
+                issued_salts.push((ns, s));
+                Ok([s; 32])
+            },
+        )??;
+    }
+    assert_eq!(issued_salts, vec![(1, 1), (2, 2), (3, 3)]);
+
+    // Escalate ns=1 while keeping ns=2 and ns=3 untouched; no extra make_salt calls.
+    for text in ["фельдшер", "Москва", "миастения"] {
+        let acc = table.access_or_try_init(
+            1,
+            10,
+            || -> std::result::Result<[u8; 32], &'static str> {
+                Err("live namespace must not re-init")
+            },
+        )??;
+        let _ = acc.observe_turn("user", text);
+    }
+    assert_eq!(
+        table.summary(1, 10).ok_or("missing ns 1")?.verdict,
+        Verdict::Escalate
+    );
+    assert_eq!(
+        table.summary(2, 10),
+        Some(RiskSummary {
+            verdict: Verdict::Normal,
+            cumulative_bits: 0,
+            distinct_categories: 0,
+            unique_turns: 0,
+            unique_attributes: 0,
+        })
+    );
+
+    // Observe in ns=3 at t=50 so ns=3 stays live past t=100 while ns=2 expires at t=100.
+    let acc3 =
+        table.access_or_try_init(3, 50, || -> std::result::Result<[u8; 32], &'static str> {
+            Err("live ns 3 must not re-init")
+        })??;
+    assert_eq!(acc3.observe_turn("user", "село"), Verdict::Normal);
+
+    // Burn ns=1 -> ns=1 reinitializes with a brand-new salt (4 != 1) and clean summary.
+    table.burn(1);
+    let acc1_fresh =
+        table.access_or_try_init(1, 60, || -> std::result::Result<[u8; 32], &'static str> {
+            let s = next_salt;
+            next_salt = next_salt.saturating_add(1);
+            issued_salts.push((1, s));
+            Ok([s; 32])
+        })??;
+    assert_eq!(acc1_fresh.summary().verdict, Verdict::Normal);
+    assert_eq!(acc1_fresh.summary().cumulative_bits, 0);
+
+    // At t=100 ns=2 expires (0 + 100 <= 100), while ns=3 (expires 150) stays live.
+    let acc2_fresh = table.access_or_try_init(
+        2,
+        100,
+        || -> std::result::Result<[u8; 32], &'static str> {
+            let s = next_salt;
+            next_salt = next_salt.saturating_add(1);
+            issued_salts.push((2, s));
+            Ok([s; 32])
+        },
+    )??;
+    assert_eq!(acc2_fresh.summary().unique_turns, 0);
+    assert_eq!(
+        table
+            .summary(3, 100)
+            .ok_or("lost live ns 3")?
+            .cumulative_bits,
+        10
+    );
+    assert_eq!(issued_salts, vec![(1, 1), (2, 2), (3, 3), (1, 4), (2, 5)]);
+
+    // 2. Deterministic byte-level/state parity with `main` reference across escalation,
+    //    replays, 1024-turn cap saturation, and 64-attribute cap saturation.
+    let salt = [0x5A; 32];
+    let mut fast = SessionRiskAccumulator::new(salt, SessionRiskConfig::default())?;
+    let mut reference = MainRefRiskAccumulator::new(salt, 18, 2);
+    let escalation_script = [
+        ("user", "   "),
+        ("user", "фельдшер"),
+        ("  USER ", "  фельдшер  "),
+        ("assistant", "фельдшер"),
+        ("user", "Москва"),
+        ("user", "нейтральный текст"),
+        ("user", "миастения"),
+        ("user", "повтор после эскалации"),
+    ];
+    for (role, text) in escalation_script {
+        assert_eq!(
+            fast.observe_turn(role, text),
+            reference.observe_turn(role, text),
+            "verdict diverged on ({role}, {text})"
+        );
+        assert_eq!(fast.summary(), reference.summary());
+    }
+
+    let mut fast_turns = SessionRiskAccumulator::new([0x33; 32], SessionRiskConfig::default())?;
+    let mut ref_turns = MainRefRiskAccumulator::new([0x33; 32], 18, 2);
+    for i in 0..MAX_TURNS {
+        let text = if i == 0 {
+            "Москва".to_owned()
+        } else {
+            format!("ход паритета #{i}")
+        };
+        assert_eq!(
+            fast_turns.observe_turn("user", &text),
+            ref_turns.observe_turn("user", &text)
+        );
+        assert_eq!(fast_turns.summary(), ref_turns.summary());
+    }
+    for (role, text) in [
+        ("USER", "  Москва "),
+        ("user", "ход паритета #511"),
+        ("user", "ход паритета #1023"),
+        ("user", "   \t "),
+        ("user", "переполнение #1025"),
+        ("user", "Москва"),
+    ] {
+        assert_eq!(
+            fast_turns.observe_turn(role, text),
+            ref_turns.observe_turn(role, text)
+        );
+        assert_eq!(fast_turns.summary(), ref_turns.summary());
+    }
+
+    let mut fast_attrs = SessionRiskAccumulator::new([0x77; 32], SessionRiskConfig::default())?;
+    let mut ref_attrs = MainRefRiskAccumulator::new([0x77; 32], 18, 2);
+    for age in 1..=66usize {
+        let text = format!("{age} лет");
+        assert_eq!(
+            fast_attrs.observe_turn("user", &text),
+            ref_attrs.observe_turn("user", &text)
+        );
+        assert_eq!(fast_attrs.summary(), ref_attrs.summary());
+    }
+    Ok(())
+}

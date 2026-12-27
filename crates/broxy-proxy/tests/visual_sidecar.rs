@@ -686,3 +686,125 @@ fn visual_proto_stress_256_aliases_100kib_text() {
         expected
     );
 }
+
+#[test]
+fn visual_text_stream_isolates_state_across_flush_reuse_and_independent_contexts()
+-> Result<(), Box<dyn std::error::Error>> {
+    use broxy_proxy::{VisualReplyContext, VisualTextStream};
+
+    let aliases_a = vec![
+        VisualAlias {
+            placeholder: "@O1".into(),
+            original: "ООО Альфа".into(),
+            kind: Some("org".into()),
+        },
+        VisualAlias {
+            placeholder: "[Vdeadbeef01234567_1]".into(),
+            original: "Скан А".into(),
+            kind: Some("visual".into()),
+        },
+        VisualAlias {
+            placeholder: "ФИО_1".into(),
+            original: "Иванов А.А.".into(),
+            kind: Some("fio".into()),
+        },
+    ];
+    let aliases_b = vec![
+        VisualAlias {
+            placeholder: "@O1".into(),
+            original: "ООО Бета".into(),
+            kind: Some("org".into()),
+        },
+        VisualAlias {
+            placeholder: "[Vdeadbeef01234567_1]".into(),
+            original: "Скан Б".into(),
+            kind: Some("visual".into()),
+        },
+        VisualAlias {
+            placeholder: "ФИО_1".into(),
+            original: "Петров Б.Б.".into(),
+            kind: Some("fio".into()),
+        },
+    ];
+    let pairs_a: Vec<(&str, &str)> = aliases_a
+        .iter()
+        .map(|a| (a.placeholder.as_str(), a.original.as_str()))
+        .collect();
+    let pairs_b: Vec<(&str, &str)> = aliases_b
+        .iter()
+        .map(|a| (a.placeholder.as_str(), a.original.as_str()))
+        .collect();
+    let ctx_a = VisualReplyContext::from_aliases(aliases_a.clone());
+    let ctx_b = VisualReplyContext::from_aliases(aliases_b.clone());
+    let empty_ctx = VisualReplyContext::default();
+
+    // 1. Reusing one VisualTextStream after flush() MUST clear prev_byte from the prior stream
+    //    so a clean alphanumeric tail in stream 1 cannot suppress `@O1` at offset 0 of stream 2.
+    let mut reused = VisualTextStream::default();
+    let s1 = reused.push("cleanword", &ctx_a);
+    let s1_tail = reused.flush(&ctx_a);
+    assert_eq!(format!("{s1}{s1_tail}"), "cleanword");
+
+    let mut s2 = reused.push("@O1 ", &ctx_b);
+    s2.push_str(&reused.flush(&ctx_b));
+    assert_eq!(s2, "ООО Бета ");
+
+    // 2. Reusing after flushing an incomplete placeholder prefix MUST NOT combine across streams.
+    let mut p1 = reused.push("хвост [Vdeadbeef", &ctx_a);
+    p1.push_str(&reused.flush(&ctx_a));
+    assert_eq!(p1, "хвост [Vdeadbeef");
+
+    let mut p2 = reused.push("01234567_1] и @O1 ", &ctx_b);
+    p2.push_str(&reused.flush(&ctx_b));
+    assert_eq!(p2, "01234567_1] и ООО Бета ");
+
+    // 3. Reusing after an empty-context flush MUST also reset prev_byte cleanly.
+    let mut e1 = reused.push("alpha", &empty_ctx);
+    e1.push_str(&reused.flush(&empty_ctx));
+    assert_eq!(e1, "alpha");
+
+    let mut e2 = reused.push("@O1", &ctx_b);
+    e2.push_str(&reused.flush(&ctx_b));
+    assert_eq!(e2, "ООО Бета");
+
+    // 4. Interleaved independent streams with distinct contexts match the `main` oracle byte-for-byte.
+    let blocked_email = format!("{}@O1.{}", "abc", "example");
+    let shared_input = format!("@O1 [Vdeadbeef01234567_1] ФИО_1 {blocked_email} (@O1)");
+    let expected_a = reference_restore_visual_aliases(&shared_input, &pairs_a);
+    let expected_b = reference_restore_visual_aliases(&shared_input, &pairs_b);
+    assert_ne!(expected_a, expected_b);
+
+    let mut stream_a = VisualTextStream::default();
+    let mut stream_b = VisualTextStream::default();
+    let mut out_a = String::new();
+    let mut out_b = String::new();
+    for ch in shared_input.chars() {
+        let mut buf = [0u8; 4];
+        let piece = ch.encode_utf8(&mut buf);
+        out_a.push_str(&stream_a.push(piece, &ctx_a));
+        out_b.push_str(&stream_b.push(piece, &ctx_b));
+    }
+    out_a.push_str(&stream_a.flush(&ctx_a));
+    out_b.push_str(&stream_b.flush(&ctx_b));
+    assert_eq!(out_a, expected_a);
+    assert_eq!(out_b, expected_b);
+
+    // 5. Independent contexts isolate JSON / plain-text / SSE restoration byte-for-byte.
+    let json_body =
+        r#"{"choices":[{"message":{"content":"@O1 [Vdeadbeef01234567_1] ФИО_1"}}]}"#.as_bytes();
+    let json_a = String::from_utf8(ctx_a.restore_json_bytes(json_body)?)?;
+    let json_b = String::from_utf8(ctx_b.restore_json_bytes(json_body)?)?;
+    assert!(json_a.contains("ООО Альфа Скан А Иванов А.А."), "{json_a}");
+    assert!(!json_a.contains("Бета") && !json_a.contains("Петров"));
+    assert!(json_b.contains("ООО Бета Скан Б Петров Б.Б."), "{json_b}");
+    assert!(!json_b.contains("Альфа") && !json_b.contains("Иванов"));
+    assert_eq!(
+        ctx_a.restore_text_bytes(shared_input.as_bytes()),
+        expected_a.as_bytes()
+    );
+    assert_eq!(
+        ctx_b.restore_text_bytes(shared_input.as_bytes()),
+        expected_b.as_bytes()
+    );
+    Ok(())
+}
