@@ -457,3 +457,57 @@ fn json_key_binary_search_matches_full_legacy_lists() {
     assert!(is_shift_date_json_key(&normalize_json_key("ДатаПриёма")));
     assert!(is_shift_date_json_key(&normalize_json_key("effective_date_time")));
 }
+
+#[test]
+fn semd_xml_namespaces_quotes_and_self_closing_oracle() -> TestResult {
+    use broxy_medical::domain::semd_xml::strip_semd_headers_and_times;
+    use broxy_medical::looks_like_semd_xml;
+
+    let anchor = TimelineAnchor::new(ClinicalDate::new(2026, 1, 1)?);
+    let xml = concat!(
+        "<hl7:ClinicalDocument xmlns:hl7=\"urn:hl7-org:v3\" xmlns:cda=\"urn:hl7-org:v3\" xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance'>",
+        "<hl7:recordTarget xsi:type='PatientRole'><hl7:patient><hl7:name>Иванова</hl7:name><hl7:effectiveTime value='20240229'/></hl7:patient></hl7:recordTarget>",
+        "<hl7:author xsi:type='AssignedAuthor' id=\"a1\"/>",
+        "<cda:custodian xsi:type=\"Custodian\" code='c1' />",
+        "<xsi:participant xsi:nil=\"true\"/>",
+        "<cda:legalAuthenticator xsi:type=\"LegalAuthenticator\"><cda:assignedEntity>Петров</cda:assignedEntity></cda:legalAuthenticator>",
+        "<cda:effectiveTime xsi:type=\"TS\" value=\"20251231\"/>",
+        "<hl7:effectiveTime xsi:type='TS' value='20260101'/>",
+        "<xsi:effectiveTime xsi:type='IVL_TS' value='2024-02-29'/>",
+        "<effectiveTime xsi:type=\"IVL_TS\" value='01.01.2026' />",
+        "<effectiveTime displayValue=\"ignored\" value='2025-12-31'/>",
+        "<effectiveTime value='not-a-date'/>",
+        "<cda:component><cda:text>Диагноз J18.9, CRP 84, 500 мг. Даты: (01.01.2026), \"2026-12-31\", 01.01.2026., дата:29.02.2024; числа 1.2.3.4, 99.99.9999, 12345-01-01.</cda:text></cda:component>",
+        "</hl7:ClinicalDocument>",
+    );
+
+    assert!(looks_like_semd_xml(xml));
+    let (rewritten, stripped, shifted) = strip_semd_headers_and_times(xml, anchor)?;
+    assert_eq!(stripped, 5, "expected 5 stripped namespaced/self-closing header blocks");
+    assert_eq!(shifted, 5, "expected 5 shifted effectiveTime attributes across single & double quotes");
+    assert!(rewritten.contains("<cda:effectiveTime xsi:type=\"TS\" value=\"T-1d\"/>"));
+    assert!(rewritten.contains("<hl7:effectiveTime xsi:type='TS' value='T+0d'/>"));
+    assert!(rewritten.contains("<xsi:effectiveTime xsi:type='IVL_TS' value='T-672d'/>"));
+    assert!(rewritten.contains("<effectiveTime xsi:type=\"IVL_TS\" value='T+0d' />"));
+    assert!(rewritten.contains("<effectiveTime displayValue=\"ignored\" value='T-1d'/>"));
+    assert!(rewritten.contains("<effectiveTime value='not-a-date'/>"));
+
+    for forbidden in ["Иванова", "Петров", "20240229", "20251231", "20260101", "2024-02-29", "2025-12-31"] {
+        assert!(!rewritten.contains(forbidden), "leaked `{forbidden}` in {rewritten}");
+    }
+
+    let report = scrub_semd_xml(xml, anchor)?;
+    assert!(report.preservation.is_fully_preserved(), "missing: {:?}", report.preservation);
+    assert_eq!(report.risk.decision, QuasiIdDecision::Low);
+    assert!(report.scrubbed.contains("(T+0d)"));
+    assert!(report.scrubbed.contains("\"T+364d\""));
+    assert!(report.scrubbed.contains("T+0d."));
+    assert!(report.scrubbed.contains("дата:T-672d"));
+    assert!(report.scrubbed.contains("1.2.3.4"));
+    assert!(report.scrubbed.contains("99.99.9999"));
+    assert!(report.scrubbed.contains("12345-01-01"));
+    assert!(!report.scrubbed.contains("01.01.2026"));
+    assert!(!report.scrubbed.contains("2026-12-31"));
+    assert!(!report.scrubbed.contains("29.02.2024"));
+    Ok(())
+}

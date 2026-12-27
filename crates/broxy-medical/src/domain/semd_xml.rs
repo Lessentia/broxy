@@ -204,14 +204,36 @@ fn find_shifted_value_span(
     tag: &str,
     anchor: TimelineAnchor,
 ) -> Option<(usize, usize, RelativeDay)> {
-    let needle = "value=\"";
-    let val_start = tag.find(needle)? + needle.len();
-    let rest = tag.get(val_start..)?;
-    let quote = rest.find('"')?;
-    let raw_val = rest.get(..quote)?;
-    let date = parse_any_date(raw_val).ok()?;
-    let rel_day = anchor.shift(date).ok()?;
-    Some((val_start, val_start + quote, rel_day))
+    let bytes = tag.as_bytes();
+    let mut cursor = 0usize;
+    while let Some(rel) = tag.get(cursor..).and_then(|s| s.find("value=")) {
+        let attr_start = cursor + rel;
+        let prev_ok = attr_start > 0
+            && matches!(
+                bytes.get(attr_start - 1).copied(),
+                Some(b' ' | b'\t' | b'\n' | b'\r')
+            );
+        let quote_pos = attr_start + "value=".len();
+        if prev_ok
+            && let Some(quote_byte) = bytes.get(quote_pos).copied()
+            && matches!(quote_byte, b'"' | b'\'')
+        {
+            let val_start = quote_pos + 1;
+            let rest = tag.get(val_start..)?;
+            let quote_char = if quote_byte == b'"' { '"' } else { '\'' };
+            let end_rel = rest.find(quote_char)?;
+            let raw_val = rest.get(..end_rel)?;
+            if let Ok(date) = parse_any_date(raw_val)
+                && let Ok(rel_day) = anchor.shift(date)
+            {
+                return Some((val_start, val_start + end_rel, rel_day));
+            }
+            cursor = val_start + end_rel + 1;
+            continue;
+        }
+        cursor = quote_pos;
+    }
+    None
 }
 
 fn is_xml_name_start(b: u8) -> bool {
