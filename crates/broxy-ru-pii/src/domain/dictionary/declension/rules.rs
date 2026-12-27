@@ -37,22 +37,15 @@ const POSTPOSITIVE_SURNAME_PARTICLES: &[&str] = &[
 #[must_use]
 pub fn is_indeclinable_surname(word: &str) -> bool {
     const SUFFIXES: &[&str] = &[
-        "енко",
-        "ко",
         "их",
         "ых",
-        "аго",
-        "яго",
-        "ово",
         "ия",
         "иа",
         "уа",
         "ава",
         "ян",
         "янц",
-        "уни",
         "зода",
-        "заде",
         "ходжа",
         "йта",
         "ута",
@@ -105,7 +98,7 @@ pub(super) fn decline_hyphenated_surname(
     right: &str,
 ) -> [String; 6] {
     let is_particle = POSTPOSITIVE_SURNAME_PARTICLES.contains(&right);
-    if right == "оол" || (is_indeclinable_surname(right) && !is_particle) {
+    if !is_particle && is_indeclinable_surname(right) {
         return super::same_six(word);
     }
     if is_particle {

@@ -44,12 +44,12 @@ pub(super) fn parse_facts(input: &[u8]) -> Result<Vec<Fact>, &'static str> {
             if facts.len() == before { return Err(INVALID); }
         }
     } else { return Err(INVALID); }
-    if facts.is_empty() || facts.len() > MAX_RECORDS { return Err(INVALID); }
+    if facts.is_empty() { return Err(INVALID); }
     Ok(facts)
 }
 
 fn collect(node: &Tree, depth: usize, out: &mut Vec<Fact>) -> Result<(), &'static str> {
-    if depth > MAX_DEPTH || out.len() > MAX_RECORDS { return Err(INVALID); }
+    if depth > MAX_DEPTH { return Err(INVALID); }
     match node {
         Tree::Seq(items) => {
             let (start, mut skipped) = (out.len(), 0usize);
@@ -147,7 +147,6 @@ fn parse_object(map: &BTreeMap<String, Tree>) -> Result<Option<Fact>, &'static s
     let node = str_of(map, HOSTS)
         .or_else(|| is_dev.then(|| str_of(map, &["label"])).flatten())
         .or_else(|| ip.is_none().then_some(raw_addr).flatten())
-        .filter(|s| !s.is_empty())
         .map(str::to_ascii_lowercase);
     let sha256 = match str_of(map, &["sha256", "digest", "checksum"]) {
         Some(h) if h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()) => Some(h.to_ascii_lowercase()),

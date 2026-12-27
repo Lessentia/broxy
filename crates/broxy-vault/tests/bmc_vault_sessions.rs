@@ -145,13 +145,6 @@ fn valid(before: State, after: State, a: Action, reply: Reply) -> bool {
     {
         return false;
     }
-    for session in after {
-        for (key, slot) in session.ttl.iter().enumerate() {
-            if slot.is_some() && (KEYS[key].0.taint() == TaintLevel::Clean) != (key == 1) {
-                return false;
-            }
-        }
-    }
     match a {
         Action::Resolve { owner, reader, key } => {
             let live = owner == reader && before[owner].ttl[key].is_some_and(|t| t > 0);
@@ -165,6 +158,9 @@ fn valid(before: State, after: State, a: Action, reply: Reply) -> bool {
 
 #[test]
 fn exhaustive() -> Result<(), VaultError> {
+    for (index, (kind, _)) in KEYS.iter().enumerate() {
+        assert_eq!(kind.taint() == TaintLevel::Clean, index == 1);
+    }
     let start = State::default();
     let mut seen = HashSet::from([start]);
     let mut queue = VecDeque::from([(start, 0)]);

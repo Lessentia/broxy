@@ -214,30 +214,13 @@ impl Chain {
         for (idx, member) in self.members.iter_mut().enumerate() {
             self.reason = if idx == 0 { b'1' } else { b'2' };
             let Some(hits) = member.model.timed(text, None, variant, budget)? else {
-                self.reason = match member.model.conflict {
-                    Some(Conflict::Margin) => {
-                        if idx == 0 {
-                            b'm'
-                        } else {
-                            b'M'
-                        }
-                    }
-                    Some(Conflict::Unlocated) => {
-                        if idx == 0 {
-                            b'u'
-                        } else {
-                            b'U'
-                        }
-                    }
-                    Some(Conflict::Rejected) => {
-                        if idx == 0 {
-                            b'v'
-                        } else {
-                            b'V'
-                        }
-                    }
-                    None => self.reason,
+                let reason = match member.model.conflict {
+                    Some(Conflict::Margin) => b'm',
+                    Some(Conflict::Unlocated) => b'u',
+                    Some(Conflict::Rejected) => b'v',
+                    None => return Ok(None),
                 };
+                self.reason = if idx == 0 { reason } else { reason.to_ascii_uppercase() };
                 return Ok(None);
             };
             if self.reserve && hits.is_empty() && member.model.peak >= member.floor {

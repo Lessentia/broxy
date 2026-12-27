@@ -1,17 +1,6 @@
 //! Non-ignored fast deterministic E2E fixtures and assertions over real `broxy-proxy`.
 
-use std::{
-    error::Error,
-    fs,
-    io::{ErrorKind, Write},
-    net::{SocketAddr, TcpListener},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    thread,
-    time::Duration,
-};
+use std::{error::Error, fs, sync::atomic::Ordering};
 
 use ab_glyph::FontRef;
 use broxy_proxy::{SessionDaemon, decode_base64_bounded, parse_data_uri_attachment};
@@ -34,7 +23,7 @@ use super::{
     PDF_CANARIES, TestResult,
     helpers::{
         anthropic_pdf_payload, bind_proxy, create_private_tmp_dir, load_fonts, openai_png_payload,
-        post_json, read_http_body,
+        post_json,
     },
     mock_gate2::MockGate2Server,
     mock_visual::{DeterministicVisualLayout, DeterministicVisualServer},
@@ -60,7 +49,10 @@ pub fn run_fast_deterministic_e2e() -> TestResult {
     let epoch = visual.epoch().to_owned();
     assert_eq!(epoch.len(), 16);
 
-    let (upstream_addr, upstream_stop, srv) = spawn_fast_mock_upstream(epoch.clone())?;
+    let (upstream_addr, upstream_stop, srv) = super::spawn_mock_upstream([
+        format!("OK [V{epoch}_1] / [V{epoch}_2] / [SECRET_1] / [BLOCKED_1]"),
+        format!("PDF OK [V{epoch}_3]"),
+    ])?;
     let session = SessionDaemon::spawn_default()?;
     let proxy = bind_proxy(
         upstream_addr,
@@ -207,55 +199,6 @@ fn build_fast_fixtures() -> Result<FastFixtures, Box<dyn Error>> {
         inn: req.inn,
         secret_tok,
     })
-}
-
-type FastUpstreamHandle = (SocketAddr, Arc<AtomicBool>, thread::JoinHandle<Vec<String>>);
-
-fn spawn_fast_mock_upstream(epoch: String) -> Result<FastUpstreamHandle, Box<dyn Error>> {
-    let upstream = TcpListener::bind("127.0.0.1:0")?;
-    upstream.set_nonblocking(true)?;
-    let addr = upstream.local_addr()?;
-    let stop = Arc::new(AtomicBool::new(false));
-    let stop_bg = Arc::clone(&stop);
-    let handle = thread::spawn(move || -> Vec<String> {
-        let mut received = Vec::new();
-        while !stop_bg.load(Ordering::SeqCst) {
-            match upstream.accept() {
-                Ok((mut c, _)) => {
-                    if c.set_nonblocking(false).is_err()
-                        || c.set_read_timeout(Some(Duration::from_secs(10))).is_err()
-                    {
-                        break;
-                    }
-                    let idx = received.len();
-                    received.push(read_http_body(&mut c));
-                    let reply = match idx {
-                        0 => format!(
-                            r#"{{"choices":[{{"message":{{"content":"OK [V{epoch}_1] / [V{epoch}_2] / [SECRET_1] / [BLOCKED_1]"}}}}]}}"#
-                        ),
-                        1 => format!(
-                            r#"{{"choices":[{{"message":{{"content":"PDF OK [V{epoch}_3]"}}}}]}}"#
-                        ),
-                        _ => r#"{"choices":[{"message":{"content":"UNEXPECTED_OUTAGE_HIT"}}]}"#
-                            .to_owned(),
-                    };
-                    let resp = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
-                        reply.len()
-                    );
-                    if c.write_all(resp.as_bytes()).is_err() {
-                        break;
-                    }
-                }
-                Err(err) if err.kind() == ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(5));
-                }
-                Err(_) => break,
-            }
-        }
-        received
-    });
-    Ok((addr, stop, handle))
 }
 
 fn verify_fast_upstream_payloads(received: &[String], fx: &FastFixtures) -> TestResult {

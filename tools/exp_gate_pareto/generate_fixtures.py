@@ -8,7 +8,6 @@ zero real personal data. Stdlib-only.
 from __future__ import annotations
 
 import json
-import os
 import pathlib
 import struct
 
@@ -144,12 +143,10 @@ def build_ids() -> dict[str, str]:
         "inn10_a": inn10("770708389"),
         "inn10_b": inn10("784219503"),
         "inn10_c": inn10("502418923"),
-        "inn10_d": inn10("667109482"),
         "inn12_a": inn12("7712345678"),
         "inn12_b": inn12("5001092834"),
         "inn12_c": inn12("7804129856"),
         "inn12_d": inn12("1655048192"),
-        "inn12_e": inn12("5407918273"),
         "snils_a": snils("112233445"),
         "snils_b": snils("248910376"),
         "snils_c": snils("390148275"),
@@ -157,9 +154,7 @@ def build_ids() -> dict[str, str]:
         "snils_e": snils("619283745", formatted=False),
         "ogrn_a": ogrn13("102770013219"),
         "ogrn_b": ogrn13("115784719283"),
-        "ogrn_c": ogrn13("118502400192"),
         "ogrnip_a": ogrnip15("31977460018293"),
-        "ogrnip_b": ogrnip15("32150240004918"),
         "bik_a": "044525225",
         "bik_b": "044030653",
         "bik_c": "046577674",
@@ -625,7 +620,6 @@ def main() -> None:
         for r in rows:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
 
-    # Summary stats
     from collections import Counter
     counts = Counter(r["category"] for r in rows)
     print(f"Generated fixtures in {OUT}")

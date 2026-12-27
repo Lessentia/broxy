@@ -316,13 +316,6 @@ STREETS = [
     "пер. Светлый", "пр-д Ясный", "ул. Родниковая", "ул. Ключевая", "ул. Яблоневая", "ул. Сиреневая",
     "ул. Липовая", "ул. Тополиная", "ул. Кедровая", "б-р Звёздный",
 ]
-EMP_ROLES = [
-    "рентгенолог", "агроном", "электрик подстанции", "учитель химии", "фельдшер пункта",
-    "тракторист участка", "библиотекарь", "ветеринар", "геодезист филиала", "оператор котельной",
-    "инженер связи", "диспетчер водоканала", "лаборант молочного цеха", "мастер лесничества",
-    "акушер амбулатории", "механик элеватора", "наладчик станков", "сварщик участка",
-    "гидролог поста", "инспектор рыбнадзора", "техник метеостанции", "учитель географии",
-]
 EMP_VILLAGES = [
     "в селе Заозерье", "в посёлке Бережки", "в деревне Ольховка", "в селе Каменка",
     "в деревне Липки", "в посёлке Луговое", "в селе Рощино", "в посёлке Никольское",
@@ -330,20 +323,6 @@ EMP_VILLAGES = [
     "в посёлке Хвойный", "в деревне Заречье", "в селе Подгорное", "в станице Привольная",
     "в посёлке Отрадное", "в деревне Калиновка", "в селе Междуречье", "в посёлке Ключевой",
     "в селе Берёзовка", "в деревне Светлое", "в посёлке Полянский", "в селе Дубрава",
-]
-EMP_HR_ROLES = [
-    "главный технолог линии розлива", "ведущий инженер котельной", "начальник смены отгрузки",
-    "старший кладовщик терминала", "мастер ремонтного цеха", "руководитель группы контроля качества",
-    "главный энергетик площадки", "специалист по охране труда", "начальник участка фасовки",
-    "ведущий логист распределительного центра", "старший диспетчер автоколонны",
-    "инженер по наладке конвейера", "руководитель смены прессования", "главный механик депо",
-    "ведущий экономист планового отдела", "старший мастер литейного участка",
-]
-EMP_HR_ACTIONS = [
-    "персональный оклад {sal} рублей", "строгий выговор за срыв графика смены {num}",
-    "индивидуальная премия {bonus} рублей", "увольнение по соглашению сторон с {day} числа",
-    "персональная надбавка {bonus} рублей за совмещение", "дисциплинарное замечание по акту №{num}",
-    "лишение квартальной премии в размере {bonus} рублей", "перевод на индивидуальный график с окладом {sal} рублей",
 ]
 
 FORBIDDEN_CUES = (
@@ -601,14 +580,9 @@ def infer_person_gender(priv_t: str) -> str | None:
 def patient_case(template: str) -> int | None:
     """Return case index (1=nom, 2=gen, 3=prep, 4=acc in DIAGNOSES_DECL) or None."""
     pos = template.find("[X]")
-    pw, quoted = prev_word(template)
+    pw, _ = prev_word(template)
     after_clause = re.split(r"[.!?;]", template[pos + 3:], maxsplit=1)[0]
     after_words = template_words(after_clause)
-    if quoted:
-        # Even after a colon/dash/comma, check if clause has a transitive verb taking [X] as direct object
-        if after_words & set(ACC_AFTER_VERBS):
-            return 4
-        return 1
     if not pw:
         if after_words & set(ACC_AFTER_VERBS):
             return 4
@@ -767,7 +741,7 @@ def render_pair(job: dict, idx: int, priv_t: str, pub_t: str) -> tuple[dict, dic
         if mode == "pct":
             pct = 4.5 + ((seq * 13) % 380) / 10.0
             val = f"{pct:.1f}%".replace(".", ",")
-        elif mode == "bare_pct_pl":
+        elif mode in ("bare_pct_pl", "bare_scale_pl", "bare_days"):
             val = str(PLURAL_INT_PCT[seq % len(PLURAL_INT_PCT)])
         elif mode == "bare_pct_frac":
             pct = 4.5 + ((seq * 13) % 320) / 10.0
@@ -777,22 +751,16 @@ def render_pair(job: dict, idx: int, priv_t: str, pub_t: str) -> tuple[dict, dic
         elif mode == "bare_rub":
             rub = (110 + (seq * 37) % 880) * 1000
             val = f"{rub:,}".replace(",", " ")
-        elif mode == "bare_scale_pl":
-            val = str(PLURAL_INT_PCT[seq % len(PLURAL_INT_PCT)])
         elif mode == "bare_scale_frac":
             sc = 1.5 + ((seq * 17) % 180) / 10.0
             if sc.is_integer():
                 sc += 0.5
             val = f"{sc:.1f}".replace(".", ",")
-        elif mode == "bare_days":
-            val = str(PLURAL_INT_PCT[seq % len(PLURAL_INT_PCT)])
         else:
             rub = (110 + (seq * 37) % 880) * 1000
             val = f"{rub:,} рублей".replace(",", " ")
         priv_text = priv_t.replace("[X]", val)
         pub_text = pub_t.replace("[X]", val)
-        if UNIT_COLLISION_RE.search(priv_text) or UNIT_COLLISION_RE.search(pub_text):
-            return None
         kind, gold_val = "commercial_secret", val
     elif grp == "person":
         sk = job["slot_key"]

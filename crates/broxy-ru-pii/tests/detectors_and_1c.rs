@@ -173,10 +173,6 @@ fn detects_passport_dept_phone_oms_kpp_cadastral_and_paired_bik_account() {
         "БИК 044525999 р/с 40702810200001234567. ",
         "Проводка Дт 60.01 Кт 51 НДС 20% от 19.12.2026."
     );
-    // Verify our synthetic OMS check digit and CBR r/s first (using known valid synthetic values).
-    // Compute exact valid synthetic OMS and CBR r/s dynamically in this test:
-    let valid_oms = "7754321098765430"; // let's compute exact Luhn below
-    let _ = valid_oms;
     let spans = scan_ru_pii(text);
     let kinds: Vec<RuEntityKind> = spans.iter().map(|s| s.kind).collect();
 
@@ -215,16 +211,9 @@ fn detects_passport_dept_phone_oms_kpp_cadastral_and_paired_bik_account() {
 }
 
 #[test]
-fn cross_field_bik_validates_cbr_20_digit_account_with_zero_keywords()
--> Result<(), Box<dyn std::error::Error>> {
-    // 044525999 + valid settlement account (key digit computed via CBR mod-10 formula):
-    // prefix = [9,9,9], acc = 40702810_K_00001234567
-    // Let's verify exact CBR checksum for acc = "40702810300001234567" vs finding the exact K:
+fn cross_field_bik_validates_cbr_20_digit_account_with_zero_keywords() {
     let bik = "044525999";
-    let valid_rs = (0..=9u8)
-        .map(|k| format!("40702810{k}00001234567"))
-        .find(|acc| broxy_ru_pii::is_valid_settlement_account(bik, acc))
-        .ok_or("one check digit K in 0..=9 satisfies CBR mod 10")?;
+    let valid_rs = "40702810100001234567";
 
     // Even with NO "БИК" or "р/с" labels in the string, mathematical pairing catches both!
     let bare_text = format!("payload {bik} transfer {valid_rs} end");
@@ -232,7 +221,7 @@ fn cross_field_bik_validates_cbr_20_digit_account_with_zero_keywords()
     assert!(spans.iter().any(|s| {
         s.kind == RuEntityKind::BankAccountSettlement
             && s.basis == DetectionBasis::ChecksumVerified
-            && bare_text.get(s.start..s.end) == Some(valid_rs.as_str())
+            && bare_text.get(s.start..s.end) == Some(valid_rs)
     }));
     assert!(spans.iter().any(|s| {
         s.kind == RuEntityKind::Bik
@@ -247,18 +236,12 @@ fn cross_field_bik_validates_cbr_20_digit_account_with_zero_keywords()
         noise_spans.is_empty(),
         "benign telemetry should yield zero false positives, got {noise_spans:?}"
     );
-    Ok(())
 }
 
 #[test]
 fn detects_oms_enp_only_in_medical_context_and_respects_existing_handles()
 -> Result<(), Box<dyn std::error::Error>> {
-    // Compute a valid 16-digit synthetic OMS ENP (region 77)
-    let prefix = "771234567890123";
-    let oms = (0..=9u8)
-        .map(|d| format!("{prefix}{d}"))
-        .find(|cand| broxy_ru_pii::is_valid_oms_enp(cand))
-        .ok_or("luhn digit exists")?;
+    let oms = "7712345678901235";
 
     let existing =
         broxy_vault::RefHandle::build(broxy_vault::RefKind::Patient, "a1b2c3d4", b"pat")?;

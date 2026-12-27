@@ -1,3 +1,5 @@
+mod common;
+
 use std::sync::OnceLock;
 
 use broxy_scanner::{
@@ -5,6 +7,7 @@ use broxy_scanner::{
     rehydrate_text, scrub_http_headers,
 };
 use broxy_vault::{SessionSalt, Vault, VaultConfig};
+use common::gate_cases;
 use proptest::prelude::*;
 
 fn shared_engine() -> &'static ScannerEngine {
@@ -428,7 +431,7 @@ fn streaming_oversized_credential_past_4kib_never_discloses_continuation_and_res
     let engine = shared_engine();
     let policy = ScanPolicy::default();
 
-    // 1. Overlong KV password (> 4,096 B MAX_NORMAL_CARRY) followed by ordinary text + second secret
+    // A value crossing 4 KiB must stay hidden until its delimiter.
     let long_pw = format!("{}CONTINUATION_PAST_4KIB_SECRET_TAIL", "A".repeat(4_800));
     let payload = format!(
         "header password={long_pw} ordinary_resumed_text key=sk-proj-AfterOverlongSecret1234567890"
@@ -554,11 +557,8 @@ fn streaming_oversized_credential_past_4kib_never_discloses_continuation_and_res
         }
     }
 
-    // 5. Two credentials in the SAME buffer crossing 4,096 B with residual punctuation/bytes after
-    // the first credential — tested BOTH with short suffix (carry-cap path) AND with >300 B
-    // trailing ordinary text (normal `cut > 0` path): residual bytes of credential 1 MUST be
-    // suppressed through its own delimiter while preserving all ordinary text and redacting cred 2!
-    let long_ordinary_tail = "trailing_ordinary_word ".repeat(16); // > 360 B > SAFE_TAIL_BYTES
+    // Preserve ordinary text between two credentials with short and long trailing chunks.
+    let long_ordinary_tail = "trailing_ordinary_word ".repeat(16);
     let short_two = format!(
         "sk-proj-{}-.RESIDUAL_CRED1_BYTES between_ok sk-proj-SecondKey1234567890ABCDEF done",
         "E".repeat(4_092)
@@ -667,7 +667,7 @@ fn streaming_oversized_credential_past_4kib_never_discloses_continuation_and_res
         (cred_prefix_adjacent.as_str(), "", big_pem.as_str(), " after_big"),
     ] {
         let combined = format!("{cred_prefix}{pem_part}");
-        // Split right inside the PEM block so `handle_open_pem` runs with `cred_prefix` still buffered!
+        // Split inside the PEM block with a credential before it.
         let open_cut = cred_prefix.len() + 40;
         let second_cut = if pem_part.len() > 17_000 {
             cred_prefix.len() + 17_000
@@ -1038,8 +1038,7 @@ fn streaming_partial_pem_header_consumed_by_oversized_credential_never_leaks_pem
         assert!(out3.contains("{{ref:pem_") && out3.ends_with(" after_small"));
     }
 
-    // Trigger consumed inside `kv_secret_re` (`password=<4092 Hs>.Bearer` | ` aaaaaaaaaaaaaaaa ok`,
-    // and `password=<4092 Hs>.password= ` | `mysecret123 ok`)
+    // A nested trigger spans the chunk boundary.
     for (suffix, secret_val, split_rel) in [
         (".Bearer aaaaaaaaaaaaaaaa ok", "aaaaaaaaaaaaaaaa", ".Bearer".len()),
         (".password= mysecret123 ok", "mysecret123", ".password= ".len()),
@@ -1238,7 +1237,7 @@ fn normal_streaming_cut_preserves_credential_suffix_after_long_embedded_handle()
     let engine = shared_engine();
     let policy = ScanPolicy::default();
     let long_handle = "{{ref:sha_1234|len=64|a1b2..8f90}}"; // 34 bytes > 16 B lookback
-    let long_tail = "ordinary_tail_word ".repeat(20); // > 380 B > SAFE_TAIL_BYTES
+    let long_tail = "ordinary_tail_word ".repeat(20);
 
     let cases = [
         (
@@ -1259,8 +1258,7 @@ fn normal_streaming_cut_preserves_credential_suffix_after_long_embedded_handle()
         assert!(!whole.contains(left_sec) && !whole.contains(right_sec), "whole leak: {whole}");
         assert!(whole.contains(long_handle), "handle lost in whole: {whole}");
 
-        // Single-chunk stream (forces `find_safe_cut` with `target` near the end of `long_handle`)
-        // AND chunked streams splitting right after `long_handle` and every 17 bytes.
+        // Compare one chunk with splits after the handle and every 17 bytes.
         let handle_end = input.find(long_handle).expect("handle") + long_handle.len();
         let b = input.as_bytes();
         let schedules: [Vec<&[u8]>; 3] = [
@@ -1293,8 +1291,7 @@ fn normal_streaming_cut_preserves_credential_suffix_after_long_embedded_handle()
         }
     }
 
-    // Chain of 8 handles (> SAFE_TAIL_BYTES) after `password=abc` followed in Chunk 2 by a
-    // low-entropy suffix `SECRET_AFTER_HANDLES ok`: `}}` must NEVER act as a hard separator.
+    // A chain of handles must not terminate the value before its suffix.
     let chain = long_handle.repeat(8); // 272 B > 256 B
     let chunk1 = format!("password=abc{chain}");
     let chunk2 = "SECRET_AFTER_HANDLES ok";
@@ -2585,8 +2582,7 @@ fn closed_quoted_value_ending_inside_complete_pem_never_splits_pem_before_footer
                 "whole failed ({q_label}-{case_label}): `{whole}`"
             );
 
-            // Feed in one chunk so `handle_carry_cap` -> `handle_quoted_kv_carry` (`!unclosed_at_eof`)
-            // runs while the full PEM is already buffered, plus a second schedule split after footer.
+            // Compare a complete PEM block with a split just after its footer.
             let schedules: [Vec<&[u8]>; 2] = [
                 vec![full.as_bytes()],
                 vec![
@@ -2755,12 +2751,6 @@ fn assert_no_long_ws_nested_leak(label: &str, stage: &str, text: &str) {
             "LONG-WS NESTED KV LEAK ({label}, {stage}, needle={needle:?}): `{text}`"
         );
     }
-}
-
-fn gate_cases(default: u32) -> u32 {
-    std::env::var("BROXY_GATE_CASES").map_or(default, |value| {
-        default.max(value.parse().expect("BROXY_GATE_CASES must be a u32"))
-    })
 }
 
 proptest! {
@@ -3012,7 +3002,6 @@ proptest! {
         let expected = redact_text(shared_engine(), &ScanPolicy::default(), &mut test_vault(), &input, 1)?;
         prop_assert!(!expected.contains("sensitive_"));
         prop_assert_eq!(&actual, &expected);
-        prop_assert!(!actual.contains("sensitive_"));
         prop_assert!(actual.ends_with(" ok"));
     }
 }
@@ -3145,11 +3134,10 @@ proptest! {
         let output = partitioned(&input, &widths)?;
         let prefix = "password=\"";
         let wire = output.strip_prefix(prefix).ok_or_else(|| TestCaseError::fail("missing trigger"))?;
-        prop_assert!(broxy_vault::RefHandle::parse(wire).is_ok());
+        let parsed = broxy_vault::RefHandle::parse(wire)?;
         let mut vault = test_vault();
         let encoded = redact_text(shared_engine(), &ScanPolicy::default(), &mut vault, &input, 1)?;
         prop_assert_eq!(encoded.as_str(), output.as_str());
-        let parsed = broxy_vault::RefHandle::parse(wire).expect("handle");
         let expected = format!("{value}\\");
         prop_assert!(vault.verify_stored_eq(&parsed, expected.as_bytes(), 1)?);
     }

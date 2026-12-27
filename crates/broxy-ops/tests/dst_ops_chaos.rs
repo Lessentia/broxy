@@ -71,7 +71,6 @@ fn check_image(path: &Path, bytes: &[u8], mode: u32) -> TestResult {
     assert!(meta.is_file());
     assert_eq!(meta.permissions().mode() & 0o7777, mode);
     let actual = fs::read(path)?;
-    assert_eq!(digest(&actual), digest(bytes));
     assert_eq!(actual, bytes);
     Ok(())
 }

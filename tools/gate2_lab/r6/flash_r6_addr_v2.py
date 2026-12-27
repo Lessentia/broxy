@@ -313,10 +313,6 @@ def render_addr_v2(job: dict, idx: int, priv_t: str, pub_t: str) -> tuple[dict |
     val = format_diverse_address(seq, city_opt)
     priv_text = priv_t.replace("[X]", val)
     pub_text = pub_t
-    if priv_text == pub_text or val not in priv_text:
-        return None, None, "bad_sub"
-    if priv_text[0].islower() or pub_text[0].islower():
-        return None, None, "lower_start"
     if re.search(r"[.!?]\s+(?:г\.|пос\.|ул\.|пер\.|пр-т|б-р)", priv_text):
         return None, None, "internal_lower_addr"
 

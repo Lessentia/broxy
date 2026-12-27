@@ -256,7 +256,6 @@ fn run_s07_io_fail_before_submit_intent(base: &Path) -> Result<ScenarioOutcome, 
     let mut port = WalRotationPort::new(spec, journal, adapter, store);
     let res = rotate(&mut port, pending, &mut vault, 10);
     let (mut journal, adapter, mut store) = port.into_parts();
-    journal.set_fault(WalIoFault::None);
     let rec =
         recover_wal(&op_id, &WAL_AEAD_KEY, &mut journal, &mut store).map_err(|e| e.to_string())?;
     let extra =

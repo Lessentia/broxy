@@ -72,6 +72,7 @@ fn main() -> Result<()> {
     };
     let mut training = index(&data.join("train.jsonl"))?;
     training.extend(index(&data.join("val.jsonl"))?);
+    let mut excluded = Index::new();
     for path in [
         "names/e3.jsonl",
         "public/medical.jsonl",
@@ -83,14 +84,9 @@ fn main() -> Result<()> {
         if shared > 0 {
             return Err("external overlap".into());
         }
+        excluded.extend(rows);
     }
-    for path in [
-        "names/e3.jsonl",
-        "public/medical.jsonl",
-        "public/offers.jsonl",
-        "names/local.jsonl",
-    ] {
-        training.extend(index(&root.join(path))?);
-    }
-    calibration(source, &output, training)
+    excluded.extend(index(&root.join("names/local.jsonl"))?);
+    excluded.extend(training);
+    calibration(source, &output, excluded)
 }

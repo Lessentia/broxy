@@ -1,9 +1,8 @@
 //! Dedicated page-owned, `mlock`-before-copy, zeroized secret buffer (INV-1).
 //!
-//! Each non-empty buffer owns its own anonymous `mmap` page range so burning/unlocking one secret
-//! can NEVER unlock an OS page shared with another live secret. Pages are locked with `mlock`
-//! BEFORE copying plaintext bytes into them, volatile-zeroed with `zeroize` on burn/drop, then
-//! `munlock`ed and `munmap`ped.
+//! Separate mappings keep one buffer's unlock from affecting any other live buffer.
+//! Strict mode requires a successful lock before copying. Burn and drop zeroize
+//! the contents before releasing the mapping.
 
 use std::fmt;
 use std::ptr::{self, NonNull};
@@ -49,8 +48,7 @@ pub struct MlockedBuffer {
 unsafe impl Send for MlockedBuffer {}
 
 impl MlockedBuffer {
-    /// Allocates dedicated page-aligned anonymous memory, calls `mlock` BEFORE copying `data`,
-    /// and copies `data` into the locked region.
+    /// Attempt to lock dedicated pages before copying. Strict mode rejects a failed lock.
     pub fn try_new(data: &[u8], policy: MlockPolicy) -> Result<Self, VaultError> {
         if data.is_empty() {
             return Ok(Self {
@@ -64,7 +62,6 @@ impl MlockedBuffer {
         let mapped_len = align_up(data.len(), page_size);
         let ptr = mmap_private_pages(mapped_len)?;
 
-        // Pin pages BEFORE copying plaintext so secret bytes never touch an unlocked page.
         let lock_status = mlock_region(ptr, mapped_len);
         if let LockStatus::UnlockedFallback { errno } = lock_status
             && matches!(policy, MlockPolicy::Strict)

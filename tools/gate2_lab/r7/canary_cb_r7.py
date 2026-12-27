@@ -27,11 +27,6 @@ import torch
 import viterbi_r7 as vit
 
 
-def require(cond: bool, msg: str) -> None:
-    if not cond:
-        raise ValueError(msg)
-
-
 def _sigmoid_f32(x: np.ndarray) -> np.ndarray:
     clipped = np.clip(x, np.float32(-80.0), np.float32(80.0))
     return (np.float32(1.0) / (np.float32(1.0) + np.exp(-clipped, dtype=np.float32))).astype(np.float32)

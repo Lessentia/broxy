@@ -51,7 +51,6 @@ SEMANTIC_TAG_TO_REF_TAG: dict[str, str] = {
 }
 ALIAS_PREFIXES = frozenset({"O", "I", "P", "M", "A", "H"})
 MAX_SEMANTIC_TOKEN_BYTES = 128
-MAX_HANDLE_BYTES = 128
 TRAILING_PREPS = frozenset({"до", "из", "по", "от", "для", "при", "после", "без"})
 PATRONYMIC_SUFFIXES = ("ович", "евич", "овна", "евна", "ична")
 
@@ -141,8 +140,6 @@ def _parse_semantic_token(raw_tok: str) -> bool:
     tag, handle_raw = inner.split(":", 1)
     expected_ref_tag = SEMANTIC_TAG_TO_REF_TAG.get(tag)
     if expected_ref_tag is None:
-        return False
-    if len(handle_raw.encode("utf-8")) > MAX_HANDLE_BYTES:
         return False
     if not (handle_raw.startswith("{{ref:") and handle_raw.endswith("}}")):
         return False
@@ -573,11 +570,7 @@ def viterbi_torch(scores: torch.Tensor, positions: Sequence[tuple[int, int]]) ->
         if a == b:
             cand[:, 1:] = neg_inf
         # torch.max returns the FIRST (smallest) index on tie -> matches Rust `candidate > *best_next`!
-        # Guard all--inf columns so predecessor stays 0 matching Rust `prev = [0; 11]`.
-        best_next, pred = cand.max(dim=0)
-        all_neginf = torch.isneginf(best_next)
-        pred = torch.where(all_neginf, torch.zeros_like(pred), pred)
-        best = best_next
+        best, pred = cand.max(dim=0)
         back[step] = pred
 
     at = _argmax_rust_total_cmp(best.numpy())

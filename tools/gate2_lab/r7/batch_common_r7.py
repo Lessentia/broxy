@@ -429,8 +429,6 @@ def _sanitize_json_tree(
     *,
     path: str = "$",
     forbidden_source_grams: set[str] | None = None,
-    check_numeric_ids: bool = True,
-    skip_dict_keys: frozenset[str] = frozenset(),
 ) -> None:
     """Recursively sanitize ALL string values, dict keys, lists, nested dicts, and numeric IDs."""
     if isinstance(obj, str):
@@ -439,15 +437,11 @@ def _sanitize_json_tree(
     if isinstance(obj, dict):
         for k, v in obj.items():
             if isinstance(k, str):
-                if k in skip_dict_keys:
-                    continue
                 _sanitize_response_text(k, path=f"{path}.<key:{k}>", forbidden_source_grams=forbidden_source_grams)
             _sanitize_json_tree(
                 v,
                 path=f"{path}.{k}",
                 forbidden_source_grams=forbidden_source_grams,
-                check_numeric_ids=check_numeric_ids,
-                skip_dict_keys=skip_dict_keys,
             )
         return
     if isinstance(obj, list):
@@ -456,11 +450,9 @@ def _sanitize_json_tree(
                 item,
                 path=f"{path}[{i}]",
                 forbidden_source_grams=forbidden_source_grams,
-                check_numeric_ids=check_numeric_ids,
-                skip_dict_keys=skip_dict_keys,
             )
         return
-    if check_numeric_ids and isinstance(obj, (int, float)) and not isinstance(obj, bool):
+    if isinstance(obj, (int, float)) and not isinstance(obj, bool):
         candidates = [str(obj)]
         if isinstance(obj, float) and math.isfinite(obj) and abs(obj) >= 1e9 and obj.is_integer():
             candidates.append(f"{obj:.0f}")
@@ -508,7 +500,6 @@ def sanitize_response_content(
         parsed,
         path="$",
         forbidden_source_grams=forbidden_source_grams,
-        check_numeric_ids=True,
     )
     return parsed
 
@@ -563,14 +554,12 @@ def sanitize_and_parse_response(
                 partial_parsed,
                 path="$.choices[0].message.content_json",
                 forbidden_source_grams=forbidden_source_grams,
-                check_numeric_ids=True,
             )
     elif content is not None and content != "":
         _sanitize_json_tree(
             content,
             path="$.choices[0].message.content",
             forbidden_source_grams=forbidden_source_grams,
-            check_numeric_ids=True,
         )
 
     # Recursively walk ALL string values, keys, AND numeric IDs across outer API response fields
@@ -585,7 +574,6 @@ def sanitize_and_parse_response(
         raw_envelope_check,
         path="$raw",
         forbidden_source_grams=forbidden_source_grams,
-        check_numeric_ids=True,
     )
     for ci, ch in enumerate(choices):
         if isinstance(ch, dict):
@@ -596,7 +584,6 @@ def sanitize_and_parse_response(
                 ch_check,
                 path=f"$raw.choices[{ci}]",
                 forbidden_source_grams=forbidden_source_grams,
-                check_numeric_ids=True,
             )
 
     sanitized = {
@@ -634,7 +621,6 @@ def sanitize_and_parse_response(
         persisted_envelope_check,
         path="$persisted",
         forbidden_source_grams=forbidden_source_grams,
-        check_numeric_ids=True,
     )
     return sanitized
 
@@ -859,25 +845,10 @@ class BatchR7:
                 stats["stop"] += 1
                 ef_stat["stop"] += 1
                 st_stat["stop"] += 1
-                try:
-                    parsed = json.loads(choice["message"]["content"], object_pairs_hook=_strict_json_object_pairs)
-                    pairs = parsed.get("pairs")
-                    if not isinstance(pairs, list) or len(pairs) != count:
-                        raise ValueError(f"bad_pair_count_{len(pairs) if isinstance(pairs, list) else 'none'}")
-                except (ValueError, TypeError, json.JSONDecodeError) as exc:
-                    code = f"json_error:{str(exc).split()[0]}"
-                    stats["reject_reasons"][code] += count
-                    st_stat["reject_reasons"][code] += count
-                    job_rej.append(code)
-                    pairs = []
+                parsed = json.loads(choice["message"]["content"], object_pairs_hook=_strict_json_object_pairs)
+                pairs = parsed["pairs"]
 
                 for idx, pair in enumerate(pairs):
-                    if not isinstance(pair, dict) or not all(isinstance(pair.get(k), str) for k in ("private", "public")):
-                        code = "invalid_pair_schema"
-                        stats["reject_reasons"][code] += 1
-                        st_stat["reject_reasons"][code] += 1
-                        job_rej.append(code)
-                        continue
                     priv, pub, reason = self.render(job, idx, pair["private"], pair["public"])
                     if reason != "ok" or priv is None or pub is None:
                         code = reason.split("(")[0]
