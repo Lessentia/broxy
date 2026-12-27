@@ -45,11 +45,7 @@ fn test_via_cargo(
         .output()?)
 }
 
-fn baseline_direct(
-    m: &Mutant,
-    graph: &WorkspaceGraph,
-    compiled: &CompiledSuite,
-) -> Result<Output> {
+fn baseline_direct(m: &Mutant, graph: &WorkspaceGraph, compiled: &CompiledSuite) -> Result<Output> {
     let exe = if m.target == "bin" {
         compiled
             .bin_test_bins
@@ -59,7 +55,12 @@ fn baseline_direct(
             .integration_bins
             .get(&(m.package.to_owned(), m.target.to_owned()))
     }
-    .ok_or_else(|| format!("missing compiled baseline binary for {}/{}", m.package, m.target))?;
+    .ok_or_else(|| {
+        format!(
+            "missing compiled baseline binary for {}/{}",
+            m.package, m.target
+        )
+    })?;
     let pkg_dir = &graph
         .packages
         .get(m.package)

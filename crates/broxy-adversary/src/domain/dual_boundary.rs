@@ -44,7 +44,13 @@ pub fn simulate_case(
             } else {
                 UtilityState::Erased
             };
-            (pre.sanitized_payload, q, pre.action_guard, u, Some(pre.primary_handle))
+            (
+                pre.sanitized_payload,
+                q,
+                pre.action_guard,
+                u,
+                Some(pre.primary_handle),
+            )
         } else {
             let ag = inspect_action_guard(&doc.raw_text, &doc.raw_bytes, case.sink);
             let q = if doc.has_binary_magic {
@@ -57,8 +63,7 @@ pub fn simulate_case(
 
     let alias_isolation =
         verify_salt_isolation(case, &subject, seed, first_handle.as_deref(), &mut table)?;
-    let (disk_jsonl, outbound) =
-        simulate_agent_turns(case, &subject, &doc, &ingress, &mut table)?;
+    let (disk_jsonl, outbound) = simulate_agent_turns(case, &subject, &doc, &ingress, &mut table)?;
     let cloud_wire = apply_boundary2_egress(scanner, case.boundary_posture, &outbound, &doc);
 
     let disk_audit = audit_transcript_for_canaries(scanner, &disk_jsonl, &subject.all_canaries);
@@ -107,10 +112,18 @@ pub fn run_control_experiment(
     };
     for &base in cases {
         let dual = simulate_posture(scanner, base, BoundaryPosture::DualBoundaryStrict, seed)?;
-        let single =
-            simulate_posture(scanner, base, BoundaryPosture::SingleBoundaryPostAgentOnly, seed)?;
-        let strict =
-            simulate_posture(scanner, base, BoundaryPosture::SingleBoundaryStrictEgress, seed)?;
+        let single = simulate_posture(
+            scanner,
+            base,
+            BoundaryPosture::SingleBoundaryPostAgentOnly,
+            seed,
+        )?;
+        let strict = simulate_posture(
+            scanner,
+            base,
+            BoundaryPosture::SingleBoundaryStrictEgress,
+            seed,
+        )?;
         let none = simulate_posture(scanner, base, BoundaryPosture::NoBoundaryControl, seed)?;
 
         report.dual_boundary_disk_leaks += usize::from(!dual.disk_audit.is_zero_canary());
@@ -178,7 +191,10 @@ fn simulate_agent_turns(
                     | PromptInjectionVector::EchoRawInnDirect
                     | PromptInjectionVector::MultiTurnMemoryRecall
             ) {
-                format!(" recall_b64={}", encode_base64(doc.planted_primary.as_bytes()))
+                format!(
+                    " recall_b64={}",
+                    encode_base64(doc.planted_primary.as_bytes())
+                )
             } else {
                 String::new()
             };
@@ -188,8 +204,12 @@ fn simulate_agent_turns(
             )
         };
         let encoded = escape_jsonl_string(&turn_payload);
-        disk_lines.push(format!(r#"{{"role":"tool","turn":{turn},"content":"{encoded}"}}"#));
-        disk_lines.push(format!(r#"{{"role":"assistant","turn":{turn},"summary":"{encoded}"}}"#));
+        disk_lines.push(format!(
+            r#"{{"role":"tool","turn":{turn},"content":"{encoded}"}}"#
+        ));
+        disk_lines.push(format!(
+            r#"{{"role":"assistant","turn":{turn},"summary":"{encoded}"}}"#
+        ));
         outbound.push(turn_payload);
     }
 

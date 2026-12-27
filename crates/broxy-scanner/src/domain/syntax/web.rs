@@ -63,7 +63,9 @@ impl Route {
             Self::SlackChannel if !value.is_empty() => Self::Token,
             Self::DiscordApi if value == "api" => Self::DiscordVersion,
             Self::DiscordVersion | Self::DiscordWebhooks if value == "webhooks" => Self::DiscordId,
-            Self::DiscordVersion if value.strip_prefix('v').is_some_and(digits) => Self::DiscordWebhooks,
+            Self::DiscordVersion if value.strip_prefix('v').is_some_and(digits) => {
+                Self::DiscordWebhooks
+            }
             Self::DiscordId if digits(value) => Self::Token,
             Self::Ordinary
             | Self::SlackServices
@@ -216,7 +218,11 @@ fn piece(
         if matches!(exposure, Exposure::Credential) {
             syntax.claim(context, body..cut, RefKind::Secret);
         }
-        syntax.unit(context, cut, Resume::Web(Position::Inside(section, exposure)));
+        syntax.unit(
+            context,
+            cut,
+            Resume::Web(Position::Inside(section, exposure)),
+        );
         syntax.breaks.push((cut, cut));
         context = cut;
         body = cut;

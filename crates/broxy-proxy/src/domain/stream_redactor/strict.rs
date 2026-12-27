@@ -33,8 +33,12 @@ impl StreamRedactor {
         // A pending frame only needs bytes up to the next geometric probe.
         // Taking the whole block here copied its suffix once per document.
         let (piece, consumed) = if let RedactMode::Strict {
-            pending, probe, return_to_mixed_at_nl: true,
-        } = &self.mode && !pending.is_empty() {
+            pending,
+            probe,
+            return_to_mixed_at_nl: true,
+        } = &self.mode
+            && !pending.is_empty()
+        {
             let needed = probe.saturating_sub(pending.len()).max(1);
             let end = input.ceil_char_boundary(needed.min(input.len()));
             (input.get(..end).ok_or_else(super::broken_json_error)?, end)

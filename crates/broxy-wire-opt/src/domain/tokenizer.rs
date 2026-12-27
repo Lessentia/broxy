@@ -189,10 +189,7 @@ fn is_cyrillic(ch: char) -> bool {
 }
 
 fn count_while(s: &str, pred: impl Fn(char) -> bool) -> usize {
-    s.chars()
-        .take_while(|c| pred(*c))
-        .map(char::len_utf8)
-        .sum()
+    s.chars().take_while(|c| pred(*c)).map(char::len_utf8).sum()
 }
 
 fn take_chars_byte_len(s: &str, pred: impl Fn(char) -> bool, max_chars: usize) -> usize {

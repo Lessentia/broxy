@@ -11,8 +11,8 @@ use std::process::ExitCode;
 mod agent;
 mod error;
 mod recovery;
-pub use error::{OutputError, OutputStream};
 use error::{Counted, StderrFlush, flush_eintr as flush, write_notice};
+pub use error::{OutputError, OutputStream};
 pub(super) use recovery::{
     ChildState, ChildStop, OutputAvailability, RecoveryContext, RefusalReceipt, format_refusal,
     format_refusal_with_stop,
@@ -185,9 +185,12 @@ impl<O: Write, E: Write> ShellIo<O, E> {
             business,
         );
         if let Some(mut call) = self.pending.take() {
-            call.recovery = self
-                .recovery
-                .classify_observation(call.child, call.stage, delivery, recovery_write);
+            call.recovery = self.recovery.classify_observation(
+                call.child,
+                call.stage,
+                delivery,
+                recovery_write,
+            );
             observe(Event::Finished(call, delivery, output, flush));
         }
         final_code

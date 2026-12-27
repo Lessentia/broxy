@@ -8,9 +8,7 @@ use super::arms_render::{
 use super::cache_alias::{AppendOnlyAliaser, SYSTEM_PROMPT_PRIMER};
 use super::entropy::{EntropyLoad, estimate_entropy_load};
 use super::error::WireOptError;
-use super::tokenizer::{
-    PrefixCacheMetrics, TokenizationProfile, compute_prefix_cache_metrics,
-};
+use super::tokenizer::{PrefixCacheMetrics, TokenizationProfile, compute_prefix_cache_metrics};
 use super::workloads::{WorkloadBundle, WorkloadId};
 use super::workloads_oracle::oracle_questions;
 
@@ -130,7 +128,10 @@ pub fn render_arm(
 
         cumulative.push_str(&format!("\n[USER T{}]\n{user_message}\n", q.turn));
         let turn_prompt = cumulative.clone();
-        cumulative.push_str(&format!("\n[ASSISTANT T{}]\n{}\n", q.turn, q.simulated_assistant_reply));
+        cumulative.push_str(&format!(
+            "\n[ASSISTANT T{}]\n{}\n",
+            q.turn, q.simulated_assistant_reply
+        ));
 
         turns.push(RenderedTurn {
             turn: q.turn,
@@ -155,11 +156,9 @@ pub fn evaluate_arm(
     let prompts: Vec<String> = turns.iter().map(|t| t.cumulative_prompt.clone()).collect();
     let o200k = compute_prefix_cache_metrics(&prompts, TokenizationProfile::O200kCalibrated)?;
     let cl100k = compute_prefix_cache_metrics(&prompts, TokenizationProfile::Cl100kCalibrated)?;
-    let entropy_turn_1 = turns
-        .first()
-        .map_or_else(EntropyLoad::default, |t| {
-            estimate_entropy_load(&t.cumulative_prompt, TokenizationProfile::O200kCalibrated)
-        });
+    let entropy_turn_1 = turns.first().map_or_else(EntropyLoad::default, |t| {
+        estimate_entropy_load(&t.cumulative_prompt, TokenizationProfile::O200kCalibrated)
+    });
     let mut entropy_cumulative = EntropyLoad::default();
     for p in &prompts {
         let e = estimate_entropy_load(p, TokenizationProfile::O200kCalibrated);
@@ -170,8 +169,8 @@ pub fn evaluate_arm(
         entropy_cumulative.shattered_tokens += e.shattered_tokens;
         entropy_cumulative.handle_hex_tokens += e.handle_hex_tokens;
     }
-    let unique_wire_bytes = system_prompt.len()
-        + turns.iter().map(|t| t.user_message.len()).sum::<usize>();
+    let unique_wire_bytes =
+        system_prompt.len() + turns.iter().map(|t| t.user_message.len()).sum::<usize>();
     let base_cost = raw_baseline_cost_tenths.unwrap_or(o200k.total_billable_cost_tenths);
     let cost_index_vs_raw_bps = if base_cost == 0 {
         0

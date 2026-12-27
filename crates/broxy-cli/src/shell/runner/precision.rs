@@ -161,7 +161,11 @@ pub(super) fn run_diff(
         let (identical, report) =
             structural_diff_summary(&bytes_a, &bytes_b, &hint(path_a), &hint(path_b))?;
         terminal.out_line(format_args!("{report}"));
-        return Ok(if identical { ExitCode::SUCCESS } else { ExitCode::from(1) });
+        return Ok(if identical {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::from(1)
+        });
     }
     let outcome = diff_files(
         path_a,
@@ -200,7 +204,9 @@ pub(super) fn run_diff(
 
 // Parser diagnostics can quote the rejected source, including private TOML lines.
 fn diagnostic_location(message: &str) -> String {
-    let Some(line) = message.lines().next() else { return String::new() };
+    let Some(line) = message.lines().next() else {
+        return String::new();
+    };
     let words: Vec<_> = line.split_ascii_whitespace().collect();
     let mut out = String::new();
     for pair in words.windows(2) {
@@ -247,7 +253,9 @@ pub(super) fn run_validate(
 fn resolver(mut socket: Option<PathBuf>) -> impl FnMut(&str) -> Result<String, String> {
     let mut endpoint = None;
     move |input| {
-        let Ok(handle) = RefHandle::parse(input) else { return Ok(input.to_owned()) };
+        let Ok(handle) = RefHandle::parse(input) else {
+            return Ok(input.to_owned());
+        };
         let ep = match &endpoint {
             Some(ep) => ep,
             None => endpoint.insert(Endpoint::open(socket.take())?),

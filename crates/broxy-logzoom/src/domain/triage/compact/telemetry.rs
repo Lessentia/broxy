@@ -120,7 +120,15 @@ fn emit_segment(
         if !is_anom {
             emit_clean_slice(rows, slice, base_idx + pos, out, folded_lines, folded_spans);
         } else if allow_recurse && slice.len() >= 3 {
-            emit_segment(rows, slice, base_idx + pos, false, out, folded_lines, folded_spans);
+            emit_segment(
+                rows,
+                slice,
+                base_idx + pos,
+                false,
+                out,
+                folded_lines,
+                folded_spans,
+            );
         } else {
             push_literals(rows, slice, out);
         }

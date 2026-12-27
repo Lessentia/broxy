@@ -62,12 +62,18 @@ fn old_daemon_only_receives_requests_it_can_decode() -> Result {
     });
     let run = |scoped, arguments: &[&str]| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_broxy"));
-        command.env_clear().current_dir(dir.path()).env("HOME", dir.path());
+        command
+            .env_clear()
+            .current_dir(dir.path())
+            .env("HOME", dir.path());
         if scoped {
             command.env("BROXY_SESSION_ID", "nav_old");
         }
-        command.args(["log", "slice", "--socket", "s"]).args(arguments)
-            .args(["log_abcd", "1..2"]).output()
+        command
+            .args(["log", "slice", "--socket", "s"])
+            .args(arguments)
+            .args(["log_abcd", "1..2"])
+            .output()
     };
     let plain = run(false, &[])?;
     let view = run(false, &["--max-bytes", "64"])?;
@@ -75,7 +81,12 @@ fn old_daemon_only_receives_requests_it_can_decode() -> Result {
     let scoped_plain = run(true, &[])?;
     std::os::unix::net::UnixStream::connect(socket)?.write_all(b"done\n")?;
     let seen = server.join().map_err(|_| "mock daemon failed")??;
-    assert_eq!(seen, ["slice", "query", "query", "query", "query", "query", "slice"]);
+    assert_eq!(
+        seen,
+        [
+            "slice", "query", "query", "query", "query", "query", "slice"
+        ]
+    );
     for response in [plain, scoped_plain] {
         assert!(response.status.success());
         assert_eq!(response.stdout, b"1: hit\n");
@@ -104,10 +115,17 @@ fn agent_alias_expansion_keeps_the_numbered_stdout_budget() -> Result {
         return Err("ingest failed".into());
     };
     let run = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_broxy")).env_clear()
-            .env("HOME", "/h").env("BROXY_SESSION_ID", scope.as_str())
-            .env("BROXY_AGENT", "1").env("BROXY_FEEDBACK", "0")
-            .current_dir(dir.path()).arg("log").args(args).args(["--socket", "s"]).output()
+        Command::new(env!("CARGO_BIN_EXE_broxy"))
+            .env_clear()
+            .env("HOME", "/h")
+            .env("BROXY_SESSION_ID", scope.as_str())
+            .env("BROXY_AGENT", "1")
+            .env("BROXY_FEEDBACK", "0")
+            .current_dir(dir.path())
+            .arg("log")
+            .args(args)
+            .args(["--socket", "s"])
+            .output()
     };
     let first = run(&["slice", "--max-bytes", "8", &handle, "1..1"])?;
     assert!(first.status.success() && first.stdout.is_empty());

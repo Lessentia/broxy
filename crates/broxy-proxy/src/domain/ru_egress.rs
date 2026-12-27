@@ -166,7 +166,9 @@ fn host_matches_pattern(host: &str, pattern: &str) -> bool {
         return false;
     }
     match pat.strip_prefix('*') {
-        Some(suffix) => suffix.starts_with('.') && host.len() > suffix.len() && host.ends_with(suffix),
+        Some(suffix) => {
+            suffix.starts_with('.') && host.len() > suffix.len() && host.ends_with(suffix)
+        }
         None => host == pat,
     }
 }

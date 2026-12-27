@@ -16,11 +16,17 @@ pub(super) struct BucketDemand {
 
 impl BucketDemand {
     pub(super) const fn empty() -> Self {
-        Self { calls: Interval::exact(0), bytes: Interval::exact(0) }
+        Self {
+            calls: Interval::exact(0),
+            bytes: Interval::exact(0),
+        }
     }
 
     pub(super) const fn unbounded() -> Self {
-        Self { calls: Interval::unbounded(), bytes: Interval::unbounded() }
+        Self {
+            calls: Interval::unbounded(),
+            bytes: Interval::unbounded(),
+        }
     }
 
     pub(super) fn add_volume(&mut self, vol: Volume) {
@@ -29,7 +35,10 @@ impl BucketDemand {
     }
 
     const fn add(self, other: Self) -> Self {
-        Self { calls: self.calls.add(other.calls), bytes: self.bytes.add(other.bytes) }
+        Self {
+            calls: self.calls.add(other.calls),
+            bytes: self.bytes.add(other.bytes),
+        }
     }
 }
 
@@ -58,15 +67,26 @@ impl AxisDemands {
                 *slot = sum;
             }
         }
-        Self { buckets, by_mask, bucket_count, mask_end }
+        Self {
+            buckets,
+            by_mask,
+            bucket_count,
+            mask_end,
+        }
     }
 
     pub(super) fn bucket(&self, idx: u8) -> BucketDemand {
-        self.buckets.get(usize::from(idx)).copied().unwrap_or(BucketDemand::empty())
+        self.buckets
+            .get(usize::from(idx))
+            .copied()
+            .unwrap_or(BucketDemand::empty())
     }
 
     pub(super) fn for_mask(&self, mask: u8) -> BucketDemand {
-        self.by_mask.get(usize::from(mask)).copied().unwrap_or(BucketDemand::empty())
+        self.by_mask
+            .get(usize::from(mask))
+            .copied()
+            .unwrap_or(BucketDemand::empty())
     }
 }
 
@@ -129,7 +149,11 @@ fn forced_in_mask(src: AxisSource, mask: u8, comp_mask: u8) -> (u128, Bound) {
     let flex_in = (src.flex_mask & mask) != 0;
     let flex_out = (src.flex_mask & comp_mask) != 0;
     if flex_in && !flex_out {
-        let opt = src.flex.max.checked_sub(src.flex.min).unwrap_or(Bound::Exact(0));
+        let opt = src
+            .flex
+            .max
+            .checked_sub(src.flex.min)
+            .unwrap_or(Bound::Exact(0));
         (fixed_in + src.flex.min, opt)
     } else if flex_in {
         (fixed_in, src.flex.max)
@@ -194,7 +218,9 @@ impl MaskAccum {
         self.sum_forced_k += forced_complete_in(src, fc_in, all_mask);
         let sc_full = Bound::Exact(fc_in).add(flex_opt_in);
         self.max_c = self.max_c.add(sc_full);
-        self.sum_base_k = self.sum_base_k.add(src.complete.max.min_with(Bound::Exact(fc_in)));
+        self.sum_base_k = self
+            .sum_base_k
+            .add(src.complete.max.min_with(Bound::Exact(fc_in)));
         self.sum_full_k = self.sum_full_k.add(src.complete.max.min_with(sc_full));
         if !src.complete.max.is_zero() && !src.bytes.max.is_zero() {
             if fc_in > 0 {
@@ -251,16 +277,27 @@ fn check_mask_layer1(
     }
     let take = budget_cap(extra_in, acc.paid_bytes.len());
     acc.paid_bytes.sort_unstable_by(|a, b| b.cmp(a));
-    let max_b = acc.paid_bytes.iter().take(take).fold(acc.free_bytes, |sum, &b| sum.add(b));
+    let max_b = acc
+        .paid_bytes
+        .iter()
+        .take(take)
+        .fold(acc.free_bytes, |sum, &b| sum.add(b));
     let max_k = acc.sum_base_k.add(extra_in).min_with(acc.sum_full_k);
-    if !max_b.covers(dem.bytes.min) || !max_k.covers(acc.sum_forced_k.max(fixed_sum(single_needs, mask))) {
+    if !max_b.covers(dem.bytes.min)
+        || !max_k.covers(acc.sum_forced_k.max(fixed_sum(single_needs, mask)))
+    {
         return false;
     }
 
     let extra_out = if comp_mask == 0 {
         Bound::Exact(0)
     } else {
-        let Some(rem) = demands.for_mask(comp_mask).calls.max.checked_sub(acc.sum_fc_out) else {
+        let Some(rem) = demands
+            .for_mask(comp_mask)
+            .calls
+            .max
+            .checked_sub(acc.sum_fc_out)
+        else {
             return false;
         };
         rem

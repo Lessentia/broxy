@@ -39,7 +39,10 @@ impl fmt::Display for RuPiiError {
                 f.write_str("failed to build Aho-Corasick session dictionary automaton")
             }
             Self::InvalidAuditDay(day) => {
-                write!(f, "invalid UTC audit day coordinate (expected YYYYMMDD): {day}")
+                write!(
+                    f,
+                    "invalid UTC audit day coordinate (expected YYYYMMDD): {day}"
+                )
             }
             Self::SinkTypeMismatch => {
                 f.write_str("runtime SinkId does not match compile-time LocalSink binding")

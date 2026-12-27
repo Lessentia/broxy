@@ -416,8 +416,11 @@ fn exhaustive() {
                 if no_receipt_pending && verify_for_uninstall(next) {
                     reachable_no_receipt_pending.insert(next);
                 }
-                let ca_cut = (!conflict || no_receipt_pending)
-                    .then_some((next.ca_stage, next.ca_recorded, next.pending_receipt));
+                let ca_cut = (!conflict || no_receipt_pending).then_some((
+                    next.ca_stage,
+                    next.ca_recorded,
+                    next.pending_receipt,
+                ));
                 let image = (
                     next.files,
                     next.recorded,
@@ -442,11 +445,11 @@ fn exhaustive() {
             }
         });
     }
-    let replayed_no_receipt_pending = replayed
-        .iter()
-        .filter(|image| image.5)
-        .count();
-    assert_eq!(replayed_no_receipt_pending, reachable_no_receipt_pending.len());
+    let replayed_no_receipt_pending = replayed.iter().filter(|image| image.5).count();
+    assert_eq!(
+        replayed_no_receipt_pending,
+        reachable_no_receipt_pending.len()
+    );
     assert!(replayed_no_receipt_pending >= 64);
     assert!(replayed_competing_dest > 0 && replayed_two_hard_links > 0 && replayed_symlink > 0);
     eprintln!(
@@ -779,8 +782,8 @@ fn completed_install_matches_the_projection() -> Result<()> {
 }
 
 #[test]
-fn uninstall_recovers_nested_zero_mode_dir_and_preserves_foreign_under_readonly_parent() -> Result<()>
-{
+fn uninstall_recovers_nested_zero_mode_dir_and_preserves_foreign_under_readonly_parent()
+-> Result<()> {
     // 1. Nested recorded dirs (systemd + systemd/user) with empty 0000 parent (umask 0777 cut).
     let tmp = tempfile::tempdir()?;
     let root = tmp.path();
@@ -852,8 +855,8 @@ fn uninstall_handles_readonly_parent_unreadable_child_and_unrecorded_ancestor() 
     fs::set_permissions(&child1, fs::Permissions::from_mode(0o300))?;
     fs::set_permissions(&ro1, fs::Permissions::from_mode(0o500))?;
     let child1_nlink = fs::symlink_metadata(&child1)?.nlink();
-    let can_preserve_child1 = fs::read_dir(&child1).is_ok()
-        || (cfg!(target_os = "linux") && child1_nlink > 2);
+    let can_preserve_child1 =
+        fs::read_dir(&child1).is_ok() || (cfg!(target_os = "linux") && child1_nlink > 2);
     let r1 = json!({
         "broxy_receipt": 1, "files": {}, "directories": ["/home/broxy/.config/ro_sub/sub"],
         "ca": format!("{CONFIG}/ca"), "account": false, "activation": "Files",
@@ -961,14 +964,23 @@ fn uninstall_retains_receipt_when_recorded_ancestor_cannot_be_removed_and_preser
         let _guard1 = RestoreGuard(vec![home.clone(), cfg.clone()]);
         fs::set_permissions(&cfg, fs::Permissions::from_mode(0o300))?;
         fs::set_permissions(&home, fs::Permissions::from_mode(0o500))?;
-        let rmdir_denied = fs::remove_dir(&cfg)
-            .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
+        let rmdir_denied =
+            fs::remove_dir(&cfg).is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
         let first_ok = cli(root, "uninstall")?;
         if rmdir_denied {
-            assert!(!first_ok, "expected fail-closed uninstall when parent denies rmdir");
-            assert!(journal.is_file(), "receipt must remain on disk until ancestor cleanup can succeed");
+            assert!(
+                !first_ok,
+                "expected fail-closed uninstall when parent denies rmdir"
+            );
+            assert!(
+                journal.is_file(),
+                "receipt must remain on disk until ancestor cleanup can succeed"
+            );
             fs::set_permissions(&home, fs::Permissions::from_mode(0o700))?;
-            assert!(cli(root, "uninstall")?, "retry after restoring parent permissions must succeed");
+            assert!(
+                cli(root, "uninstall")?,
+                "retry after restoring parent permissions must succeed"
+            );
         } else {
             assert!(first_ok);
             if home.try_exists()? {
@@ -980,7 +992,10 @@ fn uninstall_retains_receipt_when_recorded_ancestor_cannot_be_removed_and_preser
         if with_foreign {
             assert_eq!(fs::read(cfg.join("keep.txt"))?, b"foreign");
         } else {
-            assert!(!cfg.try_exists()?, "empty recorded .config must be removed on retry");
+            assert!(
+                !cfg.try_exists()?,
+                "empty recorded .config must be removed on retry"
+            );
         }
     }
 
@@ -1081,7 +1096,10 @@ fn uninstall_retains_receipt_when_recorded_ancestor_cannot_be_removed_and_preser
     let saved_cert = fs::read(pre_ca.join("root.pem"))?;
     fs::write(pre_ca.join("root.pem"), b"")?;
     let empty_cert_re = run_reinstall(root_re)?;
-    assert!(!empty_cert_re.status.success(), "empty root.pem must fail reinstall verification");
+    assert!(
+        !empty_cert_re.status.success(),
+        "empty root.pem must fail reinstall verification"
+    );
     fs::write(pre_ca.join("root.pem"), &saved_cert)?;
     assert!(run_reinstall(root_re)?.status.success());
 
@@ -1089,10 +1107,16 @@ fn uninstall_retains_receipt_when_recorded_ancestor_cannot_be_removed_and_preser
     let rot_tmp = tempfile::tempdir()?;
     let rot_dir = rot_tmp.path().join("rot_ca");
     broxy_proxy::CaAuthority::load_or_create(&rot_dir)?;
-    fs::write(pre_ca.join("root-key.pem"), fs::read(rot_dir.join("root-key.pem"))?)?;
+    fs::write(
+        pre_ca.join("root-key.pem"),
+        fs::read(rot_dir.join("root-key.pem"))?,
+    )?;
     fs::write(pre_ca.join("root.pem"), fs::read(rot_dir.join("root.pem"))?)?;
     let rotated_re = run_reinstall(root_re)?;
-    assert!(!rotated_re.status.success(), "rotated CA must fail reinstall trust verification");
+    assert!(
+        !rotated_re.status.success(),
+        "rotated CA must fail reinstall trust verification"
+    );
     assert!(
         String::from_utf8_lossy(&rotated_re.stderr).contains("does not trust active CA"),
         "expected trust mismatch diagnostic, got: {}",
@@ -1138,7 +1162,10 @@ fn uninstall_retains_receipt_when_recorded_ancestor_cannot_be_removed_and_preser
     fs::create_dir_all(&bad_ca)?;
     fs::set_permissions(&bad_ca, fs::Permissions::from_mode(0o700))?;
     fs::write(bad_ca.join("root-key.pem"), &saved_key)?;
-    fs::set_permissions(bad_ca.join("root-key.pem"), fs::Permissions::from_mode(0o600))?;
+    fs::set_permissions(
+        bad_ca.join("root-key.pem"),
+        fs::Permissions::from_mode(0o600),
+    )?;
     fs::write(bad_ca.join("root.pem"), b"")?;
     let fresh_fail = Command::new(env!("CARGO_BIN_EXE_broxy"))
         .args(["install", "--root"])
@@ -1147,7 +1174,10 @@ fn uninstall_retains_receipt_when_recorded_ancestor_cannot_be_removed_and_preser
         .output()?;
     assert!(!fresh_fail.status.success());
     assert!(
-        !root_fresh.join(&CONFIG[1..]).join("install-receipt.json").try_exists()?,
+        !root_fresh
+            .join(&CONFIG[1..])
+            .join("install-receipt.json")
+            .try_exists()?,
         "invalid pre-existing CA must not leave a Pending receipt"
     );
     fs::write(bad_ca.join("root.pem"), &saved_cert)?;
@@ -1156,7 +1186,10 @@ fn uninstall_retains_receipt_when_recorded_ancestor_cannot_be_removed_and_preser
         .arg(root_fresh)
         .args(["--ca-dir", "/home/broxy/.config/bad_ca"])
         .output()?;
-    assert!(fresh_ok.status.success(), "retry after fixing pre-existing CA must succeed directly");
+    assert!(
+        fresh_ok.status.success(),
+        "retry after fixing pre-existing CA must succeed directly"
+    );
 
     let tmp_alias = tempfile::tempdir()?;
     let alias_out = Command::new(env!("CARGO_BIN_EXE_broxy"))
@@ -1165,9 +1198,7 @@ fn uninstall_retains_receipt_when_recorded_ancestor_cannot_be_removed_and_preser
         .args(["--ca-dir", CONFIG])
         .output()?;
     assert!(!alias_out.status.success());
-    assert!(
-        String::from_utf8_lossy(&alias_out.stderr).contains("separate from config directory")
-    );
+    assert!(String::from_utf8_lossy(&alias_out.stderr).contains("separate from config directory"));
 
     // 5. Unreadable 0300 `.config` with an additional foreign subdirectory beneath 0500 `/home/broxy`:
     // On Linux with nlink > 3, uninstall preserves `.config` and the personal directory cleanly with exit 0.
@@ -1184,7 +1215,8 @@ fn uninstall_retains_receipt_when_recorded_ancestor_cannot_be_removed_and_preser
     fs::set_permissions(&cfg_sub, fs::Permissions::from_mode(0o300))?;
     fs::set_permissions(&home_sub, fs::Permissions::from_mode(0o500))?;
     let cfg_nlink = fs::symlink_metadata(&cfg_sub)?.nlink();
-    let can_preserve = fs::read_dir(&cfg_sub).is_ok() || (cfg!(target_os = "linux") && cfg_nlink > 3);
+    let can_preserve =
+        fs::read_dir(&cfg_sub).is_ok() || (cfg!(target_os = "linux") && cfg_nlink > 3);
     let ok_sub = cli(root_sub, "uninstall")?;
     drop(_guard);
     if can_preserve {
@@ -1209,20 +1241,41 @@ fn ca_init_bare_relative_dir_under_setgid_cwd() -> Result<()> {
     for (mask, name) in [("0022", "rel_0022"), ("0777", "rel_0777")] {
         let status = Command::new("/bin/sh")
             .current_dir(&cwd)
-            .args(["-c", &format!("umask {mask} && exec \"$1\" ca init --dir \"$2\""), "sh", bin, name])
+            .args([
+                "-c",
+                &format!("umask {mask} && exec \"$1\" ca init --dir \"$2\""),
+                "sh",
+                bin,
+                name,
+            ])
             .status()?;
-        assert!(status.success(), "bare relative ca init failed under umask {mask}");
+        assert!(
+            status.success(),
+            "bare relative ca init failed under umask {mask}"
+        );
         let ca = cwd.join(name);
         assert_eq!(fs::symlink_metadata(&ca)?.mode() & 0o7777, 0o700);
-        assert_eq!(fs::symlink_metadata(ca.join("root-key.pem"))?.mode() & 0o7777, 0o600);
-        assert_eq!(fs::symlink_metadata(ca.join("root.pem"))?.mode() & 0o7777, 0o600);
+        assert_eq!(
+            fs::symlink_metadata(ca.join("root-key.pem"))?.mode() & 0o7777,
+            0o600
+        );
+        assert_eq!(
+            fs::symlink_metadata(ca.join("root.pem"))?.mode() & 0o7777,
+            0o600
+        );
     }
     let existing = cwd.join("existing_sgid");
     fs::create_dir(&existing)?;
     fs::set_permissions(&existing, fs::Permissions::from_mode(0o2700))?;
     let status = Command::new("/bin/sh")
         .current_dir(&cwd)
-        .args(["-c", "umask 0022 && exec \"$1\" ca init --dir \"$2\"", "sh", bin, "existing_sgid"])
+        .args([
+            "-c",
+            "umask 0022 && exec \"$1\" ca init --dir \"$2\"",
+            "sh",
+            bin,
+            "existing_sgid",
+        ])
         .status()?;
     assert!(!status.success());
     assert_eq!(fs::symlink_metadata(&existing)?.mode() & 0o7777, 0o2700);
@@ -1239,7 +1292,13 @@ fn trust_material_rejects_extra_pem_invalid_der_and_anchor_layout_drift() -> Res
     let ca_a = root.join("home/broxy/.config/ca_a");
     let ca_b = root.join("home/broxy/.config/ca_b");
     for ca in [&ca_a, &ca_b] {
-        assert!(Command::new(bin).args(["ca", "init", "--dir"]).arg(ca).status()?.success());
+        assert!(
+            Command::new(bin)
+                .args(["ca", "init", "--dir"])
+                .arg(ca)
+                .status()?
+                .success()
+        );
     }
     let cert_a = fs::read(ca_a.join("root.pem"))?;
     let cert_b = fs::read(ca_b.join("root.pem"))?;
@@ -1254,8 +1313,14 @@ fn trust_material_rejects_extra_pem_invalid_der_and_anchor_layout_drift() -> Res
             .arg(root)
             .args(["--ca-dir", "/home/broxy/.config/ca_a"])
             .output()?;
-        assert!(!out.status.success(), "extra or truncated PEM in root.pem must fail install");
-        assert!(!receipt.try_exists()?, "failed pre-existing CA validation must not leave receipt");
+        assert!(
+            !out.status.success(),
+            "extra or truncated PEM in root.pem must fail install"
+        );
+        assert!(
+            !receipt.try_exists()?,
+            "failed pre-existing CA validation must not leave receipt"
+        );
     }
     fs::write(ca_a.join("root.pem"), &cert_a)?;
     let ok = Command::new(bin)
@@ -1263,17 +1328,23 @@ fn trust_material_rejects_extra_pem_invalid_der_and_anchor_layout_drift() -> Res
         .arg(root)
         .args(["--ca-dir", "/home/broxy/.config/ca_a"])
         .output()?;
-    assert!(ok.status.success(), "repairing root.pem must allow direct install retry");
+    assert!(
+        ok.status.success(),
+        "repairing root.pem must allow direct install retry"
+    );
 
     // 2. Reinstall rejects a bundle containing active CA + invalid X.509 DER (even if receipt digest matches).
     let bundle_path = root.join(&CONFIG[1..]).join("trust-bundle.pem");
     let mut poisoned = fs::read(&bundle_path)?;
-    poisoned.extend_from_slice(b"\n-----BEGIN CERTIFICATE-----\nbm90LXg1MDk=\n-----END CERTIFICATE-----\n");
+    poisoned.extend_from_slice(
+        b"\n-----BEGIN CERTIFICATE-----\nbm90LXg1MDk=\n-----END CERTIFICATE-----\n",
+    );
     fs::write(&bundle_path, &poisoned)?;
     let bm = fs::symlink_metadata(&bundle_path)?;
     let mut rec_val: serde_json::Value = serde_json::from_slice(&fs::read(&receipt)?)?;
     let bundle_key = format!("{CONFIG}/trust-bundle.pem");
-    rec_val["files"][&bundle_key]["digest"] = json!(broxy_ops::domain::compare::sha256_hex(&poisoned));
+    rec_val["files"][&bundle_key]["digest"] =
+        json!(broxy_ops::domain::compare::sha256_hex(&poisoned));
     rec_val["files"][&bundle_key]["device"] = json!(bm.dev());
     rec_val["files"][&bundle_key]["inode"] = json!(bm.ino());
     fs::write(&receipt, serde_json::to_vec(&rec_val)?)?;
@@ -1282,8 +1353,13 @@ fn trust_material_rejects_extra_pem_invalid_der_and_anchor_layout_drift() -> Res
         .arg(root)
         .args(["--ca-dir", "/home/broxy/.config/ca_a"])
         .output()?;
-    assert!(!bad_reinstall.status.success(), "invalid X.509 DER in trust-bundle.pem must fail verify");
-    assert!(!String::from_utf8_lossy(&bad_reinstall.stdout).contains("Existing installation verified."));
+    assert!(
+        !bad_reinstall.status.success(),
+        "invalid X.509 DER in trust-bundle.pem must fail verify"
+    );
+    assert!(
+        !String::from_utf8_lossy(&bad_reinstall.stdout).contains("Existing installation verified.")
+    );
 
     // 3. Hardened SUSE reinstall fails when update-ca-trust changes the detected anchor path.
     let tmp_suse = tempfile::tempdir()?;
@@ -1294,14 +1370,23 @@ fn trust_material_rejects_extra_pem_invalid_der_and_anchor_layout_drift() -> Res
         .args(["install", "--hardened", "--root"])
         .arg(root_suse)
         .output()?;
-    assert!(suse_first.status.success(), "initial staged hardened SUSE install must succeed");
+    assert!(
+        suse_first.status.success(),
+        "initial staged hardened SUSE install must succeed"
+    );
     fs::create_dir_all(root_suse.join("usr/bin"))?;
     fs::write(root_suse.join("usr/bin/update-ca-trust"), b"#!/bin/sh\n")?;
     let suse_reinstall = Command::new(bin)
         .args(["install", "--hardened", "--root"])
         .arg(root_suse)
         .output()?;
-    assert!(!suse_reinstall.status.success(), "changed trust anchor layout must reject reinstall");
-    assert!(!String::from_utf8_lossy(&suse_reinstall.stdout).contains("Existing installation verified."));
+    assert!(
+        !suse_reinstall.status.success(),
+        "changed trust anchor layout must reject reinstall"
+    );
+    assert!(
+        !String::from_utf8_lossy(&suse_reinstall.stdout)
+            .contains("Existing installation verified.")
+    );
     Ok(())
 }

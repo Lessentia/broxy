@@ -1,7 +1,7 @@
 use super::*;
 use crate::domain::ipc::Diagnostic;
-use broxy_logzoom::ReportMode;
 use crate::shell::redaction::Surface;
+use broxy_logzoom::ReportMode;
 
 fn presented(result: Result<broxy_logzoom::RawSlice, LogZoomError>) -> IpcResponse {
     match result {
@@ -85,17 +85,18 @@ impl ActorState {
             IpcRequest::LogIngest { raw } => self
                 .ingest_log(&raw, now)
                 .unwrap_or_else(|(code, err)| ipc_error_coded(code, err)),
-            IpcRequest::LogSlice { handle, start, end } => match self
-                .logs
-                .slice_at(&handle, start, end, now)
-            {
-                Ok(text) => IpcResponse::Text { text },
-                Err(error) => ipc_error_coded(log_error_code(&error), log_error(error)),
-            },
-            IpcRequest::LogSliceRaw { handle, start, end } =>
-                presented(self.logs.slice_raw_at(&handle, start, end, now)),
-            IpcRequest::LogView { handle, view } =>
-                presented(self.logs.view_at(&handle, view, now)),
+            IpcRequest::LogSlice { handle, start, end } => {
+                match self.logs.slice_at(&handle, start, end, now) {
+                    Ok(text) => IpcResponse::Text { text },
+                    Err(error) => ipc_error_coded(log_error_code(&error), log_error(error)),
+                }
+            }
+            IpcRequest::LogSliceRaw { handle, start, end } => {
+                presented(self.logs.slice_raw_at(&handle, start, end, now))
+            }
+            IpcRequest::LogView { handle, view } => {
+                presented(self.logs.view_at(&handle, view, now))
+            }
             IpcRequest::Seal { tag, value } => {
                 let value = Zeroizing::new(value);
                 let kind = RefKind::from_tag(&tag);
@@ -119,8 +120,24 @@ impl ActorState {
                     ),
                 }
             }
-            IpcRequest::Present { text, termination, jumps, truncated, spin } =>
-                self.present(Diagnostic { text, termination, jumps, truncated, spin, mode: ReportMode::Plain, store_log: true }, now),
+            IpcRequest::Present {
+                text,
+                termination,
+                jumps,
+                truncated,
+                spin,
+            } => self.present(
+                Diagnostic {
+                    text,
+                    termination,
+                    jumps,
+                    truncated,
+                    spin,
+                    mode: ReportMode::Plain,
+                    store_log: true,
+                },
+                now,
+            ),
             IpcRequest::Diagnose(input) => self.present(input, now),
             IpcRequest::CaptureChunk { capture_id, chunk } => {
                 self.capture_chunk(capture_id, chunk, now)
@@ -131,12 +148,16 @@ impl ActorState {
                 Ok(text) => IpcResponse::Text { text },
                 Err(error) => ipc_error_coded(log_error_code(&error), log_error(error)),
             },
-            IpcRequest::LogGrep { handle, pattern, max_matches } => {
-                self.grep_log(&handle, &pattern, max_matches, now, false)
-            }
-            IpcRequest::LogGrepDisclosed { handle, pattern, max_matches } => {
-                self.grep_log(&handle, &pattern, max_matches, now, true)
-            }
+            IpcRequest::LogGrep {
+                handle,
+                pattern,
+                max_matches,
+            } => self.grep_log(&handle, &pattern, max_matches, now, false),
+            IpcRequest::LogGrepDisclosed {
+                handle,
+                pattern,
+                max_matches,
+            } => self.grep_log(&handle, &pattern, max_matches, now, true),
             IpcRequest::SpinObserve {
                 command,
                 exit_code,
@@ -148,14 +169,30 @@ impl ActorState {
         }
     }
 
-    fn grep_log(&mut self, handle: &str, pattern: &str, max_matches: usize, now: u64, disclosed: bool) -> IpcResponse {
-        match self.logs.grep_with_notice_at(handle, pattern, max_matches, now) {
+    fn grep_log(
+        &mut self,
+        handle: &str,
+        pattern: &str,
+        max_matches: usize,
+        now: u64,
+        disclosed: bool,
+    ) -> IpcResponse {
+        match self
+            .logs
+            .grep_with_notice_at(handle, pattern, max_matches, now)
+        {
             Ok((_, Some(_))) if !disclosed => ipc_error_coded(
                 IpcErrorCode::InvalidRequest,
                 "partial log requires log_grep_notice.v1 or log grep with --from/-C/--max-bytes",
             ),
             Ok((hits, notice)) => IpcResponse::GrepHits {
-                hits: hits.into_iter().map(|h| IpcGrepHit { line_number: h.line_number, text: h.text }).collect(),
+                hits: hits
+                    .into_iter()
+                    .map(|h| IpcGrepHit {
+                        line_number: h.line_number,
+                        text: h.text,
+                    })
+                    .collect(),
                 notice,
             },
             Err(error) => ipc_error_coded(log_error_code(&error), log_error(error)),
@@ -194,7 +231,11 @@ impl ActorState {
         )
     }
 
-    fn prepare_log(&mut self, raw: &str, now: u64) -> Result<(RefHandle, String), (IpcErrorCode, String)> {
+    fn prepare_log(
+        &mut self,
+        raw: &str,
+        now: u64,
+    ) -> Result<(RefHandle, String), (IpcErrorCode, String)> {
         self.vault
             .ensure_active()
             .map_err(|err| (IpcErrorCode::RedactionError, err.to_string()))?;
@@ -221,7 +262,10 @@ impl ActorState {
             .ensure_active()
             .map_err(|err| (IpcErrorCode::RedactionError, err.to_string()))?;
         if !self.log_budget.admits(&self.logs, redacted.len()) {
-            return Err((IpcErrorCode::LogCapacity, "daemon log capacity exceeded".into()));
+            return Err((
+                IpcErrorCode::LogCapacity,
+                "daemon log capacity exceeded".into(),
+            ));
         }
         self.allocate_unique_log_handle(redacted).map_err(|err| {
             let code = if matches!(err, VaultError::CapacityExceeded { .. }) {
@@ -320,8 +364,16 @@ impl ActorState {
         };
         let (action, count, signature, hint) = match self.spin.observe(&obs) {
             SpinVerdict::Continue => ("continue", 0, String::new(), String::new()),
-            SpinVerdict::Warn { count, signature, hint } => ("warn", count, signature, hint),
-            SpinVerdict::BreakLoop { count, signature, hint } => ("break_loop", count, signature, hint),
+            SpinVerdict::Warn {
+                count,
+                signature,
+                hint,
+            } => ("warn", count, signature, hint),
+            SpinVerdict::BreakLoop {
+                count,
+                signature,
+                hint,
+            } => ("break_loop", count, signature, hint),
         };
         IpcResponse::SpinOutcome {
             action: action.into(),

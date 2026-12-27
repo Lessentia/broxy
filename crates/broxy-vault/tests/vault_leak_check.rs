@@ -14,9 +14,15 @@ fn detects_exact_tainted_leaks_and_resists_prefix_and_short_oracle_probes() {
     assert!(short_secret.len() < MIN_VAULT_CHECK_SECRET_LEN);
     let clean_hash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
-    let _ = vault.put(RefKind::Secret, custom_secret.as_bytes(), 100).expect("put secret");
-    let _ = vault.put(RefKind::Secret, short_secret.as_bytes(), 100).expect("put short");
-    let _ = vault.put(RefKind::Sha256, clean_hash.as_bytes(), 100).expect("put sha");
+    let _ = vault
+        .put(RefKind::Secret, custom_secret.as_bytes(), 100)
+        .expect("put secret");
+    let _ = vault
+        .put(RefKind::Secret, short_secret.as_bytes(), 100)
+        .expect("put short");
+    let _ = vault
+        .put(RefKind::Sha256, clean_hash.as_bytes(), 100)
+        .expect("put sha");
 
     let leak_contexts = [
         format!("line 1 ok\nlet key = \"{custom_secret}\";\n"),
@@ -51,14 +57,20 @@ fn detects_exact_tainted_leaks_and_resists_prefix_and_short_oracle_probes() {
     }
 
     // Expired secret must NOT match after TTL elapses.
-    assert!(vault.detect_tainted_leak_lines(&leak_contexts[0], 10_200).is_empty());
+    assert!(
+        vault
+            .detect_tainted_leak_lines(&leak_contexts[0], 10_200)
+            .is_empty()
+    );
 }
 
 #[test]
 fn detects_multiline_pem_vault_secret_across_all_touched_lines() {
     let mut vault = Vault::new(VaultConfig::default()).expect("vault");
     let pem = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw\n-----END PRIVATE KEY-----";
-    let _ = vault.put(RefKind::Pem, pem.as_bytes(), 100).expect("put pem");
+    let _ = vault
+        .put(RefKind::Pem, pem.as_bytes(), 100)
+        .expect("put pem");
 
     let doc = format!("header\n{pem}\ntrailer\n");
     assert_eq!(vault.detect_tainted_leak_lines(&doc, 200), vec![2, 3, 4]);

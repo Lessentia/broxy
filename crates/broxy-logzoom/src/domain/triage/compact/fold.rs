@@ -65,7 +65,11 @@ pub(super) fn fold_online(text: &str, stderr_start: usize, failed: bool) -> Fold
             idx += 1;
             continue;
         }
-        let stream_end = if idx < stderr_row { stderr_row } else { rows.len() };
+        let stream_end = if idx < stderr_row {
+            stderr_row
+        } else {
+            rows.len()
+        };
         let mut seg_end = idx + 1;
         while seg_end < stream_end && !is_row_protected(protected.as_deref(), seg_end) {
             seg_end += 1;
@@ -98,8 +102,7 @@ pub(super) fn row_index_at_byte(rows: &[&str], byte_offset: usize) -> usize {
 fn fold_segment(rows: &[&str], start: usize, failed: bool, acc: &mut FoldAcc) {
     let mut idx = start;
     while let Some(&row) = rows.get(idx) {
-        if let Some(commit) = fold_go_pass_pairs(rows, idx)
-            .or_else(|| fold_progress_run(rows, idx))
+        if let Some(commit) = fold_go_pass_pairs(rows, idx).or_else(|| fold_progress_run(rows, idx))
         {
             acc.lines.extend(commit.items);
             acc.folded_lines += commit.folded_lines;
@@ -147,7 +150,9 @@ pub(super) fn render_agent_line(line: &str) -> (String, bool) {
     if !scrub_changed_content(line, &safe) {
         return (line.to_owned(), false);
     }
-    let indent_len = line.len().saturating_sub(line.trim_start_matches([' ', '\t']).len());
+    let indent_len = line
+        .len()
+        .saturating_sub(line.trim_start_matches([' ', '\t']).len());
     let indent = line.get(..indent_len).unwrap_or("");
     let summary = safe.strip_suffix(" for <redacted>").unwrap_or(&safe);
     let mut rendered = String::with_capacity(indent.len() + summary.len() + 1);
@@ -172,9 +177,8 @@ pub(super) fn scrub_changed_content(raw: &str, scrubbed: &str) -> bool {
 }
 
 pub(super) fn is_uninformative_heartbeat(line: &str) -> bool {
-    line.strip_prefix("INFO heartbeat ").is_some_and(|tail| {
-        !has_diagnostic_substance(&scrub_prose(tail, ReportMode::Agent).0)
-    })
+    line.strip_prefix("INFO heartbeat ")
+        .is_some_and(|tail| !has_diagnostic_substance(&scrub_prose(tail, ReportMode::Agent).0))
 }
 
 fn fold_go_pass_pairs(rows: &[&str], start: usize) -> Option<FoldCommit> {
@@ -302,7 +306,10 @@ fn format_go_duration_note(durs_ns: &[u64]) -> String {
     if max_ns == 0 || min_ns == u64::MAX {
         return String::new();
     }
-    format!(" ({})", format_duration_range(min_ns, max_ns, DurationUnit::Sec))
+    format!(
+        " ({})",
+        format_duration_range(min_ns, max_ns, DurationUnit::Sec)
+    )
 }
 
 fn count_exact_run(rows: &[&str], start: usize) -> Option<usize> {

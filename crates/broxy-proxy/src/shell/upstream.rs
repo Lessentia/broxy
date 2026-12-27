@@ -19,7 +19,10 @@ pub enum UpstreamStream {
 
 impl UpstreamStream {
     /// Connects to `upstream` using TCP (and rustls TLS if `https://`).
-    pub fn connect(upstream: &ParsedUpstream, tls_cfg: &Arc<ClientConfig>) -> Result<Self, ProxyError> {
+    pub fn connect(
+        upstream: &ParsedUpstream,
+        tls_cfg: &Arc<ClientConfig>,
+    ) -> Result<Self, ProxyError> {
         let tcp = if let Ok(ip) = upstream.host.parse::<IpAddr>() {
             TcpStream::connect(SocketAddr::new(ip, upstream.port))
         } else {
@@ -47,7 +50,10 @@ impl UpstreamStream {
             Scheme::Http => Ok(Self::Plain(tcp)),
             Scheme::Https => {
                 let server_name = ServerName::try_from(upstream.host.clone()).map_err(|err| {
-                    ProxyError::InvalidUpstream(format!("TLS server name `{}`: {err}", upstream.host))
+                    ProxyError::InvalidUpstream(format!(
+                        "TLS server name `{}`: {err}",
+                        upstream.host
+                    ))
                 })?;
                 let conn = ClientConnection::new(Arc::clone(tls_cfg), server_name)
                     .map_err(|err| ProxyError::Io(format!("TLS init: {err}")))?;

@@ -28,14 +28,21 @@ mod persona_tests {
         assert!(!r1.text.contains("Иван Петров"));
         assert!(!r1.text.contains("Ваня"));
         // Same entity + alias collapse to ONE consistent tag within session 1
-        let tags_s1: Vec<&str> = r1.text.split_whitespace().filter(|w| w.starts_with("@p_")).collect();
+        let tags_s1: Vec<&str> = r1
+            .text
+            .split_whitespace()
+            .filter(|w| w.starts_with("@p_"))
+            .collect();
         assert_eq!(tags_s1.len(), 2);
         assert_eq!(tags_s1[0], tags_s1[1]);
         // Static cross-session tags like `@P1` are NEVER produced
         assert!(!r1.text.contains("@P1"));
         assert!(!r2.text.contains("@P1"));
         // Different sessions produce distinct salted tags (anti-memory-poisoning!)
-        assert_ne!(r1.text, r2.text, "two sessions MUST NOT reuse the same persona tag");
+        assert_ne!(
+            r1.text, r2.text,
+            "two sessions MUST NOT reuse the same persona tag"
+        );
     }
 
     #[test]
@@ -71,10 +78,18 @@ mod persona_tests {
         assert!(rep.text.contains("@p_"));
 
         // Payment rails, currencies, public search terms, and `#Анна` are 100% preserved
-        for kept in ["SEPA", "EUR", "SWIFT", "USD", "Берлин", "ибупрофен", "Анна"] {
-            assert!(rep.text.contains(kept), "DESTROYED protected mechanic `{kept}` in: {}", rep.text);
+        for kept in ["SEPA", "EUR", "SWIFT", "USD", "Берлин", "ибупрофен", "Анна"]
+        {
+            assert!(
+                rep.text.contains(kept),
+                "DESTROYED protected mechanic `{kept}` in: {}",
+                rep.text
+            );
         }
-        assert!(!rep.text.contains("#Анна"), "inline `#` prefix must be stripped");
+        assert!(
+            !rep.text.contains("#Анна"),
+            "inline `#` prefix must be stripped"
+        );
     }
 
     #[test]
@@ -90,7 +105,11 @@ mod persona_tests {
         let tax_prompt = "Мой доход 60000 EUR, какой налог и ставка в этом пороге?";
         let rep_preserve = s_preserve.scrub(tax_prompt);
         // MUST NOT scale 60000 -> 150000 (which would jump tax brackets!)
-        assert!(rep_preserve.text.contains("60000"), "tax amount was illegally scaled: {}", rep_preserve.text);
+        assert!(
+            rep_preserve.text.contains("60000"),
+            "tax amount was illegally scaled: {}",
+            rep_preserve.text
+        );
         assert!(matches!(
             rep_preserve.numeric_decision,
             NumericDecision::PreservedForTaxThreshold { .. }
@@ -149,7 +168,8 @@ mod persona_tests {
         };
         let mut scrubber = PersonaScrubber::new(SessionSalt::from_bytes([6u8; 32]), cfg);
         // Turkish capital dotted I (`İ` -> 2 lowercased chars) MUST NOT switch matching to case-sensitive!
-        let rep = scrubber.scrub("İstanbul office: иван петров подтвердил встречу. ΝΙΚΟΣ и νικος согласны.");
+        let rep = scrubber
+            .scrub("İstanbul office: иван петров подтвердил встречу. ΝΙΚΟΣ и νικος согласны.");
         assert!(
             !rep.text.to_lowercase().contains("иван петров"),
             "configured entity leaked due to unrelated Unicode case expansion: {}",
@@ -205,13 +225,19 @@ mod persona_tests {
 
 #[cfg(feature = "exp-voice")]
 mod voice_tests {
-    use broxy_exp::{AudioFrameBuffer, OfflineTranscriber, VoiceError, VoicePipeline, scrub_fillers};
+    use broxy_exp::{
+        AudioFrameBuffer, OfflineTranscriber, VoiceError, VoicePipeline, scrub_fillers,
+    };
     use broxy_vault::LockStatus;
 
     struct MockLocalWhisper;
 
     impl OfflineTranscriber for MockLocalWhisper {
-        fn transcribe_pcm(&self, pcm_bytes: &[u8], sample_rate_hz: u32) -> Result<String, VoiceError> {
+        fn transcribe_pcm(
+            &self,
+            pcm_bytes: &[u8],
+            sample_rate_hz: u32,
+        ) -> Result<String, VoiceError> {
             assert_eq!(sample_rate_hz, 16_000);
             assert!(!pcm_bytes.is_empty());
             Ok("Эээ ну короче, проверь типа как бы хэш файла и, в общем, сделай diff.".to_string())

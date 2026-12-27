@@ -190,8 +190,12 @@ pub fn run(
             .map_or_else(|| "missing".into(), |p| p.display().to_string()),
         local.as_deref().is_some_and(executable)
     ));
-    if override_socket.is_none() && cfg.proxy.ipc_socket.is_empty()
-        && matches!(broxy_proxy::SessionBinding::from_env()?, broxy_proxy::SessionBinding::Legacy)
+    if override_socket.is_none()
+        && cfg.proxy.ipc_socket.is_empty()
+        && matches!(
+            broxy_proxy::SessionBinding::from_env()?,
+            broxy_proxy::SessionBinding::Legacy
+        )
         && let Some(ws) = super::session::Workspace::automatic()?
     {
         let status = match ws.lease(super::session::Access::Read) {

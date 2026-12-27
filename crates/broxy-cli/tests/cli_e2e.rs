@@ -29,14 +29,23 @@ fn skill_md_is_strictly_at_most_25_lines() {
 
 #[test]
 fn armored_lock_rejects_disabling_flags() {
-    for flag in ["--no-ast", "--disable-scanner", "--no-redact", "--unsafe", "--bypass"] {
+    for flag in [
+        "--no-ast",
+        "--disable-scanner",
+        "--no-redact",
+        "--unsafe",
+        "--bypass",
+    ] {
         let out = broxy_cmd()
             .args(["run", flag, "echo", "hi"])
             .output()
             .expect("spawn");
         assert_eq!(out.status.code(), Some(2));
         let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(stderr.contains("armored lock"), "missing armored lock message: {stderr}");
+        assert!(
+            stderr.contains("armored lock"),
+            "missing armored lock message: {stderr}"
+        );
     }
 }
 
@@ -85,13 +94,23 @@ fn cli_ast_eq_validate_and_run_work_end_to_end() {
     let run_redact = broxy_cmd()
         .current_dir(isolated.path())
         .env("XDG_RUNTIME_DIR", isolated.path())
-        .args(["run", "--", "printf 'tok=sk-proj-CliOutputSecret1234567890ABCD\\n'"])
+        .args([
+            "run",
+            "--",
+            "printf 'tok=sk-proj-CliOutputSecret1234567890ABCD\\n'",
+        ])
         .output()
         .expect("run redact");
     assert!(run_redact.status.success());
     let stdout = String::from_utf8_lossy(&run_redact.stdout);
-    assert!(!stdout.contains("CliOutputSecret"), "CLI leaked secret: {stdout}");
-    assert!(stdout.contains("{{ref:sec_"), "CLI did not redact secret: {stdout}");
+    assert!(
+        !stdout.contains("CliOutputSecret"),
+        "CLI leaked secret: {stdout}"
+    );
+    assert!(
+        stdout.contains("{{ref:sec_"),
+        "CLI did not redact secret: {stdout}"
+    );
 }
 
 #[test]
@@ -114,7 +133,10 @@ fn p0_run_passes_clean_ref_as_literal_env_data_never_shell_code() {
     let ipc = IpcServer::bind(sock.clone(), daemon.client()).expect("ipc");
 
     // Store a clean `env` ref containing hostile shell metacharacters + newline!
-    let hostile_literal = format!("$(touch {}); echo INJECTED\nsecond_line", pwn_marker.display());
+    let hostile_literal = format!(
+        "$(touch {}); echo INJECTED\nsecond_line",
+        pwn_marker.display()
+    );
     let handle = daemon
         .client()
         .vault_put(RefKind::Env, hostile_literal.as_bytes())
@@ -130,7 +152,11 @@ fn p0_run_passes_clean_ref_as_literal_env_data_never_shell_code() {
         ])
         .output()
         .expect("broxy run");
-    assert!(out.status.success(), "stderr={}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(
         !pwn_marker.exists(),
         "P0 SHELL INJECTION! Clean ref executed $(touch ...)!"
@@ -156,10 +182,20 @@ fn p0_run_passes_clean_ref_as_literal_env_data_never_shell_code() {
         capture_file.display()
     );
     let out_comment = broxy_cmd()
-        .args(["run", "--socket", sock.to_str().expect("sock"), "--", &script_after_comment])
+        .args([
+            "run",
+            "--socket",
+            sock.to_str().expect("sock"),
+            "--",
+            &script_after_comment,
+        ])
         .output()
         .expect("run after comment");
-    assert!(out_comment.status.success(), "stderr={}", String::from_utf8_lossy(&out_comment.stderr));
+    assert!(
+        out_comment.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out_comment.stderr)
+    );
     assert_eq!(
         fs::read_to_string(&capture_file).expect("read capture1"),
         format!("argc=1|val={tricky_val}")
@@ -173,10 +209,20 @@ fn p0_run_passes_clean_ref_as_literal_env_data_never_shell_code() {
         capture_file.display()
     );
     let out_nested = broxy_cmd()
-        .args(["run", "--socket", sock.to_str().expect("sock"), "--", &nested_script])
+        .args([
+            "run",
+            "--socket",
+            sock.to_str().expect("sock"),
+            "--",
+            &nested_script,
+        ])
         .output()
         .expect("run nested");
-    assert!(out_nested.status.success(), "stderr={}", String::from_utf8_lossy(&out_nested.stderr));
+    assert!(
+        out_nested.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out_nested.stderr)
+    );
     assert_eq!(
         fs::read_to_string(&capture_file).expect("read capture2"),
         format!("outer:argc=1|{tricky_val}")
@@ -189,23 +235,49 @@ fn p0_run_passes_clean_ref_as_literal_env_data_never_shell_code() {
         out = capture_file.display()
     );
     let out_quoted = broxy_cmd()
-        .args(["run", "--socket", sock.to_str().expect("sock"), "--", &quoted_script])
+        .args([
+            "run",
+            "--socket",
+            sock.to_str().expect("sock"),
+            "--",
+            &quoted_script,
+        ])
         .output()
         .expect("run quoted");
-    assert!(out_quoted.status.success(), "stderr={}", String::from_utf8_lossy(&out_quoted.stderr));
+    assert!(
+        out_quoted.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out_quoted.stderr)
+    );
     assert_eq!(
         fs::read_to_string(&capture_file).expect("read capture3"),
         format!("argc=2|1=D:{tricky_val}|2=S:{tricky_val}")
     );
 
     // Handle inside a `# comment` is untouched (even tainted handle in comment does not error)
-    let comment_only = format!("# ignore {{{{ref:sec_deadbeef}}}}\nprintf 'ok' > '{}'", capture_file.display());
+    let comment_only = format!(
+        "# ignore {{{{ref:sec_deadbeef}}}}\nprintf 'ok' > '{}'",
+        capture_file.display()
+    );
     let out_cmt_handle = broxy_cmd()
-        .args(["run", "--socket", sock.to_str().expect("sock"), "--", &comment_only])
+        .args([
+            "run",
+            "--socket",
+            sock.to_str().expect("sock"),
+            "--",
+            &comment_only,
+        ])
         .output()
         .expect("run comment handle");
-    assert!(out_cmt_handle.status.success(), "stderr={}", String::from_utf8_lossy(&out_cmt_handle.stderr));
-    assert_eq!(fs::read_to_string(&capture_file).expect("read capture4"), "ok");
+    assert!(
+        out_cmt_handle.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out_cmt_handle.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(&capture_file).expect("read capture4"),
+        "ok"
+    );
 
     // Unsupported positions (command_name, backticks, $'...', backslash escapes, redirects) MUST fail closed!
     for bad in [
@@ -220,7 +292,11 @@ fn p0_run_passes_clean_ref_as_literal_env_data_never_shell_code() {
             .args(["run", "--socket", sock.to_str().expect("sock"), "--", &bad])
             .output()
             .expect("run unsupported");
-        assert_eq!(res.status.code(), Some(2), "unsupported context was allowed: {bad}");
+        assert_eq!(
+            res.status.code(),
+            Some(2),
+            "unsupported context was allowed: {bad}"
+        );
     }
 
     let _ = fs::remove_file(&capture_file);
@@ -230,7 +306,8 @@ fn p0_run_passes_clean_ref_as_literal_env_data_never_shell_code() {
 }
 
 #[test]
-fn p1_policy_owner_baseline_cannot_be_downgraded_by_caller_config_and_offline_logzoom_has_no_dead_ref() {
+fn p1_policy_owner_baseline_cannot_be_downgraded_by_caller_config_and_offline_logzoom_has_no_dead_ref()
+ {
     let pid = std::process::id();
     let dir = std::env::temp_dir().join(format!("broxy_policy_test_{pid}"));
     let _ = fs::remove_dir_all(&dir);
@@ -238,8 +315,16 @@ fn p1_policy_owner_baseline_cannot_be_downgraded_by_caller_config_and_offline_lo
 
     let baseline_path = dir.join("owner_policy.toml");
     let weak_path = dir.join("weak_caller.toml");
-    fs::write(&baseline_path, "profile = \"strict\"\n[modules]\nast_guard = true\n").expect("w1");
-    fs::write(&weak_path, "profile = \"minimal\"\n[modules]\nast_guard = false\n").expect("w2");
+    fs::write(
+        &baseline_path,
+        "profile = \"strict\"\n[modules]\nast_guard = true\n",
+    )
+    .expect("w1");
+    fs::write(
+        &weak_path,
+        "profile = \"minimal\"\n[modules]\nast_guard = false\n",
+    )
+    .expect("w2");
 
     // Caller tries to pass weak_caller.toml with ast_guard=false -> baseline MUST still block rm -rf /!
     let out = broxy_cmd()
@@ -253,7 +338,11 @@ fn p1_policy_owner_baseline_cannot_be_downgraded_by_caller_config_and_offline_lo
         ])
         .output()
         .expect("run");
-    assert_eq!(out.status.code(), Some(2), "caller weakened policy-owner ast_guard!");
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "caller weakened policy-owner ast_guard!"
+    );
 
     // Offline `broxy run` with >20 lines MUST NOT emit a dead `{{ref:log_...}}` handle
     let offline_sock = dir.join("nonexistent.sock");
@@ -269,8 +358,14 @@ fn p1_policy_owner_baseline_cannot_be_downgraded_by_caller_config_and_offline_lo
         .expect("offline run");
     assert!(big.status.success());
     let stdout = String::from_utf8_lossy(&big.stdout);
-    assert!(stdout.contains("[offline log digest"), "missing offline header: {stdout}");
-    assert!(!stdout.contains("{{ref:log_"), "emitted dead offline log handle: {stdout}");
+    assert!(
+        stdout.contains("[offline log digest"),
+        "missing offline header: {stdout}"
+    );
+    assert!(
+        !stdout.contains("{{ref:log_"),
+        "emitted dead offline log handle: {stdout}"
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -279,12 +374,7 @@ fn p1_policy_owner_baseline_cannot_be_downgraded_by_caller_config_and_offline_lo
 fn ca_path_and_info_are_read_only() -> Result<(), Box<dyn std::error::Error>> {
     let tmp = tempfile::tempdir()?;
     let ca = tmp.path().join("ca");
-    let invoke = |action| {
-        broxy_cmd()
-            .args(["ca", action, "--dir"])
-            .arg(&ca)
-            .output()
-    };
+    let invoke = |action| broxy_cmd().args(["ca", action, "--dir"]).arg(&ca).output();
     assert!(invoke("path")?.status.success());
     assert!(!invoke("info")?.status.success());
     assert!(!ca.exists());
@@ -403,35 +493,62 @@ fn live_proxy_and_doctor_observe_owner_policy() -> TestOutcome {
     struct Fixture(Child);
     impl Drop for Fixture {
         fn drop(&mut self) {
-            let _killed=self.0.kill();
-            let _joined=self.0.wait();
+            let _killed = self.0.kill();
+            let _joined = self.0.wait();
         }
     }
 
-    let tmp=tempfile::tempdir()?;
-    let baseline=tmp.path().join("baseline.toml");
-    let overlay=tmp.path().join("overlay.toml");
-    let socket=tmp.path().join("ipc");
-    let ca=tmp.path().join("ca");
-    fs::write(&baseline,format!("[proxy.mitm]\nca_dir='{}'\n",ca.display()))?;
-    fs::write(&overlay,"[modules]\nmitm_proxy=false\ntool_guard=false\n")?;
-    let cli=|| {
-        let mut command=broxy_cmd();
-        command.current_dir(tmp.path()).env("XDG_CONFIG_HOME",tmp.path()).env("BROXY_POLICY_PATH",&baseline);
+    let tmp = tempfile::tempdir()?;
+    let baseline = tmp.path().join("baseline.toml");
+    let overlay = tmp.path().join("overlay.toml");
+    let socket = tmp.path().join("ipc");
+    let ca = tmp.path().join("ca");
+    fs::write(
+        &baseline,
+        format!("[proxy.mitm]\nca_dir='{}'\n", ca.display()),
+    )?;
+    fs::write(&overlay, "[modules]\nmitm_proxy=false\ntool_guard=false\n")?;
+    let cli = || {
+        let mut command = broxy_cmd();
+        command
+            .current_dir(tmp.path())
+            .env("XDG_CONFIG_HOME", tmp.path())
+            .env("BROXY_POLICY_PATH", &baseline);
         command
     };
-    let mut proxy=Fixture(cli().args(["proxy","--listen","127.0.0.1:0","--config"]).arg(&overlay)
-        .arg("--socket").arg(&socket).stdout(Stdio::piped()).spawn()?);
-    let stdout=proxy.0.stdout.take().ok_or("missing stdout")?;
-    let mut line=String::new();
+    let mut proxy = Fixture(
+        cli()
+            .args(["proxy", "--listen", "127.0.0.1:0", "--config"])
+            .arg(&overlay)
+            .arg("--socket")
+            .arg(&socket)
+            .stdout(Stdio::piped())
+            .spawn()?,
+    );
+    let stdout = proxy.0.stdout.take().ok_or("missing stdout")?;
+    let mut line = String::new();
     BufReader::new(stdout).read_line(&mut line)?;
-    assert!(line.contains("mitm=true") && line.contains("tool_guard=true"),"{line}");
-    let listen=line.split_whitespace().find_map(|w|w.strip_prefix("listening=")).ok_or("missing listen address")?;
-    fs::write(&overlay,format!("[proxy]\nlisten='{listen}'\n"))?;
-    let out=cli().args(["doctor","--config"]).arg(&overlay).arg("--socket").arg(&socket).output()?;
+    assert!(
+        line.contains("mitm=true") && line.contains("tool_guard=true"),
+        "{line}"
+    );
+    let listen = line
+        .split_whitespace()
+        .find_map(|w| w.strip_prefix("listening="))
+        .ok_or("missing listen address")?;
+    fs::write(&overlay, format!("[proxy]\nlisten='{listen}'\n"))?;
+    let out = cli()
+        .args(["doctor", "--config"])
+        .arg(&overlay)
+        .arg("--socket")
+        .arg(&socket)
+        .output()?;
     assert!(out.status.success());
-    let report=String::from_utf8(out.stdout)?;
-    assert!(report.contains("stats=true") && report.contains("CONNECT_enabled=true"),"{report}");
+    let report = String::from_utf8(out.stdout)?;
+    assert!(
+        report.contains("stats=true") && report.contains("CONNECT_enabled=true"),
+        "{report}"
+    );
     Ok(())
 }
 
@@ -515,7 +632,12 @@ fn level2_install_dry_run_accepts_parenthesized_download_filename()
         .env_remove("BROXY_SESSION_ID")
         .env_remove("BROXY_SESSION_TOKEN")
         .env_remove("BROXY_SESSION_TOKEN_FILE")
-        .args(["install", "--dry-run", "--root", stage.to_str().ok_or("utf8")?])
+        .args([
+            "install",
+            "--dry-run",
+            "--root",
+            stage.to_str().ok_or("utf8")?,
+        ])
         .output()?;
     assert!(
         out.status.success(),

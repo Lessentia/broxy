@@ -120,7 +120,9 @@ impl TxStoreResolver {
 
 /// Validate the parent before claiming an owner-only directory outside project state.
 pub fn claim_runtime_directory(path: &Path, uid: u32) -> Result<(), OpsError> {
-    let parent = path.parent().ok_or_else(|| io_error(path, "missing runtime parent"))?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| io_error(path, "missing runtime parent"))?;
     check_parent(parent, uid)?;
     claim_private(path, uid)
 }

@@ -26,11 +26,17 @@ fn uninstall_recovers_on_both_sides_of_file_publication() -> Outcome {
             files: vec![],
             trust: None,
         };
-        let mut receipt = Receipt { ca: plan.ca.clone(), ..Default::default() };
+        let mut receipt = Receipt {
+            ca: plan.ca.clone(),
+            ..Default::default()
+        };
         let mut temp = target.prepare_publication(&journal, &mut receipt, &file, bytes, 0o600)?;
         let disk = read_receipt(&journal.path)?.ok_or("missing receipt")?;
         assert_eq!(disk.phase, Phase::Pending);
-        assert_eq!(disk.files.get(&file).ok_or("missing recorded file")?.digest, sha256_hex(bytes));
+        assert_eq!(
+            disk.files.get(&file).ok_or("missing recorded file")?.digest,
+            sha256_hex(bytes)
+        );
         assert!(!target.path(&file)?.try_exists()?);
         if published {
             target.commit(temp, &target.path(&file)?, bytes, 0o600, None)?;
@@ -67,11 +73,18 @@ fn v01_receipts_remain_readable_and_competing_publishers_keep_their_file() -> Ou
     let dest = target.path(file)?;
     fs::write(&dest, b"same bytes")?;
     fs::set_permissions(&dest, fs::Permissions::from_mode(0o600))?;
-    assert!(target.commit(staged, &dest, b"same bytes", 0o600, None).is_err());
+    assert!(
+        target
+            .commit(staged, &dest, b"same bytes", 0o600, None)
+            .is_err()
+    );
     assert!(verify(&target, &receipt).is_err());
     let removable = verify_for_uninstall(&target, &receipt)
         .map_err(|e| format!("verify_for_uninstall failed: {e}"))?;
-    assert!(!removable.contains_key(file), "competing publisher file must never be scheduled for deletion");
+    assert!(
+        !removable.contains_key(file),
+        "competing publisher file must never be scheduled for deletion"
+    );
     assert_eq!(fs::read(target.path(file)?)?, b"same bytes");
     Ok(())
 }
@@ -84,20 +97,29 @@ fn verify_rejects_incomplete_or_staged_receipt() -> Outcome {
         phase: Phase::Applied,
         ..Default::default()
     };
-    assert!(verify(&target, &receipt).is_err(), "applied phase must fail verify");
+    assert!(
+        verify(&target, &receipt).is_err(),
+        "applied phase must fail verify"
+    );
     receipt.phase = Phase::Complete;
     receipt.ca_stage = Some(Scratch::reserved(
         PathBuf::from("/ca-stage"),
         0,
         ScratchKind::CaDir,
     ));
-    assert!(verify(&target, &receipt).is_err(), "ca_stage present must fail verify");
+    assert!(
+        verify(&target, &receipt).is_err(),
+        "ca_stage present must fail verify"
+    );
     receipt.ca_stage = None;
     receipt.pending = Some(Publication {
         file: PathBuf::from("/env.sh"),
         scratch: Scratch::reserved(PathBuf::from("/stage"), 0, ScratchKind::File),
     });
-    assert!(verify(&target, &receipt).is_err(), "pending publication must fail verify");
+    assert!(
+        verify(&target, &receipt).is_err(),
+        "pending publication must fail verify"
+    );
     receipt.pending = None;
     verify(&target, &receipt)
 }
@@ -229,9 +251,16 @@ fn pending_receipt_preserves_foreign_json_and_unbound_ca_preserves_foreign_files
 
     let run_staged = |root: &Path, op, exec, ca_dir| -> Outcome {
         let mut io = crate::shell::io::ShellIo::new(Vec::new(), Vec::new());
-        run(&mut io, &InstallArgs {
-            operation: op, execution: exec, level: Level::User, root: Some(root.into()), ca_dir,
-        })
+        run(
+            &mut io,
+            &InstallArgs {
+                operation: op,
+                execution: exec,
+                level: Level::User,
+                root: Some(root.into()),
+                ca_dir,
+            },
+        )
     };
     for cut in [b"".as_slice(), &RECEIPT_PREFIX[..26]] {
         let managed_root = tempfile::tempdir()?;
@@ -244,7 +273,12 @@ fn pending_receipt_preserves_foreign_json_and_unbound_ca_preserves_foreign_files
         let slot = r.journal_slot.clone().ok_or("missing journal_slot")?;
         fs::write(d.join(&slot), cut)?;
         fs::write(d.join(RECEIPT_PENDING), b"{}")?;
-        run_staged(managed_root.path(), Operation::Uninstall, Execution::Apply, None)?;
+        run_staged(
+            managed_root.path(),
+            Operation::Uninstall,
+            Execution::Apply,
+            None,
+        )?;
         assert!(!d.join(&slot).try_exists()? && !journal.path.try_exists()?);
         assert_eq!(fs::read(d.join(RECEIPT_PENDING))?, b"{}");
     }
@@ -254,16 +288,25 @@ fn pending_receipt_preserves_foreign_json_and_unbound_ca_preserves_foreign_files
     let long_slot = format!(".broxy-install-receipt.{}.pending", "a".repeat(256));
     for slot in ["../escape", long_slot.as_str()] {
         let bad = dir.join(RECEIPT);
-        fs::write(&bad, format!(r#"{{"broxy_receipt":1,"files":{{}},"directories":[],"ca":"/ca","account":false,"activation":"Files","journal_slot":"{slot}","complete":true}}"#))?;
+        fs::write(
+            &bad,
+            format!(
+                r#"{{"broxy_receipt":1,"files":{{}},"directories":[],"ca":"/ca","account":false,"activation":"Files","journal_slot":"{slot}","complete":true}}"#
+            ),
+        )?;
         assert!(read_receipt(&bad).is_err());
         assert!(run_staged(tmp.path(), Operation::Install, Execution::Preview, None).is_err());
         fs::remove_file(&bad)?;
     }
     for (cut, mode, removed) in [
-        (b"".as_slice(), 0o600, true), (b"".as_slice(), 0o400, true),
-        (b"".as_slice(), 0o000, true), (b"".as_slice(), 0o644, false),
-        (b"x".as_slice(), 0o400, false), (&RECEIPT_PREFIX[..26], 0o600, true),
-        (RECEIPT_PREFIX, 0o600, true), (br#"{"broxy_receipt":1,"files":{"#, 0o600, true),
+        (b"".as_slice(), 0o600, true),
+        (b"".as_slice(), 0o400, true),
+        (b"".as_slice(), 0o000, true),
+        (b"".as_slice(), 0o644, false),
+        (b"x".as_slice(), 0o400, false),
+        (&RECEIPT_PREFIX[..26], 0o600, true),
+        (RECEIPT_PREFIX, 0o600, true),
+        (br#"{"broxy_receipt":1,"files":{"#, 0o600, true),
     ] {
         let first_root = tempfile::tempdir()?;
         let d = Target::new(Some(first_root.path()))?.path(config)?;
@@ -271,7 +314,12 @@ fn pending_receipt_preserves_foreign_json_and_unbound_ca_preserves_foreign_files
         let slot = d.join(".broxy-install-receipt.0123456789abcdef0123456789abcdef.pending");
         fs::write(&slot, cut)?;
         fs::set_permissions(&slot, fs::Permissions::from_mode(mode))?;
-        run_staged(first_root.path(), Operation::Uninstall, Execution::Apply, None)?;
+        run_staged(
+            first_root.path(),
+            Operation::Uninstall,
+            Execution::Apply,
+            None,
+        )?;
         assert_eq!(!slot.try_exists()?, removed);
     }
     let locked_root = tempfile::tempdir()?;
@@ -283,13 +331,31 @@ fn pending_receipt_preserves_foreign_json_and_unbound_ca_preserves_foreign_files
     peer_lock.try_lock()?;
     let mut lock_io = crate::shell::io::ShellIo::new(Vec::new(), Vec::new());
     let lock_spec = InstallArgs {
-        operation: Operation::Install, execution: Execution::Apply, level: Level::User,
-        root: Some(locked_root.path().into()), ca_dir: None,
+        operation: Operation::Install,
+        execution: Execution::Apply,
+        level: Level::User,
+        root: Some(locked_root.path().into()),
+        ca_dir: None,
     };
-    let created_lock = vec![CreatedDir::from_existing(&locked_target, config.to_owned())?];
-    assert!(run_locked(&mut lock_io, &lock_spec, &locked_target, &locked_dir, created_lock).is_err());
+    let created_lock = vec![CreatedDir::from_existing(
+        &locked_target,
+        config.to_owned(),
+    )?];
+    assert!(
+        run_locked(
+            &mut lock_io,
+            &lock_spec,
+            &locked_target,
+            &locked_dir,
+            created_lock
+        )
+        .is_err()
+    );
     let after_meta = fs::symlink_metadata(&locked_dir)?;
-    assert_eq!((after_meta.dev(), after_meta.ino()), (locked_meta.dev(), locked_meta.ino()));
+    assert_eq!(
+        (after_meta.dev(), after_meta.ino()),
+        (locked_meta.dev(), locked_meta.ino())
+    );
     drop(peer_lock);
     for mode in [0o300, 0o000] {
         let r_root = tempfile::tempdir()?;
@@ -300,7 +366,11 @@ fn pending_receipt_preserves_foreign_json_and_unbound_ca_preserves_foreign_files
         let sub = t.path(&sub_logical)?;
         fs::create_dir(&sub)?;
         fs::set_permissions(&sub, fs::Permissions::from_mode(mode))?;
-        let mut rec = Receipt { ca: config.join("ca"), directories: BTreeSet::from([sub_logical]), ..Default::default() };
+        let mut rec = Receipt {
+            ca: config.join("ca"),
+            directories: BTreeSet::from([sub_logical]),
+            ..Default::default()
+        };
         let d_journal = journal_in(&d)?;
         t.save(&d_journal, &mut rec)?;
         run_staged(r_root.path(), Operation::Uninstall, Execution::Apply, None)?;
@@ -313,7 +383,15 @@ fn pending_receipt_preserves_foreign_json_and_unbound_ca_preserves_foreign_files
     fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o600))?;
     assert_eq!(fs::read(&unreadable)?, b"locked");
     let bad_ca_root = tempfile::tempdir()?;
-    assert!(run_staged(bad_ca_root.path(), Operation::Install, Execution::Apply, Some("relative/ca".into())).is_err());
+    assert!(
+        run_staged(
+            bad_ca_root.path(),
+            Operation::Install,
+            Execution::Apply,
+            Some("relative/ca".into())
+        )
+        .is_err()
+    );
     assert!(bad_ca_root.path().read_dir()?.next().is_none());
 
     // Unbound CA reservation must preserve a non-empty directory containing foreign root.pem,
@@ -322,7 +400,10 @@ fn pending_receipt_preserves_foreign_json_and_unbound_ca_preserves_foreign_files
     let foreign_dir_logical = config.join(".broxy-ca-foreign");
     let foreign_dir = target.path(&foreign_dir_logical)?;
     fs::create_dir(&foreign_dir)?;
-    fs::write(foreign_dir.join(broxy_proxy::CA_CERT_FILENAME), b"foreign-marker")?;
+    fs::write(
+        foreign_dir.join(broxy_proxy::CA_CERT_FILENAME),
+        b"foreign-marker",
+    )?;
     let reserved_foreign = Scratch::reserved(foreign_dir_logical, uid, ScratchKind::CaDir);
     reserved_foreign.cleanup(&target, ScratchKind::CaDir)?;
     assert_eq!(

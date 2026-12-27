@@ -24,7 +24,8 @@ pub(super) struct GoSegmentDigest {
 
 impl GoSegmentDigest {
     pub(super) fn sync_segment(&mut self, map: &LineMap, row_idx: usize, stream_boundary: usize) {
-        if row_idx == stream_boundary || (row_idx > 0 && !is_contiguous(map, row_idx - 1, row_idx)) {
+        if row_idx == stream_boundary || (row_idx > 0 && !is_contiguous(map, row_idx - 1, row_idx))
+        {
             self.active = None;
             self.owned.clear();
             self.saw_control = false;
@@ -47,7 +48,9 @@ impl GoSegmentDigest {
         } else if let Some(name) = BlockKind::parse_go_non_fail_done(trimmed) {
             self.saw_control = true;
             let _ = self.owned.remove(name);
-            if self.active.as_deref() == Some(name) { self.active = None; }
+            if self.active.as_deref() == Some(name) {
+                self.active = None;
+            }
         } else if BlockKind::is_go_package_boundary(trimmed) {
             self.saw_control = true;
             self.active = None;
@@ -71,23 +74,41 @@ impl GoSegmentDigest {
     }
 
     fn resolve_before(
-        &mut self, map: &LineMap, lines: &[&str], error_rows: &[bool], index: usize, floor: usize,
+        &mut self,
+        map: &LineMap,
+        lines: &[&str],
+        error_rows: &[bool],
+        index: usize,
+        floor: usize,
     ) -> Vec<usize> {
         let head = lines.get(index).copied().unwrap_or("");
-        let Some(target) = BlockKind::parse_go_fail_name(head) else { return Vec::new(); };
+        let Some(target) = BlockKind::parse_go_fail_name(head) else {
+            return Vec::new();
+        };
         let allow_orphan = !self.saw_control;
         self.saw_control = true;
         self.active = None;
-        if let Some(rows) = self.owned.remove(target) { return rows; }
-        if !allow_orphan { return Vec::new(); }
-        let start = contiguous_non_error_start(map, error_rows, index, floor.max(self.orphan_barrier));
-        if start >= index { return Vec::new(); }
+        if let Some(rows) = self.owned.remove(target) {
+            return rows;
+        }
+        if !allow_orphan {
+            return Vec::new();
+        }
+        let start =
+            contiguous_non_error_start(map, error_rows, index, floor.max(self.orphan_barrier));
+        if start >= index {
+            return Vec::new();
+        }
         collect_orphan_go_before(lines, start, index)
     }
 }
 
 pub(super) fn collect_preceding(
-    map: &LineMap, lines: &[&str], error_rows: &[bool], index: usize, floor: usize,
+    map: &LineMap,
+    lines: &[&str],
+    error_rows: &[bool],
+    index: usize,
+    floor: usize,
     go_state: &mut GoSegmentDigest,
 ) -> Vec<usize> {
     let head = lines.get(index).copied().unwrap_or("");
@@ -95,19 +116,27 @@ pub(super) fn collect_preceding(
     if trimmed.starts_with("--- FAIL:") {
         return go_state.resolve_before(map, lines, error_rows, index, floor);
     }
-    if index <= floor { return Vec::new(); }
+    if index <= floor {
+        return Vec::new();
+    }
     if is_pytest_error_line(head) {
         return collect_pytest_before(map, lines, error_rows, index, floor);
     }
     if is_rust_test_failure_anchor(trimmed)
         && let Some(rows) = collect_rust_stdout_before(map, lines, error_rows, index, floor)
-    { return rows; }
+    {
+        return rows;
+    }
     if BlockKind::is_strict_python_exception(trimmed)
         && let Some(rows) = collect_python_file_before(map, lines, error_rows, index, floor)
-    { return rows; }
+    {
+        return rows;
+    }
     if (trimmed.starts_with("AssertionError") || trimmed.starts_with("expect("))
         && let Some(rows) = collect_js_header_before(map, lines, error_rows, index, floor)
-    { return rows; }
+    {
+        return rows;
+    }
     Vec::new()
 }
 
@@ -116,7 +145,11 @@ pub(super) fn is_contiguous(map: &LineMap, prev: usize, next: usize) -> bool {
 }
 
 fn collect_rust_stdout_before(
-    map: &LineMap, lines: &[&str], error_rows: &[bool], index: usize, floor: usize,
+    map: &LineMap,
+    lines: &[&str],
+    error_rows: &[bool],
+    index: usize,
+    floor: usize,
 ) -> Option<Vec<usize>> {
     let limit = index.saturating_sub(MAX_PRECEDING_SCAN).max(floor);
     let mut cur = index;
@@ -131,7 +164,9 @@ fn collect_rust_stdout_before(
                 .filter(|&i| lines.get(i).is_some_and(|l| !l.trim().is_empty()))
                 .collect();
             let keep_body = MAX_PRECEDING_KEEP.saturating_sub(1);
-            if body.len() > keep_body { body.drain(..body.len() - keep_body); }
+            if body.len() > keep_body {
+                body.drain(..body.len() - keep_body);
+            }
             let mut out = Vec::with_capacity(1 + body.len());
             out.push(prev);
             out.extend(body);
@@ -143,7 +178,10 @@ fn collect_rust_stdout_before(
 }
 
 fn contiguous_non_error_start(
-    map: &LineMap, error_rows: &[bool], index: usize, floor: usize,
+    map: &LineMap,
+    error_rows: &[bool],
+    index: usize,
+    floor: usize,
 ) -> usize {
     let mut cur = index;
     while cur > floor {
@@ -186,26 +224,41 @@ fn collect_orphan_go_before(lines: &[&str], start: usize, index: usize) -> Vec<u
 }
 
 fn collect_pytest_before(
-    map: &LineMap, lines: &[&str], error_rows: &[bool], index: usize, floor: usize,
+    map: &LineMap,
+    lines: &[&str],
+    error_rows: &[bool],
+    index: usize,
+    floor: usize,
 ) -> Vec<usize> {
     let limit = index.saturating_sub(MAX_PYTEST_SCAN).max(floor);
     let mut rev = Vec::new();
     let mut cur = index;
     while cur > limit {
         let prev = cur - 1;
-        if !is_contiguous(map, prev, cur) || error_rows.get(prev).copied().unwrap_or(false) { break; }
+        if !is_contiguous(map, prev, cur) || error_rows.get(prev).copied().unwrap_or(false) {
+            break;
+        }
         let line = lines.get(prev).copied().unwrap_or("");
         let trimmed = line.trim();
-        if trimmed.is_empty() || is_pytest_frame_sep(trimmed) { cur = prev; continue; }
+        if trimmed.is_empty() || is_pytest_frame_sep(trimmed) {
+            cur = prev;
+            continue;
+        }
         if is_pytest_test_banner(trimmed) {
-            if rev.len() >= MAX_PRECEDING_KEEP { let _ = rev.pop(); }
+            if rev.len() >= MAX_PRECEDING_KEEP {
+                let _ = rev.pop();
+            }
             rev.push(prev);
             break;
         }
-        if line.starts_with("> ") || line.starts_with("    ")
-            || is_pytest_caret_line(trimmed) || is_pytest_frame_loc(trimmed)
+        if line.starts_with("> ")
+            || line.starts_with("    ")
+            || is_pytest_caret_line(trimmed)
+            || is_pytest_frame_loc(trimmed)
         {
-            if rev.len() < MAX_PRECEDING_KEEP { rev.push(prev); }
+            if rev.len() < MAX_PRECEDING_KEEP {
+                rev.push(prev);
+            }
             cur = prev;
             continue;
         }
@@ -216,13 +269,19 @@ fn collect_pytest_before(
 }
 
 fn collect_python_file_before(
-    map: &LineMap, lines: &[&str], error_rows: &[bool], index: usize, floor: usize,
+    map: &LineMap,
+    lines: &[&str],
+    error_rows: &[bool],
+    index: usize,
+    floor: usize,
 ) -> Option<Vec<usize>> {
     let limit = index.saturating_sub(6).max(floor);
     let mut cur = index;
     while cur > limit {
         let prev = cur - 1;
-        if !is_contiguous(map, prev, cur) || error_rows.get(prev).copied().unwrap_or(false) { break; }
+        if !is_contiguous(map, prev, cur) || error_rows.get(prev).copied().unwrap_or(false) {
+            break;
+        }
         let line = lines.get(prev).copied().unwrap_or("");
         if line.trim_start().starts_with("File \"") {
             let out: Vec<usize> = (prev..index)
@@ -237,15 +296,22 @@ fn collect_python_file_before(
 }
 
 fn collect_js_header_before(
-    map: &LineMap, lines: &[&str], error_rows: &[bool], index: usize, floor: usize,
+    map: &LineMap,
+    lines: &[&str],
+    error_rows: &[bool],
+    index: usize,
+    floor: usize,
 ) -> Option<Vec<usize>> {
     let limit = index.saturating_sub(4).max(floor);
     let mut cur = index;
     while cur > limit {
         let prev = cur - 1;
-        if !is_contiguous(map, prev, cur) || error_rows.get(prev).copied().unwrap_or(false) { break; }
+        if !is_contiguous(map, prev, cur) || error_rows.get(prev).copied().unwrap_or(false) {
+            break;
+        }
         let trimmed = lines.get(prev).copied().unwrap_or("").trim();
-        if trimmed.starts_with("● ") || trimmed.starts_with("× ") || trimmed.starts_with("✕ ") {
+        if trimmed.starts_with("● ") || trimmed.starts_with("× ") || trimmed.starts_with("✕ ")
+        {
             return Some(vec![prev]);
         }
         cur = prev;

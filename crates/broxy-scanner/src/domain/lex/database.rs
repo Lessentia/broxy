@@ -4,9 +4,13 @@ use super::{Lexeme, Token};
 use broxy_vault::RefKind;
 
 pub(super) fn records(text: &str, emit: &mut impl FnMut(Lexeme)) {
-    if !text.contains("DETAIL:") { return; }
+    if !text.contains("DETAIL:") {
+        return;
+    }
     for line in text.lines() {
-        let Some((_, detail)) = line.split_once("DETAIL:") else { continue };
+        let Some((_, detail)) = line.split_once("DETAIL:") else {
+            continue;
+        };
         let row = detail.trim_start_matches([' ', '\t']);
         let data = if let Some(fields) = row.strip_prefix("Key (") {
             // Keep the introducer shorter than the stream's look-behind window.
@@ -20,18 +24,40 @@ pub(super) fn records(text: &str, emit: &mut impl FnMut(Lexeme)) {
         } else {
             continue;
         };
-        let Some(span) = text.substr_range(data) else { continue };
-        let end = [") already exists.", ")."].iter()
-            .find_map(|suffix| data.strip_suffix(suffix)).map_or(span.end, |v| span.start + v.len());
-        let Some(context) = text.substr_range(detail) else { continue };
-        let start = if span.start - context.start > 192 { context.start } else { span.start };
+        let Some(span) = text.substr_range(data) else {
+            continue;
+        };
+        let end = [") already exists.", ")."]
+            .iter()
+            .find_map(|suffix| data.strip_suffix(suffix))
+            .map_or(span.end, |v| span.start + v.len());
+        let Some(context) = text.substr_range(detail) else {
+            continue;
+        };
+        let start = if span.start - context.start > 192 {
+            context.start
+        } else {
+            span.start
+        };
         let context = context.start - "DETAIL:".len();
-        let mut hide = |from, to| emit(Lexeme::value(context, from..to, RefKind::Secret,
-            Token::Record, to > from));
+        let mut hide = |from, to| {
+            emit(Lexeme::value(
+                context,
+                from..to,
+                RefKind::Secret,
+                Token::Record,
+                to > from,
+            ))
+        };
         // Both sides are private, including any nested or spoofed delimiters in the values.
-        let barrier = [") conflicts with existing key (", ") conflicts with key (",
-            ") is not present in table ", ") is still referenced from table "]
-            .iter().find_map(|sep| text[start..end].find(sep).map(|i| (start + i, sep.len())));
+        let barrier = [
+            ") conflicts with existing key (",
+            ") conflicts with key (",
+            ") is not present in table ",
+            ") is still referenced from table ",
+        ]
+        .iter()
+        .find_map(|sep| text[start..end].find(sep).map(|i| (start + i, sep.len())));
         if let Some((at, len)) = barrier {
             hide(start, at);
             hide(at + len, end);

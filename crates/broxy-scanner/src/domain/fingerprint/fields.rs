@@ -1,36 +1,137 @@
 //! Canonical credential, identity, host, and query-parameter field name predicates.
 
 const HOST_EXACT: &[&str] = &[
-    "peer", "host", "hostname", "clientip", "ip", "ipaddress", "remoteaddr", "remoteaddress",
-    "servername", "sourceip", "remoteip", "peerip", "serverip",
+    "peer",
+    "host",
+    "hostname",
+    "clientip",
+    "ip",
+    "ipaddress",
+    "remoteaddr",
+    "remoteaddress",
+    "servername",
+    "sourceip",
+    "remoteip",
+    "peerip",
+    "serverip",
 ];
 const HOST_SUFFIXES: &[&str] = &[
-    "host", "hostname", "ip", "ipaddress", "remoteaddr", "remoteaddress",
+    "host",
+    "hostname",
+    "ip",
+    "ipaddress",
+    "remoteaddr",
+    "remoteaddress",
 ];
 
 const IDENTITY: &[&str] = &[
-    "account", "tenant", "customer", "organization", "author", "maintainer", "contact", "username", "owner", "login", "logname", "user", "email", "mail", "phone", "phonenumber",
-    "fullname", "displayname", "firstname", "lastname", "surname",
-    "userid", "accountid", "sessionid", "devicename", "computername", "machinename",
+    "account",
+    "tenant",
+    "customer",
+    "organization",
+    "author",
+    "maintainer",
+    "contact",
+    "username",
+    "owner",
+    "login",
+    "logname",
+    "user",
+    "email",
+    "mail",
+    "phone",
+    "phonenumber",
+    "fullname",
+    "displayname",
+    "firstname",
+    "lastname",
+    "surname",
+    "userid",
+    "accountid",
+    "sessionid",
+    "devicename",
+    "computername",
+    "machinename",
 ];
 pub(in crate::domain) const CREDENTIALS: &[&str] = &[
-    "password", "passwd", "passphrase", "passcode", "cvv", "cvc", "otp", "totp", "secret",
-    "secret_key", "api_key", "x_api_key", "access_key", "access_token", "auth_token", "session_token",
-    "csrf_token", "client_secret", "private_key", "token", "authorization", "bearer_token", "refresh_token",
-    "id_token", "signing_key", "webhook_secret", "bot_token", "cookie", "set_cookie", "hmac_key",
-    "encryption_key", "master_key", "x_auth_token", "aws_secret_access_key", "aws_session_token", "aws_access_key_id",
-    "pin", "dsn", "connection_string", "database_url", "redis_url",
+    "password",
+    "passwd",
+    "passphrase",
+    "passcode",
+    "cvv",
+    "cvc",
+    "otp",
+    "totp",
+    "secret",
+    "secret_key",
+    "api_key",
+    "x_api_key",
+    "access_key",
+    "access_token",
+    "auth_token",
+    "session_token",
+    "csrf_token",
+    "client_secret",
+    "private_key",
+    "token",
+    "authorization",
+    "bearer_token",
+    "refresh_token",
+    "id_token",
+    "signing_key",
+    "webhook_secret",
+    "bot_token",
+    "cookie",
+    "set_cookie",
+    "hmac_key",
+    "encryption_key",
+    "master_key",
+    "x_auth_token",
+    "aws_secret_access_key",
+    "aws_session_token",
+    "aws_access_key_id",
+    "pin",
+    "dsn",
+    "connection_string",
+    "database_url",
+    "redis_url",
 ];
 const SENSITIVE_SUFFIXES: &[&str] = &[
-    "password", "passwd", "passphrase", "passcode", "secret", "secretkey", "apikey",
-    "accesskey", "accesstoken", "authtoken", "sessiontoken", "csrftoken", "privatekey",
-    "token", "authorization", "bearertoken", "refreshtoken", "idtoken", "signingkey",
-    "webhooksecret", "bottoken", "cookie", "hmackey", "encryptionkey", "masterkey",
-    "dsn", "connectionstring", "databaseurl", "redisurl",
+    "password",
+    "passwd",
+    "passphrase",
+    "passcode",
+    "secret",
+    "secretkey",
+    "apikey",
+    "accesskey",
+    "accesstoken",
+    "authtoken",
+    "sessiontoken",
+    "csrftoken",
+    "privatekey",
+    "token",
+    "authorization",
+    "bearertoken",
+    "refreshtoken",
+    "idtoken",
+    "signingkey",
+    "webhooksecret",
+    "bottoken",
+    "cookie",
+    "hmackey",
+    "encryptionkey",
+    "masterkey",
+    "dsn",
+    "connectionstring",
+    "databaseurl",
+    "redisurl",
 ];
 
 fn folded(key: &str) -> impl Iterator<Item = u8> + '_ {
-    key.bytes().filter(|b| !matches!(b, b'_' | b'-')).map(|b| b.to_ascii_lowercase())
+    key.bytes()
+        .filter(|b| !matches!(b, b'_' | b'-'))
+        .map(|b| b.to_ascii_lowercase())
 }
 
 // Use the same two Unicode equivalents as the literal grammar, only for comparisons.
@@ -46,13 +147,18 @@ pub(in crate::domain) fn field_name(key: &str) -> std::borrow::Cow<'_, str> {
 fn matches_field(key: &str, exact: &[&str], suffixes: &[&str]) -> bool {
     let folded_key = field_name(key);
     let key = folded_key.as_ref();
-    if exact.iter().any(|t| folded(key).eq(folded(t))) { return true; }
+    if exact.iter().any(|t| folded(key).eq(folded(t))) {
+        return true;
+    }
     key.as_bytes().windows(2).enumerate().any(|(i, pair)| {
         let [prev, curr] = pair else { return false };
         let split = matches!(prev, b'_' | b'-' | b'.')
             || prev.is_ascii_lowercase() && curr.is_ascii_uppercase();
-        split && !matches!(curr, b'_' | b'-') && key.get(i + 1..).is_some_and(|tail|
-            suffixes.iter().any(|t| folded(tail).eq(t.bytes())))
+        split
+            && !matches!(curr, b'_' | b'-')
+            && key
+                .get(i + 1..)
+                .is_some_and(|tail| suffixes.iter().any(|t| folded(tail).eq(t.bytes())))
     })
 }
 
@@ -85,8 +191,13 @@ pub(in crate::domain) fn query_sensitive_key(key: &str) -> bool {
     matches_field(
         key,
         &[
-            "key", "auth", "sig", "signature",
-            "xamzsignature", "xamzcredential", "xamzsecuritytoken",
+            "key",
+            "auth",
+            "sig",
+            "signature",
+            "xamzsignature",
+            "xamzcredential",
+            "xamzsecuritytoken",
         ],
         &[],
     ) || sensitive_key(key)

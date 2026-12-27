@@ -97,7 +97,8 @@ fn real_safe_summary_json() -> String {
 }
 
 #[test]
-fn observe_runs_after_stderr_recovery_write_and_survives_short_eintr_writes() -> Result<(), String> {
+fn observe_runs_after_stderr_recovery_write_and_survives_short_eintr_writes() -> Result<(), String>
+{
     let out_writes = Rc::new(Cell::new(0));
     let err_writes = Rc::new(Cell::new(0));
     let mut stdout = SpyWriter::failing(out_writes, io::ErrorKind::BrokenPipe);
@@ -120,7 +121,10 @@ fn observe_runs_after_stderr_recovery_write_and_survives_short_eintr_writes() ->
     });
 
     assert_eq!(code, ExitCode::SUCCESS);
-    assert!(writes_at_observe > 0, "observe fired before stderr write attempt!");
+    assert!(
+        writes_at_observe > 0,
+        "observe fired before stderr write attempt!"
+    );
     assert_eq!(
         seen,
         RecoveryObservation::Recorded {
@@ -130,22 +134,39 @@ fn observe_runs_after_stderr_recovery_write_and_survives_short_eintr_writes() ->
         }
     );
     let notice = String::from_utf8(stderr.bytes).map_err(|e| e.to_string())?;
-    assert!(notice.contains(handle.as_str()), "truncated log_ref: {notice}");
+    assert!(
+        notice.contains(handle.as_str()),
+        "truncated log_ref: {notice}"
+    );
     assert!(notice.ends_with('\n'), "truncated newline: {notice}");
     Ok(())
 }
 
 #[test]
-fn closed_stdout_preserves_business_exit_code_even_on_secondary_stderr_enospc()
--> Result<(), String> {
+fn closed_stdout_preserves_business_exit_code_even_on_secondary_stderr_enospc() -> Result<(), String>
+{
     let handle = log_handle()?;
     for (business, term, child_state) in [
         (0u8, IpcTermination::Success, ChildState::ExitZero),
-        (47u8, IpcTermination::ExitCode(47), ChildState::ExitNonzero(47)),
+        (
+            47u8,
+            IpcTermination::ExitCode(47),
+            ChildState::ExitNonzero(47),
+        ),
     ] {
         for (agent, stderr_fail, expected_write, expected_writes) in [
-            (true, Some(io::ErrorKind::BrokenPipe), RecoveryWrite::ReaderClosed, 1),
-            (true, Some(io::ErrorKind::StorageFull), RecoveryWrite::WriteFault, 1),
+            (
+                true,
+                Some(io::ErrorKind::BrokenPipe),
+                RecoveryWrite::ReaderClosed,
+                1,
+            ),
+            (
+                true,
+                Some(io::ErrorKind::StorageFull),
+                RecoveryWrite::WriteFault,
+                1,
+            ),
             (false, None, RecoveryWrite::SuppressedNonAgent, 0),
         ] {
             let err_writes = Rc::new(Cell::new(0));
@@ -195,13 +216,20 @@ fn refusal_receipt_delivers_real_safe_summary_once_and_never_duplicates_on_stdou
         include_status_in_parens: false,
         stage: Stage::Redaction,
         reason: FailureReason::MalformedJson,
-        availability: OutputAvailability::SafeTriage { prefix_lines: Some(2) },
+        availability: OutputAvailability::SafeTriage {
+            prefix_lines: Some(2),
+        },
         safe_summary_json: Some(summary_json.clone()),
         include_description: true,
     });
 
     for (stdout_fail, stderr_fail, expected_trigger, expected_write) in [
-        (None, None, RecoveryTrigger::ProcessingRefusal, RecoveryWrite::Written),
+        (
+            None,
+            None,
+            RecoveryTrigger::ProcessingRefusal,
+            RecoveryWrite::Written,
+        ),
         // Combined --raw/stdout ENOSPC + refusal receipt: main.rs writes refusal ONCE, finish adds ZERO duplicate!
         (
             Some(io::ErrorKind::StorageFull),
@@ -237,7 +265,9 @@ fn refusal_receipt_delivers_real_safe_summary_once_and_never_duplicates_on_stdou
         shell.recovery.record_refusal(
             Stage::Redaction,
             FailureReason::MalformedJson,
-            OutputAvailability::SafeTriage { prefix_lines: Some(2) },
+            OutputAvailability::SafeTriage {
+                prefix_lines: Some(2),
+            },
         );
         shell.err_line(format_args!("broxy: {receipt_text}"));
 
@@ -269,7 +299,11 @@ fn refusal_receipt_delivers_real_safe_summary_once_and_never_duplicates_on_stdou
             );
         } else {
             assert!(stderr.bytes.is_empty());
-            assert_eq!(err_writes.get(), 1, "failed stderr must not be retried in finish");
+            assert_eq!(
+                err_writes.get(),
+                1,
+                "failed stderr must not be retried in finish"
+            );
         }
     }
     Ok(())
@@ -280,17 +314,72 @@ fn pre_failed_stderr_records_not_attempted_and_both_closed_notice_records_reader
 -> Result<(), String> {
     let cases = [
         // --raw child wrote only to closed stderr (exit 47): no notice attempted.
-        (None, Some(io::ErrorKind::BrokenPipe), true, false, 47u8, 47u8, RecoveryWrite::NotAttempted, 1usize),
+        (
+            None,
+            Some(io::ErrorKind::BrokenPipe),
+            true,
+            false,
+            47u8,
+            47u8,
+            RecoveryWrite::NotAttempted,
+            1usize,
+        ),
         // --raw child wrote only to full stderr (exit 47): no notice attempted, exit 2.
-        (None, Some(io::ErrorKind::StorageFull), true, false, 47u8, 2u8, RecoveryWrite::NotAttempted, 1usize),
+        (
+            None,
+            Some(io::ErrorKind::StorageFull),
+            true,
+            false,
+            47u8,
+            2u8,
+            RecoveryWrite::NotAttempted,
+            1usize,
+        ),
         // Both streams closed, stderr already failed on child stderr before notice: not attempted.
-        (Some(io::ErrorKind::BrokenPipe), Some(io::ErrorKind::BrokenPipe), true, false, 47u8, 47u8, RecoveryWrite::NotAttempted, 1usize),
+        (
+            Some(io::ErrorKind::BrokenPipe),
+            Some(io::ErrorKind::BrokenPipe),
+            true,
+            false,
+            47u8,
+            47u8,
+            RecoveryWrite::NotAttempted,
+            1usize,
+        ),
         // Both streams closed, stderr untouched before finish: notice attempt hits BrokenPipe -> ReaderClosed.
-        (Some(io::ErrorKind::BrokenPipe), Some(io::ErrorKind::BrokenPipe), false, false, 47u8, 47u8, RecoveryWrite::ReaderClosed, 1usize),
+        (
+            Some(io::ErrorKind::BrokenPipe),
+            Some(io::ErrorKind::BrokenPipe),
+            false,
+            false,
+            47u8,
+            47u8,
+            RecoveryWrite::ReaderClosed,
+            1usize,
+        ),
         // Pre-failed stderr before refusal receipt: refusal write skipped -> NotAttempted.
-        (None, Some(io::ErrorKind::BrokenPipe), true, true, 2u8, 2u8, RecoveryWrite::NotAttempted, 1usize),
+        (
+            None,
+            Some(io::ErrorKind::BrokenPipe),
+            true,
+            true,
+            2u8,
+            2u8,
+            RecoveryWrite::NotAttempted,
+            1usize,
+        ),
     ];
-    for (out_fail, err_fail, write_child_err, emit_refusal, biz, want_code, want_write, want_writes) in cases {
+    for (
+        out_fail,
+        err_fail,
+        write_child_err,
+        emit_refusal,
+        biz,
+        want_code,
+        want_write,
+        want_writes,
+    ) in cases
+    {
         let err_writes = Rc::new(Cell::new(0));
         let mut stdout = SpyWriter::with_fail(Rc::new(Cell::new(0)), out_fail);
         let mut stderr = SpyWriter::with_fail(Rc::clone(&err_writes), err_fail);

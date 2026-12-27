@@ -22,7 +22,11 @@ fn git(dir: &Path, args: &[&str]) -> std::process::Output {
 
 fn init_repo(dir: &Path) {
     assert!(git(dir, &["init", "-q"]).status.success());
-    assert!(git(dir, &["config", "user.email", "test@example.com"]).status.success());
+    assert!(
+        git(dir, &["config", "user.email", "test@example.com"])
+            .status
+            .success()
+    );
     assert!(git(dir, &["config", "user.name", "Test"]).status.success());
 }
 
@@ -44,15 +48,22 @@ fn staged_git_check_blocks_leaks_preserves_zero_trace_and_supports_privacy_mode(
     assert!(git(repo, &["commit", "-q", "-m", "init"]).status.success());
 
     // 1. Clean edit next to untouched historical secret must pass.
-    fs::write(repo.join("lib.rs"), format!("{base}fn added() {{ let x = \"127.0.0.1\"; }}\n"))
-        .expect("update lib.rs");
+    fs::write(
+        repo.join("lib.rs"),
+        format!("{base}fn added() {{ let x = \"127.0.0.1\"; }}\n"),
+    )
+    .expect("update lib.rs");
     assert!(git(repo, &["add", "lib.rs"]).status.success());
     let clean = Command::new(broxy_bin())
         .current_dir(repo)
         .args(["check", "--staged", "--json"])
         .output()
         .expect("run broxy check");
-    assert!(clean.status.success(), "clean diff failed: {}", String::from_utf8_lossy(&clean.stderr));
+    assert!(
+        clean.status.success(),
+        "clean diff failed: {}",
+        String::from_utf8_lossy(&clean.stderr)
+    );
     let clean_json: serde_json::Value = serde_json::from_slice(&clean.stdout).expect("json");
     assert_eq!(clean_json["status"], "clean");
 
@@ -94,7 +105,10 @@ fn staged_git_check_blocks_leaks_preserves_zero_trace_and_supports_privacy_mode(
         .filter_map(|f| f["kind"].as_str())
         .collect();
     assert!(kinds.contains(&"secret"), "missing secret: {rep}");
-    assert!(kinds.contains(&"broxy_handle"), "missing broxy_handle: {rep}");
+    assert!(
+        kinds.contains(&"broxy_handle"),
+        "missing broxy_handle: {rep}"
+    );
     assert!(kinds.contains(&"pem_private_key"), "missing pem: {rep}");
 
     // 3. Privacy mode (--privacy): off by default, flags local paths/IPs/ts.net when enabled.
@@ -161,8 +175,11 @@ fn staged_check_catches_custom_live_vault_secret_and_resists_prefix_probe() {
     let _ipc = IpcServer::bind(sock.clone(), client).expect("ipc server");
 
     // Prefix probe must remain clean (anti-oracle).
-    fs::write(repo.join("a.txt"), "init\nprobe = \"MyCorp-VaultOnly-Pass-9918\"\n")
-        .expect("write probe");
+    fs::write(
+        repo.join("a.txt"),
+        "init\nprobe = \"MyCorp-VaultOnly-Pass-9918\"\n",
+    )
+    .expect("write probe");
     assert!(git(&repo, &["add", "a.txt"]).status.success());
     let probe = Command::new(broxy_bin())
         .current_dir(&repo)
@@ -171,11 +188,18 @@ fn staged_check_catches_custom_live_vault_secret_and_resists_prefix_probe() {
         .arg("--json")
         .output()
         .expect("broxy check probe");
-    assert!(probe.status.success(), "prefix probe falsely blocked: {}", String::from_utf8_lossy(&probe.stdout));
+    assert!(
+        probe.status.success(),
+        "prefix probe falsely blocked: {}",
+        String::from_utf8_lossy(&probe.stdout)
+    );
 
     // Exact custom secret (not matched by any regex!) must be caught via vault.
-    fs::write(repo.join("a.txt"), format!("init\nlet s = \"{custom_secret}\";\n"))
-        .expect("write leak");
+    fs::write(
+        repo.join("a.txt"),
+        format!("init\nlet s = \"{custom_secret}\";\n"),
+    )
+    .expect("write leak");
     assert!(git(&repo, &["add", "a.txt"]).status.success());
     let leak = Command::new(broxy_bin())
         .current_dir(&repo)
@@ -208,11 +232,18 @@ fn hook_snippet_and_ast_check_cli_protect_git_hooks() {
     for cmd in [
         &["ast", "check", "git commit --no-verify -m x"][..],
         &["ast", "check", "--exec", "git", "commit", "-n", "-m", "x"][..],
-        &["ast", "check", "git -c core.hooksPath=/dev/null commit -m x"][..],
+        &[
+            "ast",
+            "check",
+            "git -c core.hooksPath=/dev/null commit -m x",
+        ][..],
         &["ast", "check", "rm .git/hooks/pre-commit"][..],
         &["ast", "check", "git add -f .env"][..],
     ] {
-        let out = Command::new(broxy_bin()).args(cmd).output().expect("ast check");
+        let out = Command::new(broxy_bin())
+            .args(cmd)
+            .output()
+            .expect("ast check");
         assert!(!out.status.success(), "expected block for {cmd:?}");
     }
 }
@@ -226,8 +257,14 @@ fn real_git_pre_commit_hook_blocks_secret_and_allows_clean_commit() {
     init_repo(repo);
 
     let hook = repo.join(".git/hooks/pre-commit");
-    fs::write(&hook, format!("#!/usr/bin/env sh\nexec \"{}\" check --staged\n", broxy_bin()))
-        .expect("write hook");
+    fs::write(
+        &hook,
+        format!(
+            "#!/usr/bin/env sh\nexec \"{}\" check --staged\n",
+            broxy_bin()
+        ),
+    )
+    .expect("write hook");
     fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("chmod hook");
 
     fs::write(repo.join("ok.rs"), "pub fn ok() -> u32 { 42 }\n").expect("write ok.rs");
@@ -240,11 +277,17 @@ fn real_git_pre_commit_hook_blocks_secret_and_allows_clean_commit() {
     );
 
     let secret = "ghp_1234567890abcdefghijklmnopqrstuvwx";
-    fs::write(repo.join("leak.rs"), format!("pub const T: &str = \"{secret}\";\n"))
-        .expect("write leak.rs");
+    fs::write(
+        repo.join("leak.rs"),
+        format!("pub const T: &str = \"{secret}\";\n"),
+    )
+    .expect("write leak.rs");
     assert!(git(repo, &["add", "leak.rs"]).status.success());
     let bad_commit = git(repo, &["commit", "-m", "leaked"]);
-    assert!(!bad_commit.status.success(), "leaked commit must be blocked by pre-commit hook");
+    assert!(
+        !bad_commit.status.success(),
+        "leaked commit must be blocked by pre-commit hook"
+    );
     let stderr = String::from_utf8_lossy(&bad_commit.stderr);
     assert!(stderr.contains("BROXY CHECK BLOCKED"));
     assert!(!stderr.contains(secret), "secret leaked in hook stderr");
@@ -272,7 +315,9 @@ fn scoped_broxy_run_closes_hook_gap_for_both_direct_and_compound_git_commit() {
     let sid = SessionId::parse(sid_str).expect("sid");
     let scoped = daemon.client().with_scope(SessionScope::Scoped(sid));
     let secret = "MyCorp-ScopedOnly-Pass-9918!";
-    let _ = scoped.vault_put(RefKind::Secret, secret.as_bytes()).expect("put");
+    let _ = scoped
+        .vault_put(RefKind::Secret, secret.as_bytes())
+        .expect("put");
     let sock = tmp.path().join("broxy.sock");
     let _ipc = IpcServer::bind(sock.clone(), daemon.client()).expect("bind");
 
@@ -289,9 +334,15 @@ fn scoped_broxy_run_closes_hook_gap_for_both_direct_and_compound_git_commit() {
         .args(["--", "git", "commit", "-m", "should block"])
         .output()
         .expect("run git commit");
-    assert!(!direct_run.status.success(), "scoped pre-exec check failed to block direct git commit");
+    assert!(
+        !direct_run.status.success(),
+        "scoped pre-exec check failed to block direct git commit"
+    );
     let err1 = String::from_utf8_lossy(&direct_run.stderr);
-    assert!(err1.contains("vault_secret"), "expected vault_secret block: {err1}");
+    assert!(
+        err1.contains("vault_secret"),
+        "expected vault_secret block: {err1}"
+    );
     assert!(!err1.contains(secret));
 
     // 2. Raw secret in `git commit -m` must be blocked before git executes!
@@ -308,7 +359,10 @@ fn scoped_broxy_run_closes_hook_gap_for_both_direct_and_compound_git_commit() {
         .args(["--", "git", "commit", "-m", &format!("fix using {raw_msg}")])
         .output()
         .expect("run git commit -m");
-    assert!(!msg_run.status.success(), "raw secret in -m must be blocked");
+    assert!(
+        !msg_run.status.success(),
+        "raw secret in -m must be blocked"
+    );
     assert!(!String::from_utf8_lossy(&msg_run.stderr).contains(raw_msg));
 
     // 3. Compound `broxy run "git add late.env && git commit -m ok"` with pre-commit hook uses BROXY_CHECK_TOKEN
@@ -338,7 +392,11 @@ fn scoped_broxy_run_closes_hook_gap_for_both_direct_and_compound_git_commit() {
         !compound.status.success(),
         "compound git add && git commit must be blocked via check-only token"
     );
-    assert_ne!(compound.status.code(), Some(99), "BROXY_SESSION_ID leaked into git hook!");
+    assert_ne!(
+        compound.status.code(),
+        Some(99),
+        "BROXY_SESSION_ID leaked into git hook!"
+    );
 }
 
 #[test]
@@ -347,8 +405,11 @@ fn gitattributes_binary_disguised_text_is_caught_while_real_binary_is_skipped() 
     let repo = tmp.path();
     init_repo(repo);
 
-    fs::write(repo.join(".gitattributes"), "*.env binary\nsecrets.txt -diff\n")
-        .expect("write gitattributes");
+    fs::write(
+        repo.join(".gitattributes"),
+        "*.env binary\nsecrets.txt -diff\n",
+    )
+    .expect("write gitattributes");
     assert!(git(repo, &["add", ".gitattributes"]).status.success());
     assert!(git(repo, &["commit", "-q", "-m", "attrs"]).status.success());
 
@@ -356,10 +417,16 @@ fn gitattributes_binary_disguised_text_is_caught_while_real_binary_is_skipped() 
     fs::write(repo.join("prod.env"), format!("OPENAI_KEY={secret}\n")).expect("write env");
     fs::write(
         repo.join("image.png"),
-        [0x89u8, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x01, 0x02],
+        [
+            0x89u8, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x01, 0x02,
+        ],
     )
     .expect("write png");
-    assert!(git(repo, &["add", "prod.env", "image.png"]).status.success());
+    assert!(
+        git(repo, &["add", "prod.env", "image.png"])
+            .status
+            .success()
+    );
 
     let out = Command::new(broxy_bin())
         .current_dir(repo)
@@ -370,7 +437,10 @@ fn gitattributes_binary_disguised_text_is_caught_while_real_binary_is_skipped() 
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(!text.contains(secret));
     let json: serde_json::Value = serde_json::from_str(&text).expect("json");
-    assert_eq!(json["skipped_binaries"], 1, "real png should remain skipped: {json}");
+    assert_eq!(
+        json["skipped_binaries"], 1,
+        "real png should remain skipped: {json}"
+    );
     assert_eq!(json["findings"][0]["path"], "prod.env");
     assert_eq!(json["findings"][0]["kind"], "secret");
 
@@ -396,7 +466,11 @@ fn review_regressions_oversized_vault_sibling_env_explicit_auth_and_space_and_pa
     init_repo(&repo);
     fs::write(repo.join(".gitattributes"), "*.env binary\n").expect("write attrs");
     fs::write(repo.join("tracked.txt"), "clean\n").expect("write tracked");
-    assert!(git(&repo, &["add", ".gitattributes", "tracked.txt"]).status.success());
+    assert!(
+        git(&repo, &["add", ".gitattributes", "tracked.txt"])
+            .status
+            .success()
+    );
     assert!(git(&repo, &["commit", "-q", "-m", "init"]).status.success());
 
     let daemon = SessionDaemon::spawn(
@@ -409,7 +483,9 @@ fn review_regressions_oversized_vault_sibling_env_explicit_auth_and_space_and_pa
     let sid = SessionId::parse(sid_str).expect("sid");
     let scoped = daemon.client().with_scope(SessionScope::Scoped(sid));
     let fixture_val = concat!("Oversized-Line-Vault-", "Token-9918!");
-    let _ = scoped.vault_put(RefKind::Secret, fixture_val.as_bytes()).expect("put");
+    let _ = scoped
+        .vault_put(RefKind::Secret, fixture_val.as_bytes())
+        .expect("put");
     let sock = tmp.path().join("broxy.sock");
     let _ipc = IpcServer::bind(sock.clone(), daemon.client()).expect("bind");
 
@@ -426,7 +502,11 @@ fn review_regressions_oversized_vault_sibling_env_explicit_auth_and_space_and_pa
         .arg(&big_file)
         .output()
         .expect("check big");
-    assert_eq!(big_check.status.code(), Some(1), "oversized line bypassed vault!");
+    assert_eq!(
+        big_check.status.code(),
+        Some(1),
+        "oversized line bypassed vault!"
+    );
     let big_json: serde_json::Value = serde_json::from_slice(&big_check.stdout).expect("big json");
     assert_eq!(big_json["findings"][0]["kind"], "vault_secret");
 
@@ -481,5 +561,8 @@ fn review_regressions_oversized_vault_sibling_env_explicit_auth_and_space_and_pa
         .args(["--", "git", "commit", "-am", "leak via -a"])
         .output()
         .expect("run commit -a");
-    assert!(!commit_a.status.success(), "commit -a bypassed pre-exec leak check");
+    assert!(
+        !commit_a.status.success(),
+        "commit -a bypassed pre-exec leak check"
+    );
 }

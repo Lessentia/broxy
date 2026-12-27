@@ -18,7 +18,6 @@ use health::{
     record_primary_drops,
 };
 use locks::{DirLock, DropReason, ErrorText, LockBudget, StorageError, WriteMode, utc_day_now};
-use store::{StoreLayout, merge_histories, parse_store_window, update_store};
 use std::{
     collections::BTreeMap,
     env, fs, io,
@@ -26,6 +25,7 @@ use std::{
     path::{Path, PathBuf},
     time::{Instant, SystemTime},
 };
+use store::{StoreLayout, merge_histories, parse_store_window, update_store};
 
 fn estimate(impact: Impact) -> Outcome<serde_json::Value> {
     // Scenario rates in USD per million input tokens, never written to disk.

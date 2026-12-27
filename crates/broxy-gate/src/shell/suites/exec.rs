@@ -184,7 +184,14 @@ pub fn run_unit_bins(
     let bin_count = selected.len();
     let results = run_parallel(selected, workers.clamp(1, 8), |bin| -> Result<usize> {
         let mut cmd = Command::new(&bin.exe);
-        configure_test_env(&mut cmd, &bin.pkg_dir, repo, &bin.package, opts, "gate_cases");
+        configure_test_env(
+            &mut cmd,
+            &bin.pkg_dir,
+            repo,
+            &bin.package,
+            opts,
+            "gate_cases",
+        );
         let out = checked(&mut cmd)?;
         let (n, ignored) = parse_libtest(&out.stdout, 0)?;
         if !ignored.is_empty() {

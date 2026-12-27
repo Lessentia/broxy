@@ -13,8 +13,8 @@ pub use domain::action_guard::{
 };
 pub use domain::error::ContourError;
 pub use domain::reconcile::{
-    Anomaly, AnomalyKind, CounterpartyRollup, Kopecks, LedgerEntry, LedgerSide,
-    ReconcileConfig, ReconciliationDigest, VatRate, reconcile_ledgers,
+    Anomaly, AnomalyKind, CounterpartyRollup, Kopecks, LedgerEntry, LedgerSide, ReconcileConfig,
+    ReconciliationDigest, VatRate, reconcile_ledgers,
 };
 pub use domain::schema::{
     ClassificationPolicy, ClassificationRule, EntitySchema, FieldClassification, FieldDescriptor,

@@ -72,7 +72,12 @@ fn single_read_event_and_proof_e2e_over_existing_log_view_v1() -> Result {
             &field_tok, &handle, "01",
         ],
     )?;
-    assert_eq!(facts.status.code(), Some(0), "{:?}", String::from_utf8_lossy(&facts.stderr));
+    assert_eq!(
+        facts.status.code(),
+        Some(0),
+        "{:?}",
+        String::from_utf8_lossy(&facts.stderr)
+    );
     let out = String::from_utf8(facts.stdout)?;
     assert!(out.contains("status=accepted"), "{out}");
     assert!(out.contains("amount=420 (@29)"), "{out}");
@@ -89,10 +94,18 @@ fn single_read_event_and_proof_e2e_over_existing_log_view_v1() -> Result {
         broxy_vault::RefHandle::parse(masked)?.kind(),
         broxy_vault::RefKind::Secret
     );
-    assert!(facts.stderr.is_empty(), "{:?}", String::from_utf8_lossy(&facts.stderr));
+    assert!(
+        facts.stderr.is_empty(),
+        "{:?}",
+        String::from_utf8_lossy(&facts.stderr)
+    );
 
     // 2. Paired comparison against real CLI `log slice` spanning the same event..proof lines.
-    let slice = cli(dir.path(), scope.as_str(), &["slice", "--socket", "s", &handle, "3..29"])?;
+    let slice = cli(
+        dir.path(),
+        scope.as_str(),
+        &["slice", "--socket", "s", &handle, "3..29"],
+    )?;
     assert_eq!(slice.status.code(), Some(0));
     let slice_out = String::from_utf8(slice.stdout)?;
     assert!(slice_out.contains("status=accepted") && slice_out.contains("amount=420"));
@@ -108,7 +121,14 @@ fn single_read_event_and_proof_e2e_over_existing_log_view_v1() -> Result {
         dir.path(),
         scope.as_str(),
         &[
-            "facts", "--socket", "s", "--field", "status", "--field", "amount", &handle,
+            "facts",
+            "--socket",
+            "s",
+            "--field",
+            "status",
+            "--field",
+            "amount",
+            &handle,
             "a+b[1].*(x)",
         ],
     )?;
@@ -120,7 +140,15 @@ fn single_read_event_and_proof_e2e_over_existing_log_view_v1() -> Result {
         dir.path(),
         scope.as_str(),
         &[
-            "facts", "--socket", "s", "--field", "status", "--field", "amount", "--", &handle,
+            "facts",
+            "--socket",
+            "s",
+            "--field",
+            "status",
+            "--field",
+            "amount",
+            "--",
+            &handle,
             "--flag-key",
         ],
     )?;
@@ -132,12 +160,23 @@ fn single_read_event_and_proof_e2e_over_existing_log_view_v1() -> Result {
     let foreign = cli(
         dir.path(),
         "facts_b",
-        &["facts", "--socket", "s", "--field", "status", &handle, "SECRET_KEY_TAG"],
+        &[
+            "facts",
+            "--socket",
+            "s",
+            "--field",
+            "status",
+            &handle,
+            "SECRET_KEY_TAG",
+        ],
     )?;
     assert_eq!(foreign.status.code(), Some(2));
     assert!(foreign.stdout.is_empty());
     let foreign_err = String::from_utf8(foreign.stderr)?;
-    assert!(!foreign_err.contains(&handle) && !foreign_err.contains("SECRET_KEY_TAG"), "{foreign_err}");
+    assert!(
+        !foreign_err.contains(&handle) && !foreign_err.contains("SECRET_KEY_TAG"),
+        "{foreign_err}"
+    );
 
     // 5. Legacy `log slice` keeps unbounded ordinary reading.
     let big_line = format!("plain {}\n", "z".repeat(40_000));
@@ -202,17 +241,29 @@ fn old_daemon_without_log_view_fails_closed_before_sending_facts_request() -> Re
         dir.path(),
         "facts_old",
         &[
-            "facts", "--socket", "s", "--field", "status", "log_abcd", "PRIVATE_KEY_42",
+            "facts",
+            "--socket",
+            "s",
+            "--field",
+            "status",
+            "log_abcd",
+            "PRIVATE_KEY_42",
         ],
     )?;
     UnixStream::connect(socket)?.write_all(b"done\n")?;
     let seen = server.join().map_err(|_| "mock server failed")??;
-    assert!(seen.iter().all(|m| m == "query"), "sent unsupported frame: {seen:?}");
+    assert!(
+        seen.iter().all(|m| m == "query"),
+        "sent unsupported frame: {seen:?}"
+    );
     assert_eq!(out.status.code(), Some(2));
     assert!(out.stdout.is_empty());
     let err = String::from_utf8(out.stderr)?;
     assert!(err.contains("log_view") && err.contains("support"), "{err}");
-    assert!(!err.contains("PRIVATE_KEY_42") && !err.contains("log_abcd"), "{err}");
+    assert!(
+        !err.contains("PRIVATE_KEY_42") && !err.contains("log_abcd"),
+        "{err}"
+    );
     Ok(())
 }
 
@@ -243,8 +294,14 @@ fn cli_ambiguity_paging_agent_budget_and_invalid_options() -> Result {
     )?;
     assert_eq!(page1.status.code(), Some(0));
     let n1 = String::from_utf8(page1.stderr)?;
-    assert!(n1.contains("match limit") && n1.contains("--from 2") && n1.contains("\"$key\""), "{n1}");
-    assert!(n1.contains("--field \"$field1\"") && n1.contains("--field \"$field2\""), "{n1}");
+    assert!(
+        n1.contains("match limit") && n1.contains("--from 2") && n1.contains("\"$key\""),
+        "{n1}"
+    );
+    assert!(
+        n1.contains("--field \"$field1\"") && n1.contains("--field \"$field2\""),
+        "{n1}"
+    );
     assert!(!n1.contains("status") && !n1.contains("amount"), "{n1}");
     assert!(!n1.contains("KEY_9988"), "key leaked: {n1}");
 
@@ -257,7 +314,10 @@ fn cli_ambiguity_paging_agent_budget_and_invalid_options() -> Result {
     )?;
     assert_eq!(full.status.code(), Some(0));
     let err = String::from_utf8(full.stderr)?;
-    assert!(err.contains("ambiguous: conflicting field #1 at lines 1, 2"), "{err}");
+    assert!(
+        err.contains("ambiguous: conflicting field #1 at lines 1, 2"),
+        "{err}"
+    );
 
     // 2. Agent mode `$HOME` alias expansion still enforces `--max-bytes`.
     let agent = Command::new(env!("CARGO_BIN_EXE_broxy"))
@@ -268,16 +328,31 @@ fn cli_ambiguity_paging_agent_budget_and_invalid_options() -> Result {
         .env("BROXY_FEEDBACK", "0")
         .current_dir(dir.path())
         .args([
-            "log", "facts", "--socket", "s", "--max-bytes", "44", "--field", "path", &handle,
+            "log",
+            "facts",
+            "--socket",
+            "s",
+            "--max-bytes",
+            "44",
+            "--field",
+            "path",
+            &handle,
             "KEY_9988",
         ])
         .output()?;
     assert_eq!(agent.status.code(), Some(0));
-    assert!(agent.stdout.len() <= 44, "agent budget exceeded: {}", agent.stdout.len());
+    assert!(
+        agent.stdout.len() <= 44,
+        "agent budget exceeded: {}",
+        agent.stdout.len()
+    );
     let agent_out = String::from_utf8(agent.stdout)?;
     assert!(agent_out.contains("$HOME/alpha"), "{agent_out}");
     let agent_err = String::from_utf8(agent.stderr)?;
-    assert!(agent_err.contains("byte limit") && agent_err.contains("line 2"), "{agent_err}");
+    assert!(
+        agent_err.contains("byte limit") && agent_err.contains("line 2"),
+        "{agent_err}"
+    );
 
     // 3. Help output documents `log facts`.
     let help = Command::new(env!("CARGO_BIN_EXE_broxy"))
@@ -293,10 +368,26 @@ fn cli_ambiguity_paging_agent_budget_and_invalid_options() -> Result {
         &["facts", "--limit", "501", "log_abcd", "PRIVATE_KEY"],
         &["facts", "--from", "0", "log_abcd", "PRIVATE_KEY"],
         &["facts", "-C", "33", "log_abcd", "PRIVATE_KEY"],
-        &["facts", "-C", "1", "--context", "2", "log_abcd", "PRIVATE_KEY"],
+        &[
+            "facts",
+            "-C",
+            "1",
+            "--context",
+            "2",
+            "log_abcd",
+            "PRIVATE_KEY",
+        ],
         &["facts", "--max-bytes", "0", "log_abcd", "PRIVATE_KEY"],
         &["facts", "--raw", "log_abcd", "PRIVATE_KEY"],
-        &["facts", "--field", "PRIVATE_FIELD", "--field", "PRIVATE_FIELD", "log_abcd", "PRIVATE_KEY"],
+        &[
+            "facts",
+            "--field",
+            "PRIVATE_FIELD",
+            "--field",
+            "PRIVATE_FIELD",
+            "log_abcd",
+            "PRIVATE_KEY",
+        ],
         &["facts", "--field", " ", "log_abcd", "PRIVATE_KEY"],
         &["facts", "log_abcd", ""],
         &["facts", "log_abcd", "PRIVATE_KEY\nnewline"],
@@ -349,7 +440,11 @@ fn cli_efficiency_accounting_tracks_log_facts_under_v1_schema() -> Result {
             "01",
         ])
         .output()?;
-    assert!(run.status.success(), "{:?}", String::from_utf8_lossy(&run.stderr));
+    assert!(
+        run.status.success(),
+        "{:?}",
+        String::from_utf8_lossy(&run.stderr)
+    );
 
     let rep = Command::new(env!("CARGO_BIN_EXE_broxy"))
         .env_clear()
@@ -362,10 +457,20 @@ fn cli_efficiency_accounting_tracks_log_facts_under_v1_schema() -> Result {
         .current_dir(dir.path())
         .args(["feedback", "efficiency"])
         .output()?;
-    assert!(rep.status.success(), "{:?}", String::from_utf8_lossy(&rep.stderr));
+    assert!(
+        rep.status.success(),
+        "{:?}",
+        String::from_utf8_lossy(&rep.stderr)
+    );
     let doc: serde_json::Value = serde_json::from_slice(&rep.stdout)?;
-    assert_eq!(doc["last_7_days"]["metrics"]["actions"]["log_read"]["calls"], 1);
-    assert_eq!(doc["last_7_days"]["counts"]["operations"]["grep_view"]["calls"], 1);
+    assert_eq!(
+        doc["last_7_days"]["metrics"]["actions"]["log_read"]["calls"],
+        1
+    );
+    assert_eq!(
+        doc["last_7_days"]["counts"]["operations"]["grep_view"]["calls"],
+        1
+    );
     let lv = &doc["last_7_days"]["metrics"]["log_views"];
     assert_eq!(lv["status"], "complete");
     assert_eq!(lv["log_facts"]["calls"], 1);

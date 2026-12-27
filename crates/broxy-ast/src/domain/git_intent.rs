@@ -48,10 +48,7 @@ pub fn inspect_git_script(script: &str) -> GitCommitIntent {
 
 /// Inspects a shell script AST with the resolved literal environment bindings from `broxy run`.
 #[must_use]
-pub fn inspect_git_script_with_env(
-    script: &str,
-    bindings: &[(String, String)],
-) -> GitCommitIntent {
+pub fn inspect_git_script_with_env(script: &str, bindings: &[(String, String)]) -> GitCommitIntent {
     let mut state = Collector::default();
     let mut env = TaintEnv::default();
     for (name, value) in bindings {

@@ -48,7 +48,10 @@ pub(super) fn run_raw<'s>(
                     let _sent = tx.send(Ok(Packet::End(channel, u64::MAX - reader.limit())));
                 }
                 Ok(()) => (),
-                Err(PumpError::Fault { failure, eof_reached }) => {
+                Err(PumpError::Fault {
+                    failure,
+                    eof_reached,
+                }) => {
                     let _sent = tx.send(Ok(Packet::Fault(failure, eof_reached)));
                 }
                 Err(PumpError::Io(error)) => {
@@ -103,7 +106,10 @@ pub(super) enum PumpError {
 }
 
 fn classify_pump_io(err: io::Error, eof_reached: bool) -> PumpError {
-    if let Some(fault) = err.get_ref().and_then(|e| e.downcast_ref::<FilterFailure>()) {
+    if let Some(fault) = err
+        .get_ref()
+        .and_then(|e| e.downcast_ref::<FilterFailure>())
+    {
         return PumpError::Fault {
             failure: FilterFailure::new(fault.stage, fault.reason, fault.offset),
             eof_reached,

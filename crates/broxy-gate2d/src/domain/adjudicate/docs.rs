@@ -22,15 +22,30 @@ fn is_identity_doc_kind(kind: RuEntityKind) -> Option<Kind> {
         RuEntityKind::PassportRf | RuEntityKind::Snils | RuEntityKind::IdentityDocument => {
             Some(Kind::Person)
         }
-        RuEntityKind::InnPerson | RuEntityKind::InnOrg | RuEntityKind::Ogrn
-        | RuEntityKind::Ogrnip | RuEntityKind::Kpp | RuEntityKind::Bik
-        | RuEntityKind::BankAccountSettlement | RuEntityKind::BankAccountCorrespondent
-        | RuEntityKind::BankCardMir | RuEntityKind::BankCardVisa
-        | RuEntityKind::BankCardMastercard | RuEntityKind::PassportDeptCode
-        | RuEntityKind::PhoneRf | RuEntityKind::CadastralNumber | RuEntityKind::PersonName
-        | RuEntityKind::EmployeeName | RuEntityKind::PatientName | RuEntityKind::OrgOoo
-        | RuEntityKind::OrgAo | RuEntityKind::OrgIp | RuEntityKind::OrgOther
-        | RuEntityKind::AddressRf | RuEntityKind::BirthDate | RuEntityKind::NetworkAddress => None,
+        RuEntityKind::InnPerson
+        | RuEntityKind::InnOrg
+        | RuEntityKind::Ogrn
+        | RuEntityKind::Ogrnip
+        | RuEntityKind::Kpp
+        | RuEntityKind::Bik
+        | RuEntityKind::BankAccountSettlement
+        | RuEntityKind::BankAccountCorrespondent
+        | RuEntityKind::BankCardMir
+        | RuEntityKind::BankCardVisa
+        | RuEntityKind::BankCardMastercard
+        | RuEntityKind::PassportDeptCode
+        | RuEntityKind::PhoneRf
+        | RuEntityKind::CadastralNumber
+        | RuEntityKind::PersonName
+        | RuEntityKind::EmployeeName
+        | RuEntityKind::PatientName
+        | RuEntityKind::OrgOoo
+        | RuEntityKind::OrgAo
+        | RuEntityKind::OrgIp
+        | RuEntityKind::OrgOther
+        | RuEntityKind::AddressRf
+        | RuEntityKind::BirthDate
+        | RuEntityKind::NetworkAddress => None,
     }
 }
 
@@ -55,7 +70,9 @@ fn normalize_unicode_digit(ch: char) -> Option<char> {
         '\u{00B3}' => Some('3'),
         '\u{2074}'..='\u{2079}' => digit_from_offset(ch, 0x2074, 4),
         '\u{2080}'..='\u{2089}' => digit_from_offset(ch, 0x2080, 0),
-        '\u{1D7CE}'..='\u{1D7FF}' => char::from_u32(u32::from(b'0') + (u32::from(ch) - 0x1D7CE) % 10),
+        '\u{1D7CE}'..='\u{1D7FF}' => {
+            char::from_u32(u32::from(b'0') + (u32::from(ch) - 0x1D7CE) % 10)
+        }
         _ => None,
     }
 }
@@ -112,13 +129,31 @@ fn spoken_word_digits(folded: &str) -> usize {
     match folded {
         "ноль" | "нуль" | "один" | "одна" | "одно" | "единица" | "два" | "две" | "двойка"
         | "три" | "тройка" | "четыре" | "четверка" | "пять" | "пятерка" | "шесть" | "шестерка"
-        | "семь" | "семерка" | "восемь" | "восьмерка" | "девять" | "девятка" => 1,
-        "десять" | "одиннадцать" | "двенадцать" | "тринадцать" | "четырнадцать" | "пятнадцать"
-        | "шестнадцать" | "семнадцать" | "восемнадцать" | "девятнадцать" | "двадцать"
-        | "тридцать" | "сорок" | "пятьдесят" | "шестьдесят" | "семьдесят" | "восемьдесят"
+        | "семь" | "семерка" | "восемь" | "восьмерка" | "девять" | "девятка" => {
+            1
+        }
+        "десять"
+        | "одиннадцать"
+        | "двенадцать"
+        | "тринадцать"
+        | "четырнадцать"
+        | "пятнадцать"
+        | "шестнадцать"
+        | "семнадцать"
+        | "восемнадцать"
+        | "девятнадцать"
+        | "двадцать"
+        | "тридцать"
+        | "сорок"
+        | "пятьдесят"
+        | "шестьдесят"
+        | "семьдесят"
+        | "восемьдесят"
         | "девяносто" => 2,
         "сто" | "двести" | "триста" | "четыреста" | "пятьсот" | "шестьсот" | "семьсот"
-        | "восемьсот" | "девятьсот" | "тысяча" | "тысячи" | "тысяч" => 3,
+        | "восемьсот" | "девятьсот" | "тысяча" | "тысячи" | "тысяч" => {
+            3
+        }
         _ => 0,
     }
 }
@@ -130,7 +165,10 @@ fn has_doc_candidate(text: &str) -> bool {
     let (mut digits, mut spoken_budget) = (0usize, 0usize);
     let mut word_start: Option<usize> = None;
     let mut buf = String::new();
-    for (idx, ch) in text.char_indices().chain(std::iter::once((text.len(), ' '))) {
+    for (idx, ch) in text
+        .char_indices()
+        .chain(std::iter::once((text.len(), ' ')))
+    {
         if ch.is_ascii_digit() || normalize_unicode_digit(ch).is_some() {
             digits += 1;
             if digits >= 4 {
@@ -177,7 +215,9 @@ fn push_mapped_hits(
             continue;
         };
         if orig_start >= orig_end
-            || locked.iter().any(|r| r.start < orig_end && orig_start < r.end)
+            || locked
+                .iter()
+                .any(|r| r.start < orig_end && orig_start < r.end)
         {
             continue;
         }
@@ -190,7 +230,10 @@ fn push_mapped_hits(
         if let Some(existing) = out.iter_mut().find(|h| h.substring == sub) {
             existing.kind = super::strictest(existing.kind, kind);
         } else {
-            out.push(Hit { substring: sub.to_owned(), kind });
+            out.push(Hit {
+                substring: sub.to_owned(),
+                kind,
+            });
         }
     }
 }
@@ -233,8 +276,14 @@ fn collapse_spaced_letters(input: &str) -> NormalizedText {
     while let Some(rest) = input.get(i..) {
         let Some(ch) = rest.chars().next() else { break };
         if ch.is_alphabetic() {
-            let len: usize = rest.chars().take_while(|c| c.is_alphabetic()).map(char::len_utf8).sum();
-            let single = input.get(i..i + len).is_some_and(|w| w.chars().count() == 1);
+            let len: usize = rest
+                .chars()
+                .take_while(|c| c.is_alphabetic())
+                .map(char::len_utf8)
+                .sum();
+            let single = input
+                .get(i..i + len)
+                .is_some_and(|w| w.chars().count() == 1);
             tokens.push((i, i + len, single));
             i += len;
         } else {
@@ -250,7 +299,10 @@ fn collapse_spaced_letters(input: &str) -> NormalizedText {
         }
         let (mut run_end, mut prev_end) = (idx, end);
         while let Some(&(next_start, next_end, next_single)) = tokens.get(run_end + 1) {
-            if next_single && next_start == prev_end + 1 && input.as_bytes().get(prev_end) == Some(&b' ') {
+            if next_single
+                && next_start == prev_end + 1
+                && input.as_bytes().get(prev_end) == Some(&b' ')
+            {
                 run_end += 1;
                 prev_end = next_end;
             } else {
@@ -335,7 +387,13 @@ pub(crate) fn ru_identity_document_hits(text: &str) -> Vec<Hit> {
     let mut out = Vec::new();
     if needs_norm {
         let norm = normalize_doc_view(text);
-        scan_view_and_collapsed(text, &locked, &norm.text, |a, b| norm.map_span(a, b), &mut out);
+        scan_view_and_collapsed(
+            text,
+            &locked,
+            &norm.text,
+            |a, b| norm.map_span(a, b),
+            &mut out,
+        );
     } else {
         scan_view_and_collapsed(text, &locked, text, |a, b| Some((a, b)), &mut out);
     }

@@ -86,7 +86,8 @@ fn prepare_run(
     jobs: usize,
 ) -> std::result::Result<PreparedRun, String> {
     let (scratch_root, target_dir) = (copy.root(), copy.target_dir());
-    let graph = WorkspaceGraph::load(scratch_root, target_dir).map_err(|e| format!("metadata: {e}"))?;
+    let graph =
+        WorkspaceGraph::load(scratch_root, target_dir).map_err(|e| format!("metadata: {e}"))?;
     let (changed_since, affected) = if opts.incremental {
         let (base, changed) = changed_files(repo, opts.changed_since.as_deref())
             .map_err(|e| format!("changed files: {e}"))?;
@@ -98,18 +99,30 @@ fn prepare_run(
     } else {
         (None, None)
     };
-    let compiled = CompiledSuite::build(scratch_root, target_dir, &graph, affected.as_ref(), linker_flag)
-        .map_err(|e| format!("prebuild --no-run: {e}"))?;
-    let settings = RunSettings { repo: repo.to_path_buf(), affected, changed_since, linker_flag, target_dir: target_dir.to_path_buf(), jobs };
-    Ok(PreparedRun { graph, compiled, settings })
+    let compiled = CompiledSuite::build(
+        scratch_root,
+        target_dir,
+        &graph,
+        affected.as_ref(),
+        linker_flag,
+    )
+    .map_err(|e| format!("prebuild --no-run: {e}"))?;
+    let settings = RunSettings {
+        repo: repo.to_path_buf(),
+        affected,
+        changed_since,
+        linker_flag,
+        target_dir: target_dir.to_path_buf(),
+        jobs,
+    };
+    Ok(PreparedRun {
+        graph,
+        compiled,
+        settings,
+    })
 }
 
-fn run_layer(
-    id: char,
-    root: &Path,
-    opts: &Options,
-    prep: &PreparedRun,
-) -> Result<(Status, Value)> {
+fn run_layer(id: char, root: &Path, opts: &Options, prep: &PreparedRun) -> Result<(Status, Value)> {
     if (id == 'F' && opts.scope == Scope::WithoutMutants)
         || (id != 'F' && opts.scope == Scope::OnlyMutants)
     {
@@ -121,7 +134,12 @@ fn run_layer(
     match id {
         'A'..='E' => suites::run(id, root, opts, &prep.graph, &prep.compiled, &prep.settings),
         'F' => mutation::run(root, &prep.graph, &prep.compiled, &prep.settings),
-        'G' => static_checks::run(root, &prep.settings.target_dir, prep.settings.affected.as_ref(), prep.settings.linker_flag),
+        'G' => static_checks::run(
+            root,
+            &prep.settings.target_dir,
+            prep.settings.affected.as_ref(),
+            prep.settings.linker_flag,
+        ),
         other => Err(format!("unknown layer {other}").into()),
     }
 }
@@ -187,10 +205,17 @@ fn run(repo: &Path, opts: Options, git_head: String) -> Result<Value> {
     }
     let mut value = serde_json::to_value(report)?;
     if let Some(obj) = value.as_object_mut() {
-        obj.insert("inventory_version".into(), json!(inventory::INVENTORY_VERSION));
+        obj.insert(
+            "inventory_version".into(),
+            json!(inventory::INVENTORY_VERSION),
+        );
         obj.insert(
             "linker".into(),
-            json!(if linker_flag.is_some() { "mold" } else { "default" }),
+            json!(if linker_flag.is_some() {
+                "mold"
+            } else {
+                "default"
+            }),
         );
         obj.insert("workers".into(), json!(jobs));
         obj.insert("incremental".into(), json!(incremental));

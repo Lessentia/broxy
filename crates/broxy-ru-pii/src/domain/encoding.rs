@@ -140,8 +140,8 @@ pub fn decode_bytes(bytes: &[u8]) -> DecodedInput {
         Ok(valid) => (valid.to_owned(), SourceEncoding::Utf8),
         Err(_) => (decode_cp1251(bytes), SourceEncoding::Windows1251),
     };
-    let is_client_bank = raw_text.starts_with("1CClientBankExchange")
-        || raw_text.contains("\n1CClientBankExchange");
+    let is_client_bank =
+        raw_text.starts_with("1CClientBankExchange") || raw_text.contains("\n1CClientBankExchange");
     let (text, dates_1c) = normalize_1c_dates(&raw_text);
     DecodedInput::Text(DecodedText {
         text,

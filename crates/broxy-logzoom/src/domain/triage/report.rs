@@ -60,7 +60,11 @@ impl RepoLoc {
         (line > 0).then_some(Self { file, line, col })
     }
     pub(super) fn into_source_loc(self) -> SourceLoc {
-        SourceLoc { file: Some(self.file), line: Some(self.line), col: self.col }
+        SourceLoc {
+            file: Some(self.file),
+            line: Some(self.line),
+            col: self.col,
+        }
     }
 }
 
@@ -73,13 +77,21 @@ pub(super) struct SourceLoc {
 }
 
 impl SourceLoc {
-    pub(super) const fn has_repo_file(&self) -> bool { self.file.is_some() }
+    pub(super) const fn has_repo_file(&self) -> bool {
+        self.file.is_some()
+    }
     pub(super) fn file_only(raw_path: &str) -> Option<Self> {
-        Some(Self { file: Some(safe_repo_path(raw_path)?), line: None, col: None })
+        Some(Self {
+            file: Some(safe_repo_path(raw_path)?),
+            line: None,
+            col: None,
+        })
     }
     /// Preserves an existing repo-anchored coordinate; otherwise upgrades to a repo-anchored fallback.
     pub(super) fn or_prefer_repo(self, fallback: Option<Self>) -> Self {
-        if self.has_repo_file() { return self; }
+        if self.has_repo_file() {
+            return self;
+        }
         match fallback {
             Some(other) if other.has_repo_file() => other,
             Some(other) if self.line.is_none() => other,
@@ -106,12 +118,19 @@ pub(super) fn split_segments(
         let source_line = map.source(row_idx + 1);
         let continuous = prev_source.is_some_and(|p| p.checked_add(1) == Some(source_line));
         if segments.is_empty() || in_stderr != active_stderr || !continuous {
-            segments.push(SegmentRange { start: row_idx, end: row_idx + 1 });
+            segments.push(SegmentRange {
+                start: row_idx,
+                end: row_idx + 1,
+            });
             active_stderr = in_stderr;
         } else if let Some(last) = segments.last_mut() {
             last.end = row_idx + 1;
         }
-        spans.push(LineSpan { start: byte_offset, end: byte_offset + trimmed.len(), source_line });
+        spans.push(LineSpan {
+            start: byte_offset,
+            end: byte_offset + trimmed.len(),
+            source_line,
+        });
         prev_source = Some(source_line);
         byte_offset += raw.len();
         row_idx += 1;
@@ -124,7 +143,9 @@ pub(super) fn split_segments(
 pub(super) fn extract_repo_location(line: &str) -> Option<RepoLoc> {
     for token in line.split_whitespace() {
         let clean = token
-            .trim_matches(|c: char| matches!(c, '\'' | '"' | '`' | '(' | ')' | '[' | ']' | ',' | ';'))
+            .trim_matches(|c: char| {
+                matches!(c, '\'' | '"' | '`' | '(' | ')' | '[' | ']' | ',' | ';')
+            })
             .trim_end_matches([':', '.']);
         let parts: Vec<&str> = clean.split(':').collect();
         if let Some((last, head)) = parts.split_last()
@@ -155,7 +176,11 @@ pub(super) fn extract_location(line: &str) -> Option<SourceLoc> {
         return Some(repo.into_source_loc());
     }
     let (file, line_no, col_no) = parse_labeled_location(line);
-    line_no.map(|n| SourceLoc { file, line: Some(n), col: col_no })
+    line_no.map(|n| SourceLoc {
+        file,
+        line: Some(n),
+        col: col_no,
+    })
 }
 
 fn parse_labeled_location(line: &str) -> (Option<String>, Option<usize>, Option<usize>) {
@@ -164,10 +189,15 @@ fn parse_labeled_location(line: &str) -> (Option<String>, Option<usize>, Option<
     for pair in words.windows(2) {
         if let [label, raw_val] = pair {
             if label.eq_ignore_ascii_case("file") {
-                file = safe_repo_path(raw_val.trim_matches(|c: char| matches!(c, '"' | '\'' | ',' | ';')));
+                file = safe_repo_path(
+                    raw_val.trim_matches(|c: char| matches!(c, '"' | '\'' | ',' | ';')),
+                );
             }
             let num = raw_val.trim_end_matches([',', ':', '.', ')']);
-            if label.eq_ignore_ascii_case("line") && let Ok(n) = num.parse::<usize>() && n > 0 {
+            if label.eq_ignore_ascii_case("line")
+                && let Ok(n) = num.parse::<usize>()
+                && n > 0
+            {
                 line_no = Some(n);
             } else if (label.eq_ignore_ascii_case("column") || label.eq_ignore_ascii_case("col"))
                 && let Ok(n) = num.parse::<usize>()
@@ -187,13 +217,25 @@ pub(super) fn safe_repo_path(raw: &str) -> Option<String> {
         || p.starts_with(['/', '~', '$', '.'])
         || p.contains("..")
         || p.contains(['\\', '@', ':'])
-        || !p.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-'))
+        || !p
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-'))
     {
         return None;
     }
     const ROOTS: &[&str] = &[
-        "src/", "crates/", "tests/", "tools/", "docs/", "config/",
-        "scripts/", "app/", "lib/", "pkg/", "cmd/", "migrations/",
+        "src/",
+        "crates/",
+        "tests/",
+        "tools/",
+        "docs/",
+        "config/",
+        "scripts/",
+        "app/",
+        "lib/",
+        "pkg/",
+        "cmd/",
+        "migrations/",
     ];
     const EXTS: &[&str] = &[
         ".rs", ".py", ".ts", ".js", ".go", ".toml", ".yaml", ".yml", ".json", ".sql", ".sh", ".md",
@@ -269,7 +311,10 @@ pub(super) fn record_frame(frames: &mut FrameMap, key: FrameKey) {
     frames
         .entry(key)
         .and_modify(|s| s.count += 1)
-        .or_insert(FrameStats { count: 1, first_seen: order });
+        .or_insert(FrameStats {
+            count: 1,
+            first_seen: order,
+        });
 }
 
 fn category_rank(category: &str) -> u8 {
@@ -291,7 +336,14 @@ impl Findings {
         extent: Extent,
         omitted: usize,
     ) -> String {
-        let Self { frames, total_lines, has_gaps, error_lines, unclassified_errors, incomplete } = self;
+        let Self {
+            frames,
+            total_lines,
+            has_gaps,
+            error_lines,
+            unclassified_errors,
+            incomplete,
+        } = self;
         let (outcome_kind, exit_code) = match outcome {
             None => ("unknown", None),
             Some(ExitOutcome::Success | ExitOutcome::ExitCode(0)) => ("ok", Some(0)),
@@ -308,8 +360,11 @@ impl Findings {
             || (outcome.and_then(ExitOutcome::failure).is_some() && unique_frames == 0);
         let mut ranked: Vec<(FrameKey, FrameStats)> = frames.into_iter().collect();
         ranked.sort_by(|(ka, sa), (kb, sb)| {
-            (category_rank(ka.category), sa.first_seen, ka)
-                .cmp(&(category_rank(kb.category), sb.first_seen, kb))
+            (category_rank(ka.category), sa.first_seen, ka).cmp(&(
+                category_rank(kb.category),
+                sb.first_seen,
+                kb,
+            ))
         });
         let report = Report {
             schema: "broxy.triage.v2",
@@ -328,7 +383,10 @@ impl Findings {
             frames: ranked
                 .into_iter()
                 .take(MAX_FRAMES)
-                .map(|(key, s)| Frame { key, count: s.count })
+                .map(|(key, s)| Frame {
+                    key,
+                    count: s.count,
+                })
                 .collect(),
         };
         serde_json::to_string(&report).unwrap_or_else(|_| r#"{"drill_needed":true}"#.to_owned())

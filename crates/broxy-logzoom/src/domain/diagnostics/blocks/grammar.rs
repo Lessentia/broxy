@@ -19,30 +19,45 @@ impl super::BlockKind {
 
     /// Visual indentation width (spaces = 1, tabs = 4) shared across traceback and rustc scanners.
     pub(in super::super::super) fn leading_ws_len(line: &str) -> usize {
-        line.bytes().take_while(|&b| b == b' ' || b == b'\t')
-            .fold(0usize, |w, b| w.saturating_add(if b == b'\t' { 4 } else { 1 }))
+        line.bytes()
+            .take_while(|&b| b == b' ' || b == b'\t')
+            .fold(0usize, |w, b| {
+                w.saturating_add(if b == b'\t' { 4 } else { 1 })
+            })
     }
 
     /// Advances a Python traceback while tracking active `File "..."` indent so source code lines
     /// after `File` (such as `    expect(x)`) stay attached without absorbing peer foreign blocks.
     pub(in super::super::super) fn step_traceback(
-        base_indent: usize, file_indent: &mut Option<usize>, line: &str,
+        base_indent: usize,
+        file_indent: &mut Option<usize>,
+        line: &str,
     ) -> Option<Self> {
         let trimmed = line.trim();
-        if trimmed.is_empty() { return None; }
+        if trimmed.is_empty() {
+            return None;
+        }
         let indent = Self::leading_ws_len(line);
         if indent == base_indent && Self::is_strict_python_exception(trimmed) {
             return Some(Self::TracebackDone);
         }
-        if indent <= base_indent { return None; }
+        if indent <= base_indent {
+            return None;
+        }
         if Self::parse_python_file_frame(trimmed).is_some() {
             *file_indent = Some(indent);
             return Some(Self::Traceback);
         }
         // Only the first source line after a frame belongs to its code slot.
         let in_code_slot = file_indent.take().is_some_and(|fi| indent > fi);
-        let blocked = if in_code_slot { Self::is_traceback_code_boundary(line) } else { Self::is_indented_block_boundary(line) };
-        if blocked { return None; }
+        let blocked = if in_code_slot {
+            Self::is_traceback_code_boundary(line)
+        } else {
+            Self::is_indented_block_boundary(line)
+        };
+        if blocked {
+            return None;
+        }
         Some(Self::Traceback)
     }
 
@@ -80,17 +95,23 @@ impl super::BlockKind {
     /// Verifies exact or dot-qualified suffix match between `E   ` exception and pytest footer.
     pub(in super::super::super) fn pytest_exception_compatible(source: &str, footer: &str) -> bool {
         source == footer
-            || source.strip_suffix(footer).is_some_and(|p| p.ends_with('.'))
-            || footer.strip_suffix(source).is_some_and(|p| p.ends_with('.'))
+            || source
+                .strip_suffix(footer)
+                .is_some_and(|p| p.ends_with('.'))
+            || footer
+                .strip_suffix(source)
+                .is_some_and(|p| p.ends_with('.'))
     }
 
     /// Verifies that `line` is a strict pytest footer compatible with the block's `source_exc`.
     pub(in super::super::super) fn is_compatible_pytest_footer(
-        source_exc: Option<&str>, line: &str,
+        source_exc: Option<&str>,
+        line: &str,
     ) -> bool {
         source_exc.is_some_and(|src| {
-            Self::parse_pytest_footer(line)
-                .is_some_and(|(_, _, footer_exc)| Self::pytest_exception_compatible(src, footer_exc))
+            Self::parse_pytest_footer(line).is_some_and(|(_, _, footer_exc)| {
+                Self::pytest_exception_compatible(src, footer_exc)
+            })
         })
     }
 
@@ -119,14 +140,24 @@ impl super::BlockKind {
 
     pub(in super::super::super) fn is_go_control_header(trimmed: &str) -> bool {
         const PREFIXES: &[&str] = &[
-            "=== RUN", "=== CONT", "=== NAME", "=== PAUSE", "--- PASS:", "--- SKIP:", "--- FAIL:",
+            "=== RUN",
+            "=== CONT",
+            "=== NAME",
+            "=== PAUSE",
+            "--- PASS:",
+            "--- SKIP:",
+            "--- FAIL:",
         ];
-        PREFIXES.iter().any(|p| strip_go_prefix(trimmed, p).is_some())
+        PREFIXES
+            .iter()
+            .any(|p| strip_go_prefix(trimmed, p).is_some())
             || Self::is_go_package_boundary(trimmed)
     }
 
     pub(in super::super::super) fn parse_go_test_loc(line: &str) -> Option<(&str, usize)> {
-        if !(line.starts_with("    ") || line.starts_with('\t')) { return None; }
+        if !(line.starts_with("    ") || line.starts_with('\t')) {
+            return None;
+        }
         let first = line.split_whitespace().next()?.strip_suffix(':')?;
         let (raw_path, digits) = first.rsplit_once(':')?;
         let line_no = digits.parse::<usize>().ok()?;
@@ -135,7 +166,9 @@ impl super::BlockKind {
 
     pub(in super::super::super) fn is_go_package_boundary(trimmed: &str) -> bool {
         matches!(trimmed, "PASS" | "FAIL")
-            || trimmed.starts_with("FAIL\t") || trimmed.starts_with("ok\t") || trimmed.starts_with("ok  ")
+            || trimmed.starts_with("FAIL\t")
+            || trimmed.starts_with("ok\t")
+            || trimmed.starts_with("ok  ")
     }
 
     /// Identifies non-Rust coded diagnostic/exception headlines (Python, pytest, JS/Node, Go)
@@ -214,46 +247,78 @@ fn parse_python_exception_head(s: &str, allow_pytest_outcome: bool) -> Option<&s
 fn py_file_line_tail(trimmed: &str) -> Option<(&str, usize, &str)> {
     let (path, rest) = trimmed.split_once(':')?;
     let stem = path.strip_suffix(".py")?;
-    if stem.is_empty() || stem.ends_with(['/', '.']) || path.starts_with('-') || path.contains(char::is_whitespace) {
+    if stem.is_empty()
+        || stem.ends_with(['/', '.'])
+        || path.starts_with('-')
+        || path.contains(char::is_whitespace)
+    {
         return None;
     }
     let (digits, tail) = rest.split_once(':')?;
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) { return None; }
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
     let line_no = digits.parse::<usize>().ok().filter(|&n| n > 0)?;
     let after_space = tail.strip_prefix(' ')?.trim();
     (!after_space.is_empty()).then_some((path, line_no, after_space))
 }
 
 fn is_python_exception_typename(head: &str, allow_pytest_outcome: bool) -> bool {
-    if head.is_empty() || head.contains(char::is_whitespace) { return false; }
+    if head.is_empty() || head.contains(char::is_whitespace) {
+        return false;
+    }
     let (mut has_dot, mut last) = (false, "");
     for part in head.split('.') {
         let mut bytes = part.bytes();
-        let valid = bytes.next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        let valid = bytes
+            .next()
+            .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
             && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_');
-        if !valid { return false; }
+        if !valid {
+            return false;
+        }
         has_dot |= !last.is_empty();
         last = part;
     }
     is_python_exception_class(last, has_dot, allow_pytest_outcome)
 }
 
-fn is_python_exception_class(name: &str, has_module_prefix: bool, allow_pytest_outcome: bool) -> bool {
-    if !name.as_bytes().first().is_some_and(u8::is_ascii_uppercase) { return false; }
+fn is_python_exception_class(
+    name: &str,
+    has_module_prefix: bool,
+    allow_pytest_outcome: bool,
+) -> bool {
+    if !name.as_bytes().first().is_some_and(u8::is_ascii_uppercase) {
+        return false;
+    }
     let err = name.ends_with("Error") && (name.len() > "Error".len() || has_module_prefix);
     let warn = name.ends_with("Warning") && (name.len() > "Warning".len() || has_module_prefix);
     let outcome = allow_pytest_outcome && matches!(name, "Failed" | "Skipped" | "XFailed");
-    err || warn || outcome || name.ends_with("Exception") || name.ends_with("ExceptionGroup")
-        || name.ends_with("Interrupt") || name.ends_with("Exit")
+    err || warn
+        || outcome
+        || name.ends_with("Exception")
+        || name.ends_with("ExceptionGroup")
+        || name.ends_with("Interrupt")
+        || name.ends_with("Exit")
         || matches!(name, "StopIteration" | "StopAsyncIteration")
 }
 
 fn parse_pytest_nodeid(s: &str) -> Option<(&str, &str)> {
     let (path, after_sep) = s.split_once("::")?;
     let stem = path.strip_suffix(".py")?;
-    let valid_path = !stem.is_empty() && !stem.ends_with(['/', '.']) && !path.starts_with('-')
-        && !path.contains(':') && path.bytes().all(|b| !b.is_ascii_whitespace() && !b.is_ascii_control());
-    if !valid_path || !after_sep.chars().next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_') {
+    let valid_path = !stem.is_empty()
+        && !stem.ends_with(['/', '.'])
+        && !path.starts_with('-')
+        && !path.contains(':')
+        && path
+            .bytes()
+            .all(|b| !b.is_ascii_whitespace() && !b.is_ascii_control());
+    if !valid_path
+        || !after_sep
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
         return None;
     }
     let (mut depth, mut end) = (0usize, after_sep.len());
@@ -261,7 +326,10 @@ fn parse_pytest_nodeid(s: &str) -> Option<(&str, &str)> {
         match ch {
             '[' => depth = depth.checked_add(1)?,
             ']' => depth = depth.checked_sub(1)?,
-            c if c.is_ascii_whitespace() && depth == 0 => { end = idx; break; }
+            c if c.is_ascii_whitespace() && depth == 0 => {
+                end = idx;
+                break;
+            }
             c if c.is_control() => return None,
             _ => {}
         }
@@ -276,11 +344,17 @@ fn strip_go_prefix<'a>(trimmed: &'a str, prefix: &str) -> Option<&'a str> {
 }
 
 fn parse_go_status_name(rest: &str) -> Option<&str> {
-    let (name, tail) = rest.split_once(char::is_whitespace).map_or((rest, ""), |(n, t)| (n, t.trim()));
+    let (name, tail) = rest
+        .split_once(char::is_whitespace)
+        .map_or((rest, ""), |(n, t)| (n, t.trim()));
     let valid_tail = if tail.is_empty() {
-        !name.contains('/') || ["Test", "Benchmark", "Fuzz", "Example"].iter().any(|p| name.starts_with(p))
+        !name.contains('/')
+            || ["Test", "Benchmark", "Fuzz", "Example"]
+                .iter()
+                .any(|p| name.starts_with(p))
     } else {
-        tail.strip_prefix('(').and_then(|s| s.strip_suffix(')'))
+        tail.strip_prefix('(')
+            .and_then(|s| s.strip_suffix(')'))
             .is_some_and(|i| !i.is_empty() && !i.contains(char::is_whitespace))
     };
     (is_go_test_name(name) && valid_tail).then_some(name)
@@ -288,7 +362,11 @@ fn parse_go_status_name(rest: &str) -> Option<&str> {
 
 fn is_go_test_name(name: &str) -> bool {
     match name.split_once('/') {
-        Some((root, sub)) => is_go_ident(root) && !sub.is_empty() && sub.chars().all(|c| !c.is_whitespace() && !c.is_control()),
+        Some((root, sub)) => {
+            is_go_ident(root)
+                && !sub.is_empty()
+                && sub.chars().all(|c| !c.is_whitespace() && !c.is_control())
+        }
         None => is_go_ident(name),
     }
 }
@@ -311,27 +389,43 @@ fn is_js_harness_head(trimmed: &str) -> bool {
 }
 
 fn is_node_coded_error(trimmed: &str) -> bool {
-    let Some((head, rest)) = trimmed.split_once(" [") else { return false; };
-    let Some((code, after)) = rest.split_once(']') else { return false; };
+    let Some((head, rest)) = trimmed.split_once(" [") else {
+        return false;
+    };
+    let Some((code, after)) = rest.split_once(']') else {
+        return false;
+    };
     let valid_head = head == "Error" || is_python_exception_typename(head, false);
     let valid_code = !code.is_empty()
-        && code.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
     valid_head && valid_code && (after.is_empty() || after.starts_with(':'))
 }
 
 fn starts_with_rust_assert_body(body: &str) -> bool {
-    body.starts_with("assertion failed") || body.starts_with("assertion `")
-        || body.starts_with("Assertion failed") || body.starts_with("failed assertion")
+    body.starts_with("assertion failed")
+        || body.starts_with("assertion `")
+        || body.starts_with("Assertion failed")
+        || body.starts_with("failed assertion")
 }
 
 fn strip_rust_loc_prefix(trimmed: &str) -> Option<&str> {
     let (path, rest) = trimmed.split_once(':')?;
-    if !path.ends_with(".rs") || path.contains(char::is_whitespace) { return None; }
+    if !path.ends_with(".rs") || path.contains(char::is_whitespace) {
+        return None;
+    }
     let (line_digits, after_line) = rest.split_once(':')?;
-    if line_digits.is_empty() || !line_digits.bytes().all(|b| b.is_ascii_digit()) { return None; }
+    if line_digits.is_empty() || !line_digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
     let after = if let Some((col_digits, after_col)) = after_line.split_once(':')
         && !col_digits.is_empty()
         && col_digits.bytes().all(|b| b.is_ascii_digit())
-    { after_col } else { after_line };
+    {
+        after_col
+    } else {
+        after_line
+    };
     Some(after.trim_start())
 }

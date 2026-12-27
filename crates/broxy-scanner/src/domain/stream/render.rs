@@ -1,4 +1,6 @@
-use super::{DetectedSpan, RefHandle, RefKind, ScanPolicy, ScannerEngine, ScannerError, Store, VaultError};
+use super::{
+    DetectedSpan, RefHandle, RefKind, ScanPolicy, ScannerEngine, ScannerError, Store, VaultError,
+};
 
 /// Whole-string redaction, vaulting full values even when they exceed streaming carry limits.
 /// Applies through-delimiter extension for oversized tainted credentials so every emission path
@@ -63,14 +65,19 @@ where
         let start = span.start.max(cursor);
         out.push_str(text.get(cursor..start).ok_or(ScannerError::InvalidSpan)?);
         let value = text.get(start..end).ok_or(ScannerError::InvalidSpan)?;
-        if span.kind == RefKind::Env && let Some(alias) = crate::domain::fingerprint::alias(value) {
+        if span.kind == RefKind::Env
+            && let Some(alias) = crate::domain::fingerprint::alias(value)
+        {
             out.push_str(alias);
         } else {
             write(span.kind, value.as_bytes(), out)?;
         }
         cursor = end;
     }
-    out.push_str(text.get(cursor..window.end).ok_or(ScannerError::InvalidSpan)?);
+    out.push_str(
+        text.get(cursor..window.end)
+            .ok_or(ScannerError::InvalidSpan)?,
+    );
     Ok(())
 }
 
@@ -83,9 +90,18 @@ pub(super) fn render_protected(
 ) -> Result<(), ScannerError> {
     let mut cursor = 0;
     for gap in crate::domain::patterns::gaps(0..text.len(), holes) {
-        out.push_str(text.get(cursor..gap.start).ok_or(ScannerError::InvalidSpan)?);
+        out.push_str(
+            text.get(cursor..gap.start)
+                .ok_or(ScannerError::InvalidSpan)?,
+        );
         cursor = gap.end;
-        out.push_str(store(kind, text.get(gap).ok_or(ScannerError::InvalidSpan)?.as_bytes())?.as_str());
+        out.push_str(
+            store(
+                kind,
+                text.get(gap).ok_or(ScannerError::InvalidSpan)?.as_bytes(),
+            )?
+            .as_str(),
+        );
     }
     out.push_str(text.get(cursor..).ok_or(ScannerError::InvalidSpan)?);
     Ok(())

@@ -63,4 +63,9 @@ macro_rules! private_debug_cmd {
         }
     )+};
 }
-private_debug_cmd!(CommandCapture, CommandFrame, CommandReply, CommandIngestResult);
+private_debug_cmd!(
+    CommandCapture,
+    CommandFrame,
+    CommandReply,
+    CommandIngestResult
+);

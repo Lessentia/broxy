@@ -120,11 +120,7 @@ impl TraceCursor {
     }
 }
 
-fn observe(
-    client: &RuGuardClient,
-    trace: &mut TraceCursor,
-    item: Scenario,
-) -> Result<Observation> {
+fn observe(client: &RuGuardClient, trace: &mut TraceCursor, item: Scenario) -> Result<Observation> {
     let clock = Instant::now();
     let result = inspect_coverage(client, &item.sample, item.wire)?;
     let elapsed = clock.elapsed().as_micros();

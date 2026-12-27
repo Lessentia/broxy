@@ -1,6 +1,6 @@
 //! Preparing captured streams and preserving source coordinates for presentation.
-use super::{Evidence, ExitOutcome, Extent, LineMap};
 use super::super::{ansi::strip_ansi, triage::scrub_agent_stream};
+use super::{Evidence, ExitOutcome, Extent, LineMap};
 
 impl Evidence {
     pub(in super::super) fn with_omitted_lines(mut self, omitted: usize) -> Self {
@@ -23,7 +23,9 @@ impl Evidence {
     }
 
     pub(in super::super) fn scrub_for_agent(&self) -> Option<Self> {
-        let split = self.text.floor_char_boundary(self.stderr_start.min(self.text.len()));
+        let split = self
+            .text
+            .floor_char_boundary(self.stderr_start.min(self.text.len()));
         let (raw_out, raw_err) = self.text.split_at(split);
         let (clean_out, clean_err) = (scrub_agent_stream(raw_out), scrub_agent_stream(raw_err));
         if clean_out.is_none() && clean_err.is_none() {
@@ -36,9 +38,15 @@ impl Evidence {
         let stderr_start = text.len();
         text.push_str(err);
         Some(Self {
-            map: self.map.clone(), text, raw_bytes: self.raw_bytes, outcome: self.outcome,
-            stderr_start, note: self.note.clone(), extent: self.extent,
-            retained_lines: self.retained_lines, omitted_lines: self.omitted_lines,
+            map: self.map.clone(),
+            text,
+            raw_bytes: self.raw_bytes,
+            outcome: self.outcome,
+            stderr_start,
+            note: self.note.clone(),
+            extent: self.extent,
+            retained_lines: self.retained_lines,
+            omitted_lines: self.omitted_lines,
         })
     }
 
@@ -51,7 +59,16 @@ impl Evidence {
         }
         let stderr_start = text.len();
         text.push_str(&stderr);
-        Self { map: LineMap::default(), text, raw_bytes, stderr_start, outcome: Some(outcome),
-            note: String::new(), extent: Extent::Complete, retained_lines: None, omitted_lines: 0 }
+        Self {
+            map: LineMap::default(),
+            text,
+            raw_bytes,
+            stderr_start,
+            outcome: Some(outcome),
+            note: String::new(),
+            extent: Extent::Complete,
+            retained_lines: None,
+            omitted_lines: 0,
+        }
     }
 }

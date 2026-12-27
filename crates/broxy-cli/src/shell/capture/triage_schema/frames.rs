@@ -48,7 +48,10 @@ pub(super) fn verified_frames(
             return None;
         }
         if let Some(scan) = scan_excerpts
-            && (frame.file.as_deref().is_some_and(|path| !is_safe_repo_path(path))
+            && (frame
+                .file
+                .as_deref()
+                .is_some_and(|path| !is_safe_repo_path(path))
                 || !is_valid_excerpt(frame.category, frame.excerpt.as_deref(), scan))
         {
             return None;
@@ -67,13 +70,18 @@ pub(super) fn verified_frames(
     {
         return None;
     }
-    Some(wire.frames.into_iter().map(|frame| ClosedTriageFrame {
-        category: frame.category,
-        code: frame.code,
-        file: frame.file,
-        line: frame.line,
-        col: frame.col,
-        excerpt: frame.excerpt,
-        count: frame.count,
-    }).collect())
+    Some(
+        wire.frames
+            .into_iter()
+            .map(|frame| ClosedTriageFrame {
+                category: frame.category,
+                code: frame.code,
+                file: frame.file,
+                line: frame.line,
+                col: frame.col,
+                excerpt: frame.excerpt,
+                count: frame.count,
+            })
+            .collect(),
+    )
 }

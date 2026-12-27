@@ -31,7 +31,11 @@ const ALLOWED_CONTOUR_RESP_HEADERS: &[&str] = &[
 #[must_use]
 pub fn detect_encoded_binary_str(s: &str) -> Option<&'static str> {
     let trimmed = s.trim();
-    let lower_prefix: String = trimmed.chars().take(40).flat_map(char::to_lowercase).collect();
+    let lower_prefix: String = trimmed
+        .chars()
+        .take(40)
+        .flat_map(char::to_lowercase)
+        .collect();
     if lower_prefix.starts_with("data:image/")
         || lower_prefix.starts_with("data:application/pdf")
         || lower_prefix.starts_with("data:application/dicom")
@@ -59,7 +63,10 @@ pub fn validate_ru_cloud_url(path_and_query: &str) -> Result<(), &'static str> {
         return Err("double-encoded URL forbidden under 152-FZ");
     }
     let decoded = decode_url_once(path_and_query).ok_or("malformed URL encoding")?;
-    if decoded.chars().any(|c| c.is_control() || ('\u{0400}'..='\u{04FF}').contains(&c)) {
+    if decoded
+        .chars()
+        .any(|c| c.is_control() || ('\u{0400}'..='\u{04FF}').contains(&c))
+    {
         return Err("non-ASCII or Cyrillic data in cloud URL forbidden under 152-FZ");
     }
     if !scan_ru_pii(&decoded).is_empty() {
@@ -77,7 +84,10 @@ pub fn filter_ru_cloud_request_headers(headers: &[(String, String)]) -> Vec<(Str
         if !ALLOWED_CLOUD_REQ_HEADERS.contains(&lower.as_str()) {
             continue;
         }
-        let is_auth = matches!(lower.as_str(), "authorization" | "x-api-key" | "x-goog-api-key");
+        let is_auth = matches!(
+            lower.as_str(),
+            "authorization" | "x-api-key" | "x-goog-api-key"
+        );
         if !is_auth
             && (v.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c))
                 || !scan_ru_pii(v).is_empty())
@@ -141,7 +151,11 @@ fn hex_nibble(b: u8) -> Option<u8> {
 }
 
 fn is_base64_prefix(s: &str) -> bool {
-    let sample: Vec<u8> = s.bytes().filter(|b| !b.is_ascii_whitespace()).take(64).collect();
+    let sample: Vec<u8> = s
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .take(64)
+        .collect();
     sample.len() >= 16
         && sample
             .iter()

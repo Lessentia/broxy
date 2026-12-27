@@ -150,7 +150,10 @@ fn audit(sessions: &mut [Session], history: &[Item], now: u64) -> TestResult {
             let token = item.handle.as_str();
             let expected = if live && item.clean { &item.raw } else { token };
             assert_eq!(rehydrate_text(CLEAN, &mut s.vault, token, now)?, expected);
-            match s.vault.verify_stored_eq(&item.handle, item.raw.as_bytes(), now) {
+            match s
+                .vault
+                .verify_stored_eq(&item.handle, item.raw.as_bytes(), now)
+            {
                 Ok(matched) => {
                     assert!(live);
                     assert!(matched);

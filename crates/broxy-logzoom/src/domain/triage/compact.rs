@@ -9,8 +9,8 @@
 use super::super::command::{ExitOutcome, is_passthrough_json};
 use super::super::diagnostics::{diagnostic, fold_runs};
 use super::super::progress;
-use super::scrub::scrub_json_fields;
 use super::BUDGET;
+use super::scrub::scrub_json_fields;
 
 mod classify;
 mod diff;
@@ -54,7 +54,11 @@ struct RenderedBody {
     over_budget: bool,
 }
 
-fn render_folded_body(items: Vec<FoldedLine>, hint_len: usize, init_scrubbed: bool) -> RenderedBody {
+fn render_folded_body(
+    items: Vec<FoldedLine>,
+    hint_len: usize,
+    init_scrubbed: bool,
+) -> RenderedBody {
     let mut body = String::with_capacity(hint_len.min(BUDGET));
     let mut scrubbed_any = init_scrubbed;
     let mut over_budget = false;
@@ -124,9 +128,9 @@ fn online_header(
         Some(prefix) => format!(
             "{prefix} {handle} lines={total_lines} folded={folded_lines} {mode} (full log stored)\n"
         ),
-        None => format!(
-            "{handle} lines={total_lines} folded={folded_lines} {mode} (full log stored)\n"
-        ),
+        None => {
+            format!("{handle} lines={total_lines} folded={folded_lines} {mode} (full log stored)\n")
+        }
     }
 }
 
@@ -158,14 +162,20 @@ fn fold_offline_segments(text: &str, stderr_start: usize, failed: bool) -> Optio
             idx += 1;
             continue;
         }
-        let stream_end = if idx < stderr_row { stderr_row } else { rows.len() };
+        let stream_end = if idx < stderr_row {
+            stderr_row
+        } else {
+            rows.len()
+        };
         let mut seg_end = idx + 1;
         let mut seg_bytes = rows.get(idx).map_or(0, |r| r.len());
         while seg_end < stream_end && !is_row_protected(protected.as_deref(), seg_end) {
             seg_bytes = seg_bytes.saturating_add(rows.get(seg_end).map_or(0, |r| r.len()));
             seg_end += 1;
         }
-        let chunk = text.get(byte_pos..byte_pos.saturating_add(seg_bytes)).unwrap_or("");
+        let chunk = text
+            .get(byte_pos..byte_pos.saturating_add(seg_bytes))
+            .unwrap_or("");
         if let Some(folded) = fold_offline_chunk(chunk, failed) {
             out.push_str(&folded);
             changed = true;
@@ -187,11 +197,7 @@ fn fold_offline_chunk(chunk: &str, failed: bool) -> Option<String> {
     .or(grouped)
 }
 
-fn render_offline_folded(
-    folded: &str,
-    failure: Option<&str>,
-    original: &str,
-) -> Option<String> {
+fn render_offline_folded(folded: &str, failure: Option<&str>, original: &str) -> Option<String> {
     if folded.len() > BUDGET {
         return None;
     }

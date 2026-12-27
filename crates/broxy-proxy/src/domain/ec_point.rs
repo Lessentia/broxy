@@ -29,24 +29,104 @@ struct Curve {
 const P256: Curve = Curve {
     coord_len: 32,
     bits: 256,
-    p: [0xffff_ffff_ffff_ffff, 0x0000_0000_ffff_ffff, 0, 0xffff_ffff_0000_0001, 0, 0, 0, 0, 0],
-    b: [0x3bce_3c3e_27d2_604b, 0x651d_06b0_cc53_b0f6, 0xb3eb_bd55_7698_86bc, 0x5ac6_35d8_aa3a_93e7, 0, 0, 0, 0, 0],
-    sqrt_exp: [0, 0x4000_0000, 0x4000_0000_0000_0000, 0x3fff_ffff_c000_0000, 0, 0, 0, 0, 0],
+    p: [
+        0xffff_ffff_ffff_ffff,
+        0x0000_0000_ffff_ffff,
+        0,
+        0xffff_ffff_0000_0001,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ],
+    b: [
+        0x3bce_3c3e_27d2_604b,
+        0x651d_06b0_cc53_b0f6,
+        0xb3eb_bd55_7698_86bc,
+        0x5ac6_35d8_aa3a_93e7,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ],
+    sqrt_exp: [
+        0,
+        0x4000_0000,
+        0x4000_0000_0000_0000,
+        0x3fff_ffff_c000_0000,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ],
 };
 
 const P384: Curve = Curve {
     coord_len: 48,
     bits: 384,
-    p: [0x0000_0000_ffff_ffff, 0xffff_ffff_0000_0000, 0xffff_ffff_ffff_fffe, 0xffff_ffff_ffff_ffff, 0xffff_ffff_ffff_ffff, 0xffff_ffff_ffff_ffff, 0, 0, 0],
-    b: [0x2a85_c8ed_d3ec_2aef, 0xc656_398d_8a2e_d19d, 0x0314_088f_5013_875a, 0x181d_9c6e_fe81_4112, 0x988e_056b_e3f8_2d19, 0xb331_2fa7_e23e_e7e4, 0, 0, 0],
-    sqrt_exp: [0x4000_0000, 0xbfff_ffff_c000_0000, 0xffff_ffff_ffff_ffff, 0xffff_ffff_ffff_ffff, 0xffff_ffff_ffff_ffff, 0x3fff_ffff_ffff_ffff, 0, 0, 0],
+    p: [
+        0x0000_0000_ffff_ffff,
+        0xffff_ffff_0000_0000,
+        0xffff_ffff_ffff_fffe,
+        0xffff_ffff_ffff_ffff,
+        0xffff_ffff_ffff_ffff,
+        0xffff_ffff_ffff_ffff,
+        0,
+        0,
+        0,
+    ],
+    b: [
+        0x2a85_c8ed_d3ec_2aef,
+        0xc656_398d_8a2e_d19d,
+        0x0314_088f_5013_875a,
+        0x181d_9c6e_fe81_4112,
+        0x988e_056b_e3f8_2d19,
+        0xb331_2fa7_e23e_e7e4,
+        0,
+        0,
+        0,
+    ],
+    sqrt_exp: [
+        0x4000_0000,
+        0xbfff_ffff_c000_0000,
+        0xffff_ffff_ffff_ffff,
+        0xffff_ffff_ffff_ffff,
+        0xffff_ffff_ffff_ffff,
+        0x3fff_ffff_ffff_ffff,
+        0,
+        0,
+        0,
+    ],
 };
 
 const P521: Curve = Curve {
     coord_len: 66,
     bits: 521,
-    p: [u64::MAX, u64::MAX, u64::MAX, u64::MAX, u64::MAX, u64::MAX, u64::MAX, u64::MAX, 0x1ff],
-    b: [0xef45_1fd4_6b50_3f00, 0x3573_df88_3d2c_34f1, 0x1652_c0bd_3bb1_bf07, 0x5619_3951_ec7e_937b, 0xb8b4_8991_8ef1_09e1, 0xa2da_725b_99b3_15f3, 0x929a_21a0_b685_40ee, 0x953e_b961_8e1c_9a1f, 0x51],
+    p: [
+        u64::MAX,
+        u64::MAX,
+        u64::MAX,
+        u64::MAX,
+        u64::MAX,
+        u64::MAX,
+        u64::MAX,
+        u64::MAX,
+        0x1ff,
+    ],
+    b: [
+        0xef45_1fd4_6b50_3f00,
+        0x3573_df88_3d2c_34f1,
+        0x1652_c0bd_3bb1_bf07,
+        0x5619_3951_ec7e_937b,
+        0xb8b4_8991_8ef1_09e1,
+        0xa2da_725b_99b3_15f3,
+        0x929a_21a0_b685_40ee,
+        0x953e_b961_8e1c_9a1f,
+        0x51,
+    ],
     sqrt_exp: [0, 0, 0, 0, 0, 0, 0, 0, 0x80],
 };
 
@@ -172,7 +252,9 @@ fn validate_curve_point(curve: &Curve, key_bytes: &[u8]) -> Result<(), ProxyErro
             if coords.len() != curve.coord_len * 2 {
                 return Err(crypto_error());
             }
-            let (xb, yb) = coords.split_at_checked(curve.coord_len).ok_or_else(crypto_error)?;
+            let (xb, yb) = coords
+                .split_at_checked(curve.coord_len)
+                .ok_or_else(crypto_error)?;
             let x = from_be_bytes_lt(xb, &curve.p)?;
             let y = from_be_bytes_lt(yb, &curve.p)?;
             if mul_mod(&y, &y, &curve.p, curve.bits) != curve_rhs(curve, &x) {
@@ -275,7 +357,10 @@ fn parse_ec_private_key(priv_octets: &[u8]) -> Result<P256Pkcs8Key, ProxyError> 
     };
     ec_rest
         .is_empty()
-        .then_some(P256Pkcs8Key { scalar, embedded_public })
+        .then_some(P256Pkcs8Key {
+            scalar,
+            embedded_public,
+        })
         .ok_or_else(crypto_error)
 }
 
@@ -293,7 +378,10 @@ fn validate_pkcs8_attributes(mut attrs: &[u8]) -> Result<(), ProxyError> {
         validate_set_ordering(vals)?;
         while !vals.is_empty() {
             let (_, _, next) = read_der_tlv(vals).ok_or_else(crypto_error)?;
-            let len = vals.len().checked_sub(next.len()).ok_or_else(crypto_error)?;
+            let len = vals
+                .len()
+                .checked_sub(next.len())
+                .ok_or_else(crypto_error)?;
             validate_der_tree(vals.get(..len).ok_or_else(crypto_error)?, 0)?;
             vals = next;
         }
@@ -312,7 +400,9 @@ pub(crate) fn parse_p256_pkcs8(pkcs8: &[u8]) -> Result<P256Pkcs8Key, ProxyError>
     }
     let (alg, rest) = expect_tag(rest, 0x30).ok_or_else(crypto_error)?;
     let (oid, params) = validate_algorithm_id(alg)?;
-    let (curve_oid, curve_tail) = params.and_then(|p| expect_tag(p, 0x06)).ok_or_else(crypto_error)?;
+    let (curve_oid, curve_tail) = params
+        .and_then(|p| expect_tag(p, 0x06))
+        .ok_or_else(crypto_error)?;
     if oid != EC_PUBLIC_KEY_OID || curve_oid != P256_OID || !curve_tail.is_empty() {
         return Err(crypto_error());
     }
@@ -324,7 +414,9 @@ pub(crate) fn parse_p256_pkcs8(pkcs8: &[u8]) -> Result<P256Pkcs8Key, ProxyError>
     let outer_pub = if let Some((bits, next)) = expect_tag(rest, 0x81) {
         validate_bit_string(bits)?;
         let (&unused, key_bytes) = bits.split_first().ok_or_else(crypto_error)?;
-        if unused != 0 { return Err(crypto_error()); }
+        if unused != 0 {
+            return Err(crypto_error());
+        }
         rest = next;
         Some(decompress_p256_point(key_bytes)?)
     } else {
@@ -339,5 +431,8 @@ pub(crate) fn parse_p256_pkcs8(pkcs8: &[u8]) -> Result<P256Pkcs8Key, ProxyError>
         (Some(a), _) | (None, Some(a)) => Some(a),
         (None, None) => None,
     };
-    Ok(P256Pkcs8Key { scalar: inner.scalar, embedded_public })
+    Ok(P256Pkcs8Key {
+        scalar: inner.scalar,
+        embedded_public,
+    })
 }

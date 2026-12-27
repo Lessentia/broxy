@@ -319,14 +319,21 @@ mod properties {
     #[test]
     fn policy_lock_covers_every_serialized_toggle() -> Result<(), Box<dyn std::error::Error>> {
         let owner = BroxyConfig::parse_toml("profile='strict'")?;
-        let keys: std::collections::BTreeMap<String, bool> = toml::from_str(&toml::to_string(&owner.modules)?)?;
+        let keys: std::collections::BTreeMap<String, bool> =
+            toml::from_str(&toml::to_string(&owner.modules)?)?;
         assert_eq!(keys.len(), 10);
         for (name, enabled) in keys {
             assert!(enabled);
-            let weaker = BroxyConfig::parse_toml(&format!("profile='strict'\n[modules]\n{name}=false"))?;
-            let err = owner.verify_no_downgrade(&weaker).expect_err("individual downgrade");
+            let weaker =
+                BroxyConfig::parse_toml(&format!("profile='strict'\n[modules]\n{name}=false"))?;
+            let err = owner
+                .verify_no_downgrade(&weaker)
+                .expect_err("individual downgrade");
             assert!(err.to_string().contains(&name));
-            assert_eq!(owner.merge_overlay_tightening(&weaker).modules, owner.modules);
+            assert_eq!(
+                owner.merge_overlay_tightening(&weaker).modules,
+                owner.modules
+            );
         }
         Ok(())
     }

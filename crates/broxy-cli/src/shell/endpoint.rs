@@ -1,5 +1,8 @@
 //! A command negotiates its namespace before doing work. Every request uses that same namespace.
-use std::{fmt, path::{Path, PathBuf}};
+use std::{
+    fmt,
+    path::{Path, PathBuf},
+};
 
 use broxy_proxy::{
     CaptureId, DaemonCapabilities, IpcRequest, IpcResponse, ProxyError, SessionBinding,
@@ -18,16 +21,23 @@ pub struct EndpointError {
 
 impl EndpointError {
     pub(super) fn new(reason: FailureReason, message: impl Into<String>) -> Self {
-        Self { reason, message: message.into() }
+        Self {
+            reason,
+            message: message.into(),
+        }
     }
 }
 
 impl fmt::Display for EndpointError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str(&self.message) }
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
 }
 
 impl From<EndpointError> for String {
-    fn from(error: EndpointError) -> Self { error.message }
+    fn from(error: EndpointError) -> Self {
+        error.message
+    }
 }
 
 enum Route {
@@ -98,7 +108,11 @@ impl Endpoint {
     }
 
     pub fn scan(explicit: Option<PathBuf>, rehydrate: bool) -> Result<Self, EndpointError> {
-        let access = if rehydrate { Access::Read } else { Access::Scan };
+        let access = if rehydrate {
+            Access::Read
+        } else {
+            Access::Scan
+        };
         Self::select("", explicit, access)
     }
 
@@ -110,14 +124,15 @@ impl Endpoint {
         Self::select(config, explicit, Access::Run(path))
     }
 
-    fn select(config: &str, explicit: Option<PathBuf>, access: Access) -> Result<Self, EndpointError> {
+    fn select(
+        config: &str,
+        explicit: Option<PathBuf>,
+        access: Access,
+    ) -> Result<Self, EndpointError> {
         let binding = SessionBinding::from_env()
             .map_err(|e| EndpointError::new(FailureReason::IpcError, e.to_string()))?;
         let fetch_caps = matches!(access, Access::Run(_));
-        if explicit.is_none()
-            && config.is_empty()
-            && binding == SessionBinding::Legacy
-        {
+        if explicit.is_none() && config.is_empty() && binding == SessionBinding::Legacy {
             if let Some(ws) = Workspace::automatic()
                 .map_err(|e| EndpointError::new(FailureReason::IpcError, e.to_string()))?
             {
@@ -136,11 +151,19 @@ impl Endpoint {
                 } else {
                     None
                 };
-                return Ok(Self { socket, route: Route::Workspace(lease), caps });
+                return Ok(Self {
+                    socket,
+                    route: Route::Workspace(lease),
+                    caps,
+                });
             }
             // Agent output must not silently enter a machine-wide legacy namespace.
             if crate::shell::io::agent_mode() {
-                return Ok(Self { socket: PathBuf::new(), route: Route::Offline, caps: None });
+                return Ok(Self {
+                    socket: PathBuf::new(),
+                    route: Route::Offline,
+                    caps: None,
+                });
             }
         }
         let socket = socket_path(config, explicit);
@@ -163,7 +186,11 @@ impl Endpoint {
                 }
             }
         };
-        Ok(Self { socket, route: Route::Manual(scope), caps })
+        Ok(Self {
+            socket,
+            route: Route::Manual(scope),
+            caps,
+        })
     }
 
     pub fn require_reports(&self) -> Result<(), EndpointError> {
@@ -222,10 +249,12 @@ impl Endpoint {
         }
         match &self.route {
             Route::Offline => Err(EndpointError::new(
-                FailureReason::IpcError, "offline agent needs a Git worktree or explicit session",
+                FailureReason::IpcError,
+                "offline agent needs a Git worktree or explicit session",
             )),
             Route::Workspace(None) => Err(EndpointError::new(
-                FailureReason::IpcError, "no active workspace session; run or scan again to create fresh references",
+                FailureReason::IpcError,
+                "no active workspace session; run or scan again to create fresh references",
             )),
             Route::Workspace(Some(_))
             | Route::Manual(SessionScope::DefaultLegacy | SessionScope::Scoped(_)) => {
@@ -300,7 +329,9 @@ impl Endpoint {
                 "only clean precision handles may be resolved",
             ));
         }
-        self.text(&IpcRequest::ResolveCleanHandle { handle: handle.as_str().into() })
+        self.text(&IpcRequest::ResolveCleanHandle {
+            handle: handle.as_str().into(),
+        })
     }
 }
 

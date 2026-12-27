@@ -278,11 +278,19 @@ fn matching_close(ch: char) -> Option<char> {
 }
 
 fn is_left_delim(ch: char) -> bool {
-    ch.is_whitespace() || matches!(ch, '"' | '\'' | '`' | '(' | '[' | '{' | '<' | ',' | ';' | '=' | '|')
+    ch.is_whitespace()
+        || matches!(
+            ch,
+            '"' | '\'' | '`' | '(' | '[' | '{' | '<' | ',' | ';' | '=' | '|'
+        )
 }
 
 fn is_right_delim(ch: char) -> bool {
-    ch.is_whitespace() || matches!(ch, '"' | '\'' | '`' | ')' | ']' | '}' | '>' | ',' | ';' | '|')
+    ch.is_whitespace()
+        || matches!(
+            ch,
+            '"' | '\'' | '`' | ')' | ']' | '}' | '>' | ',' | ';' | '|'
+        )
 }
 
 fn last_ident_token(text: &str) -> Option<&str> {

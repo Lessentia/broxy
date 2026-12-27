@@ -40,7 +40,10 @@ pub fn relink_markers(text: &str, anchor: TimelineAnchor, use_russian_format: bo
     let bytes = text.as_bytes();
 
     while idx < text.len() {
-        let left_ok = idx == 0 || bytes.get(idx - 1).is_none_or(|b| !b.is_ascii_alphanumeric());
+        let left_ok = idx == 0
+            || bytes
+                .get(idx - 1)
+                .is_none_or(|b| !b.is_ascii_alphanumeric());
         if left_ok
             && let Some((rel, consumed)) = try_match_marker_at(text, idx)
             && let Ok(date) = anchor.unshift(rel)
@@ -73,7 +76,9 @@ fn try_match_date_at(text: &str, idx: usize) -> Option<(ClinicalDate, usize)> {
         return None;
     }
     let candidate = slice.get(..10)?;
-    let parsed = parse_iso_date(candidate).or_else(|_| parse_ru_date(candidate)).ok()?;
+    let parsed = parse_iso_date(candidate)
+        .or_else(|_| parse_ru_date(candidate))
+        .ok()?;
     Some((parsed, 10))
 }
 

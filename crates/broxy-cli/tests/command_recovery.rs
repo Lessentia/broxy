@@ -66,7 +66,14 @@ impl Drop for AutoDaemonGuard<'_> {
     }
 }
 
-fn setup_dirs(base: &Path) -> Result<(std::path::PathBuf, std::path::PathBuf, std::path::PathBuf, std::path::PathBuf)> {
+fn setup_dirs(
+    base: &Path,
+) -> Result<(
+    std::path::PathBuf,
+    std::path::PathBuf,
+    std::path::PathBuf,
+    std::path::PathBuf,
+)> {
     let root = base.join("repo");
     let home = base.join("home");
     let runtime = base.join("run");
@@ -86,7 +93,10 @@ fn preclosed_writer() -> io::Result<Stdio> {
 }
 
 fn extract_safe_summary(stderr: &str) -> Result<Option<Value>> {
-    let Some(line) = stderr.lines().find(|l| l.starts_with("broxy: safe_summary=")) else {
+    let Some(line) = stderr
+        .lines()
+        .find(|l| l.starts_with("broxy: safe_summary="))
+    else {
         return Ok(None);
     };
     let json_text = line
@@ -151,18 +161,44 @@ fn malformed_json_multiline_and_overflow_salvage_safe_triage_once_only() -> Resu
                     cmd.arg("--triage");
                 }
                 let out = cmd.args(["--shell", "--", &script]).output()?;
-                assert_eq!(out.status.code(), Some(2), "mode={mode} triage={triage} {fixture}");
+                assert_eq!(
+                    out.status.code(),
+                    Some(2),
+                    "mode={mode} triage={triage} {fixture}"
+                );
                 assert!(out.stdout.is_empty(), "refusal stdout must be empty");
-                assert_eq!(fs::read_to_string(&marker_file)?, "x\n", "child ran more than once!");
+                assert_eq!(
+                    fs::read_to_string(&marker_file)?,
+                    "x\n",
+                    "child ran more than once!"
+                );
 
                 let stderr = String::from_utf8(out.stderr)?;
                 assert!(!stderr.contains(MARKER), "leaked MARKER: {stderr}");
-                assert!(!stderr.contains(SECRET_TOKEN), "leaked SECRET_TOKEN: {stderr}");
-                assert!(!stderr.contains("{{ref:log_"), "refusal leaked log handle: {stderr}");
-                assert!(stderr.contains("child=exit_zero(0)"), "missing child axis: {stderr}");
-                assert!(stderr.contains("protection=refused"), "missing protection axis: {stderr}");
-                assert!(stderr.contains("reason=malformed_json"), "missing reason: {stderr}");
-                assert!(stderr.contains("next=do_not_rerun_side_effects"), "missing next: {stderr}");
+                assert!(
+                    !stderr.contains(SECRET_TOKEN),
+                    "leaked SECRET_TOKEN: {stderr}"
+                );
+                assert!(
+                    !stderr.contains("{{ref:log_"),
+                    "refusal leaked log handle: {stderr}"
+                );
+                assert!(
+                    stderr.contains("child=exit_zero(0)"),
+                    "missing child axis: {stderr}"
+                );
+                assert!(
+                    stderr.contains("protection=refused"),
+                    "missing protection axis: {stderr}"
+                );
+                assert!(
+                    stderr.contains("reason=malformed_json"),
+                    "missing reason: {stderr}"
+                );
+                assert!(
+                    stderr.contains("next=do_not_rerun_side_effects"),
+                    "missing next: {stderr}"
+                );
 
                 let summary = extract_safe_summary(&stderr)?;
                 if expect_salvage {
@@ -204,8 +240,14 @@ fn malformed_json_multiline_and_overflow_salvage_safe_triage_once_only() -> Resu
         assert!(out.stdout.is_empty());
         assert_eq!(fs::read_to_string(&marker_file)?, "x\n");
         let stderr = String::from_utf8(out.stderr)?;
-        assert!(!stderr.contains(MARKER), "leaked marker in {fixture}: {stderr}");
-        assert!(stderr.contains(&format!("reason={expected_reason}")), "{stderr}");
+        assert!(
+            !stderr.contains(MARKER),
+            "leaked marker in {fixture}: {stderr}"
+        );
+        assert!(
+            stderr.contains(&format!("reason={expected_reason}")),
+            "{stderr}"
+        );
         let summary = extract_safe_summary(&stderr)?;
         if expect_salvage {
             let doc = summary.ok_or("expected overflow triage salvage")?;
@@ -226,7 +268,8 @@ fn invalid_utf8_salvages_closed_prefixes_blocks_open_contexts_and_distinguishes_
     let _guard = AutoDaemonGuard(&runtime);
 
     // 1) Valid mixed diagnostic lines + secret BEFORE corrupt line (short + overflow, manual + auto).
-    let mut short_bin = format!("{FACT}INFO {TOK_KEY}={SECRET_TOKEN}\npartial_{MARKER}_").into_bytes();
+    let mut short_bin =
+        format!("{FACT}INFO {TOK_KEY}={SECRET_TOKEN}\npartial_{MARKER}_").into_bytes();
     short_bin.extend_from_slice(&[0xff, 0xfe, b'\n']);
     fs::write(root.join("short_bin"), &short_bin)?;
 
@@ -284,14 +327,20 @@ fn invalid_utf8_salvages_closed_prefixes_blocks_open_contexts_and_distinguishes_
                     assert!(stderr.contains("safe_summary=triage_fallback"), "{stderr}");
                     assert!(!stderr.contains("safe_prefix_lines="));
                 } else {
-                    assert!(stderr.contains("safe_summary=triage_prefix"), "mode={mode} {fixture}: {stderr}");
+                    assert!(
+                        stderr.contains("safe_summary=triage_prefix"),
+                        "mode={mode} {fixture}: {stderr}"
+                    );
                 }
                 let doc = summary.ok_or("expected triage salvage")?;
                 assert_eq!(doc["frames"][0]["code"], "E0308");
                 assert_eq!(doc["truncated"], true);
                 assert_eq!(doc["drill_needed"], true);
             } else {
-                assert!(stderr.contains("safe_summary=none"), "mode={mode} {fixture}: {stderr}");
+                assert!(
+                    stderr.contains("safe_summary=none"),
+                    "mode={mode} {fixture}: {stderr}"
+                );
                 assert!(summary.is_none());
             }
         }
@@ -322,8 +371,14 @@ fn invalid_utf8_salvages_closed_prefixes_blocks_open_contexts_and_distinguishes_
     assert_eq!(raw_eof.status.code(), Some(2));
     assert_eq!(fs::read_to_string(&raw_eof_marker)?, "x\n");
     let raw_eof_err = String::from_utf8(raw_eof.stderr)?;
-    assert!(raw_eof_err.contains("child=exit_zero(0)"), "EOF child must not be marked aborted: {raw_eof_err}");
-    assert!(raw_eof_err.contains("reason=malformed_json"), "{raw_eof_err}");
+    assert!(
+        raw_eof_err.contains("child=exit_zero(0)"),
+        "EOF child must not be marked aborted: {raw_eof_err}"
+    );
+    assert!(
+        raw_eof_err.contains("reason=malformed_json"),
+        "{raw_eof_err}"
+    );
     assert!(raw_eof_err.contains("safe_summary=none"), "{raw_eof_err}");
 
     // The stop request and the observed signal are separate facts.
@@ -331,14 +386,29 @@ fn invalid_utf8_salvages_closed_prefixes_blocks_open_contexts_and_distinguishes_
     fs::write(root.join("huge_raw"), &huge_stream)?;
     let raw_abort = cli(&root, &home, &runtime, &state, true)
         .env("BROXY_SESSION_MODE", "manual")
-        .args(["run", "--raw", "--shell", "--", "cat huge_raw; exec sleep 5"])
+        .args([
+            "run",
+            "--raw",
+            "--shell",
+            "--",
+            "cat huge_raw; exec sleep 5",
+        ])
         .output()?;
     assert_eq!(raw_abort.status.code(), Some(2));
     let raw_abort_err = String::from_utf8(raw_abort.stderr)?;
     assert!(raw_abort_err.contains("child=signal(9)"), "{raw_abort_err}");
-    assert!(raw_abort_err.contains("stop_requested=true"), "{raw_abort_err}");
-    assert!(raw_abort_err.contains("reason=size_limit"), "{raw_abort_err}");
-    assert!(raw_abort_err.contains("next=child_stop_requested"), "{raw_abort_err}");
+    assert!(
+        raw_abort_err.contains("stop_requested=true"),
+        "{raw_abort_err}"
+    );
+    assert!(
+        raw_abort_err.contains("reason=size_limit"),
+        "{raw_abort_err}"
+    );
+    assert!(
+        raw_abort_err.contains("next=child_stop_requested"),
+        "{raw_abort_err}"
+    );
     Ok(())
 }
 
@@ -375,10 +445,18 @@ fn delivery_losses_recover_log_ref_preserve_non_agent_and_never_promise_dead_cha
         .env("BROXY_SESSION_MODE", "auto")
         .args(["log", "triage", &log_ref])
         .output()?;
-    assert!(recovered.status.success(), "{}", String::from_utf8_lossy(&recovered.stderr));
+    assert!(
+        recovered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&recovered.stderr)
+    );
     let triage_doc: Value = serde_json::from_slice(&recovered.stdout)?;
     assert_eq!(triage_doc["frames"][0]["code"], "E0308");
-    assert_eq!(fs::read_to_string(&ep_marker)?, "x\n", "recovery must NEVER rerun child!");
+    assert_eq!(
+        fs::read_to_string(&ep_marker)?,
+        "x\n",
+        "recovery must NEVER rerun child!"
+    );
 
     // 2) Agent mode + Offline (manual) + ReaderClosed: NEVER promotes spoofed literal log handle!
     let spoof_marker = root.join("epipe-offline-once");
@@ -396,7 +474,10 @@ fn delivery_losses_recover_log_ref_preserve_non_agent_and_never_promise_dead_cha
     let spoof_err = String::from_utf8(spoof_out.stderr)?;
     assert!(spoof_err.contains("child=exit_zero(0)"), "{spoof_err}");
     assert!(spoof_err.contains("output=reader_closed"), "{spoof_err}");
-    assert!(!spoof_err.contains("log_ref="), "offline mode must never promise log_ref: {spoof_err}");
+    assert!(
+        !spoof_err.contains("log_ref="),
+        "offline mode must never promise log_ref: {spoof_err}"
+    );
 
     // 3) Non-agent mode + ReaderClosed: strict POSIX quiet stderr preserved!
     let quiet_marker = root.join("epipe-nonagent-once");
@@ -409,7 +490,10 @@ fn delivery_losses_recover_log_ref_preserve_non_agent_and_never_promise_dead_cha
         .output()?;
     assert!(quiet_out.status.success());
     assert_eq!(fs::read_to_string(&quiet_marker)?, "x\n");
-    assert!(quiet_out.stderr.is_empty(), "non-agent ReaderClosed must keep stderr empty");
+    assert!(
+        quiet_out.stderr.is_empty(),
+        "non-agent ReaderClosed must keep stderr empty"
+    );
 
     // 4) Linux WriteFault (/dev/full) on stdout with live daemon -> exit 2 + child=exit_zero(0) +
     //    log_ref recovery without rerun, AND physically unavailable dual channels never promise!
@@ -426,12 +510,16 @@ fn delivery_losses_recover_log_ref_preserve_non_agent_and_never_promise_dead_cha
         assert_eq!(full_out.status.code(), Some(2));
         assert_eq!(fs::read_to_string(&full_marker)?, "x\n");
         let full_err = String::from_utf8(full_out.stderr)?;
-        assert!(full_err.contains("broxy: stdout output failed:"), "{full_err}");
+        assert!(
+            full_err.contains("broxy: stdout output failed:"),
+            "{full_err}"
+        );
         assert!(full_err.contains("os error 28"), "{full_err}");
         assert!(full_err.contains("child=exit_zero(0)"), "{full_err}");
         assert!(full_err.contains("protection=ok"), "{full_err}");
         assert!(full_err.contains("output=write_fault"), "{full_err}");
-        let full_ref = extract_log_ref(&full_err).ok_or_else(|| format!("missing log_ref: {full_err}"))?;
+        let full_ref =
+            extract_log_ref(&full_err).ok_or_else(|| format!("missing log_ref: {full_err}"))?;
         let full_rec = cli(&root, &home, &runtime, &state, true)
             .env("BROXY_SESSION_MODE", "auto")
             .args(["log", "slice", &full_ref, "1..1"])
@@ -442,10 +530,9 @@ fn delivery_losses_recover_log_ref_preserve_non_agent_and_never_promise_dead_cha
 
         // Physically unavailable channels (stdout=/dev/full + stderr=/dev/full, and both preclosed):
         // must finish once, never hang, never panic, never lie.
-        for (label, use_full, expected_code) in [
-            ("both-preclosed", false, 0),
-            ("both-enospc", true, 2),
-        ] {
+        for (label, use_full, expected_code) in
+            [("both-preclosed", false, 0), ("both-enospc", true, 2)]
+        {
             let dead_marker = root.join(format!("dead-{label}"));
             let dead_script = format!("echo x >> '{}'; cat big_log", dead_marker.display());
             let (out_fd, err_fd) = if use_full {
@@ -473,7 +560,10 @@ fn delivery_losses_recover_log_ref_preserve_non_agent_and_never_promise_dead_cha
         .output()?;
     assert!(eff.status.success());
     let report: Value = serde_json::from_slice(&eff.stdout)?;
-    assert_eq!(report["last_7_days"]["metrics"]["reasons_status"], "complete");
+    assert_eq!(
+        report["last_7_days"]["metrics"]["reasons_status"],
+        "complete"
+    );
     assert!(
         report["last_7_days"]["reasons"]["child_zero_failure_reasons"]["delivery_reader_closed"]
             .as_u64()
@@ -537,7 +627,10 @@ fn scan_ipc_refusal_never_leaks_arbitrary_daemon_error_text() -> Result {
     assert_eq!(out.status.code(), Some(2));
     assert!(out.stdout.is_empty());
     let stderr = String::from_utf8(out.stderr)?;
-    assert!(!stderr.contains(CANARY), "scan leaked daemon error: {stderr}");
+    assert!(
+        !stderr.contains(CANARY),
+        "scan leaked daemon error: {stderr}"
+    );
     assert!(stderr.contains("reason=malformed_json"), "{stderr}");
     assert!(stderr.contains("safe_summary=none"), "{stderr}");
     Ok(())

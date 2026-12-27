@@ -25,7 +25,9 @@ fn decode_u32_non_neg(bytes: &[u8]) -> Result<u32, ProxyError> {
     validate_non_negative_integer(bytes)?;
     bytes
         .iter()
-        .try_fold(0u32, |acc, &b| acc.checked_mul(256)?.checked_add(u32::from(b)))
+        .try_fold(0u32, |acc, &b| {
+            acc.checked_mul(256)?.checked_add(u32::from(b))
+        })
         .ok_or_else(crypto_error)
 }
 
@@ -67,7 +69,12 @@ fn validate_personal_name(mut bytes: &[u8], teletex: bool) -> Result<(), ProxyEr
     bytes.is_empty().then_some(()).ok_or_else(crypto_error)
 }
 
-fn validate_string_seq(mut seq: &[u8], expected_tag: u8, max_items: usize, max_len: usize) -> Result<(), ProxyError> {
+fn validate_string_seq(
+    mut seq: &[u8],
+    expected_tag: u8,
+    max_items: usize,
+    max_len: usize,
+) -> Result<(), ProxyError> {
     let mut count: usize = 0;
     while !seq.is_empty() {
         let (item, rest) = expect_tag(seq, expected_tag).ok_or_else(crypto_error)?;
@@ -79,7 +86,10 @@ fn validate_string_seq(mut seq: &[u8], expected_tag: u8, max_items: usize, max_l
         count += 1;
         seq = rest;
     }
-    (1..=max_items).contains(&count).then_some(()).ok_or_else(crypto_error)
+    (1..=max_items)
+        .contains(&count)
+        .then_some(())
+        .ok_or_else(crypto_error)
 }
 
 fn validate_dda_seq(mut dda: &[u8], str_tag: u8) -> Result<(), ProxyError> {
@@ -101,7 +111,10 @@ fn validate_dda_seq(mut dda: &[u8], str_tag: u8) -> Result<(), ProxyError> {
         count += 1;
         dda = tail_dda;
     }
-    (1..=4).contains(&count).then_some(()).ok_or_else(crypto_error)
+    (1..=4)
+        .contains(&count)
+        .then_some(())
+        .ok_or_else(crypto_error)
 }
 
 fn validate_pds_parameter(mut set_bytes: &[u8]) -> Result<(), ProxyError> {

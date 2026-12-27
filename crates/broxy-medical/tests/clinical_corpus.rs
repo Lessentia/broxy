@@ -39,7 +39,11 @@ fn scrubs_1c_medicine_json_and_preserves_clinical_signals() -> TestResult {
     let report = scrub_clinical_json(raw, anchor_2026_02_03()?)?;
 
     assert_eq!(report.age, Some(AgeBucket::Years(42)));
-    assert!(report.preservation.is_fully_preserved(), "missing: {:?}", report.preservation);
+    assert!(
+        report.preservation.is_fully_preserved(),
+        "missing: {:?}",
+        report.preservation
+    );
     assert!(report.scrubbed.contains("J18.9"));
     assert!(report.scrubbed.contains("I10"));
     assert!(report.scrubbed.contains("500 мг"));
@@ -68,7 +72,11 @@ fn scrubs_1c_medicine_json_and_preserves_clinical_signals() -> TestResult {
         "2026-02-05",
         "2026-02-10",
     ] {
-        assert!(!report.scrubbed.contains(forbidden), "leaked `{forbidden}` in {}", report.scrubbed);
+        assert!(
+            !report.scrubbed.contains(forbidden),
+            "leaked `{forbidden}` in {}",
+            report.scrubbed
+        );
     }
     assert_eq!(report.risk.decision, QuasiIdDecision::Low);
     Ok(())
@@ -155,22 +163,39 @@ fn scrubs_semd_cda_xml_headers_while_preserving_body_and_shifting_times() -> Tes
 
     let report = scrub_semd_xml(xml, anchor_2026_02_03()?)?;
 
-    assert!(report.preservation.is_fully_preserved(), "missing: {:?}", report.preservation);
+    assert!(
+        report.preservation.is_fully_preserved(),
+        "missing: {:?}",
+        report.preservation
+    );
     assert!(report.scrubbed.contains("effectiveTime value=\"T+2d\""));
     assert!(report.scrubbed.contains("E11.9"));
     assert!(report.scrubbed.contains("1000 мг"));
     assert!(report.scrubbed.contains("CRP 84"));
     assert!(report.scrubbed.contains("SpO2 97%"));
 
-    for forbidden in ["recordTarget", "Иванов", "123-456-789 01", "Ковалёва", "Поликлиника №7", "Орлов", "20260205"] {
-        assert!(!report.scrubbed.contains(forbidden), "leaked `{forbidden}` in {}", report.scrubbed);
+    for forbidden in [
+        "recordTarget",
+        "Иванов",
+        "123-456-789 01",
+        "Ковалёва",
+        "Поликлиника №7",
+        "Орлов",
+        "20260205",
+    ] {
+        assert!(
+            !report.scrubbed.contains(forbidden),
+            "leaked `{forbidden}` in {}",
+            report.scrubbed
+        );
     }
     Ok(())
 }
 
 #[test]
 fn rejects_malformed_unclosed_semd_header_fail_closed() -> TestResult {
-    let broken = "<ClinicalDocument><recordTarget><patientRole><name>Иванов</name></ClinicalDocument>";
+    let broken =
+        "<ClinicalDocument><recordTarget><patientRole><name>Иванов</name></ClinicalDocument>";
     let err = scrub_semd_xml(broken, anchor_2026_02_03()?);
     assert!(matches!(err, Err(MedicalError::MalformedXml(_))));
     Ok(())
@@ -196,7 +221,11 @@ fn scrubs_messy_russian_anamnesis_and_relinks_draft_dates() -> TestResult {
     let report = scrub_clinical_text(note, anchor);
 
     assert_eq!(report.age, Some(AgeBucket::Years(42)));
-    assert!(report.preservation.is_fully_preserved(), "missing: {:?}", report.preservation);
+    assert!(
+        report.preservation.is_fully_preserved(),
+        "missing: {:?}",
+        report.preservation
+    );
     assert!(report.scrubbed.contains("Age: 42y"));
     assert!(report.scrubbed.contains("T-14d"));
     assert!(report.scrubbed.contains("T+0d"));
@@ -222,7 +251,11 @@ fn scrubs_messy_russian_anamnesis_and_relinks_draft_dates() -> TestResult {
         "05.02.2026",
         "10.02.2026",
     ] {
-        assert!(!report.scrubbed.contains(forbidden), "leaked `{forbidden}` in {}", report.scrubbed);
+        assert!(
+            !report.scrubbed.contains(forbidden),
+            "leaked `{forbidden}` in {}",
+            report.scrubbed
+        );
     }
 
     let model_draft = "Черновик (проверить врачу): повторить CRP (как на T+2d) и оценить КТ от T+7d; старт жалоб T-14d.";
@@ -249,13 +282,19 @@ fn formats_dense_lab_trajectory_digest_with_high_reduction() -> TestResult {
     let digest = digest_from_json(raw_1c_labs, anchor_2026_02_03()?)?;
 
     assert!(
-        digest.text.contains("CRP (mg/L): T+0d 12↑ -> T+2d 84↑↑ -> T+5d 31↑"),
+        digest
+            .text
+            .contains("CRP (mg/L): T+0d 12↑ -> T+2d 84↑↑ -> T+5d 31↑"),
         "unexpected digest:\n{}",
         digest.text
     );
     assert!(digest.text.contains("Hb (g/L): T+2d 98↓"));
     assert!(digest.text.contains("WBC (10^9/L): T+5d 8.4N"));
-    assert!(digest.reduction_percent >= 75.0, "expected >=75% reduction, got {}", digest.reduction_percent);
+    assert!(
+        digest.reduction_percent >= 75.0,
+        "expected >=75% reduction, got {}",
+        digest.reduction_percent
+    );
     Ok(())
 }
 

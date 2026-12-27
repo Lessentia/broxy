@@ -145,8 +145,7 @@ pub(super) fn has_duplicate_role_key(
     role: FieldRole,
 ) -> bool {
     members.iter().any(|m| {
-        classify_field_role(&m.key) == role
-            && counts.get(m.key.as_str()).copied().unwrap_or(0) > 1
+        classify_field_role(&m.key) == role && counts.get(m.key.as_str()).copied().unwrap_or(0) > 1
     })
 }
 

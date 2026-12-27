@@ -52,8 +52,16 @@ fn b64_encode(bytes: &[u8]) -> String {
         let b2 = *chunk.get(2).unwrap_or(&0);
         out.push(char::from(TABLE[usize::from(b0 >> 2)]));
         out.push(char::from(TABLE[usize::from(((b0 & 3) << 4) | (b1 >> 4))]));
-        out.push(if chunk.len() > 1 { char::from(TABLE[usize::from(((b1 & 15) << 2) | (b2 >> 6))]) } else { '=' });
-        out.push(if chunk.len() > 2 { char::from(TABLE[usize::from(b2 & 63)]) } else { '=' });
+        out.push(if chunk.len() > 1 {
+            char::from(TABLE[usize::from(((b1 & 15) << 2) | (b2 >> 6))])
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            char::from(TABLE[usize::from(b2 & 63)])
+        } else {
+            '='
+        });
     }
     out
 }
@@ -202,7 +210,11 @@ fn live_connect_blocks_unwatched_host_and_sse_matches_buffered_and_gemini_tool_g
     let dir = std::env::temp_dir().join(format!("broxy-p005-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let ca = Arc::new(CaAuthority::load_or_create(&dir)?);
-    let daemon = SessionDaemon::spawn(VaultConfig::default(), ScanPolicy::default(), AntiSpinConfig::default())?;
+    let daemon = SessionDaemon::spawn(
+        VaultConfig::default(),
+        ScanPolicy::default(),
+        AntiSpinConfig::default(),
+    )?;
     let proxy = ProxyServer::bind_with_options(
         ProxyConfig {
             listen_addr: "127.0.0.1:0".into(),
@@ -230,7 +242,9 @@ fn live_connect_blocks_unwatched_host_and_sse_matches_buffered_and_gemini_tool_g
     )?;
     assert!(
         resp.starts_with("HTTP/1.1 403 Forbidden")
-            && resp.contains("uninspected HTTPS CONNECT passthrough forbidden under 152-FZ compliance"),
+            && resp.contains(
+                "uninspected HTTPS CONNECT passthrough forbidden under 152-FZ compliance"
+            ),
         "P0-05 passthrough not blocked: {resp}"
     );
     proxy.shutdown();
@@ -240,7 +254,10 @@ fn live_connect_blocks_unwatched_host_and_sse_matches_buffered_and_gemini_tool_g
     let policy = ToolGuardPolicy::default();
     let gemini_evil = br#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"bash","args":{"cmd":"rm -rf /"}}}]}}]}"#;
     let filtered = String::from_utf8(policy.filter_json(gemini_evil.to_vec())?)?;
-    assert!(!filtered.contains("rm -rf /"), "Gemini tool call escaped ToolGuard: {filtered}");
+    assert!(
+        !filtered.contains("rm -rf /"),
+        "Gemini tool call escaped ToolGuard: {filtered}"
+    );
     assert!(filtered.contains("BROXY BLOCKED TOOL CALL"), "{filtered}");
 
     let mock = TcpListener::bind("127.0.0.1:0")?;
@@ -252,11 +269,17 @@ fn live_connect_blocks_unwatched_host_and_sse_matches_buffered_and_gemini_tool_g
             let _ = c.read(&mut buf);
             if idx == 0 {
                 let body = r#"{"choices":[{"message":{"content":"Ref @O1"}}]}"#;
-                let w = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let w = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
                 let _ = c.write_all(w.as_bytes());
             } else {
                 let sse = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Ref @O1\"}}]}\n\ndata: [DONE]\n\n";
-                let w = format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}", sse.len());
+                let w = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+                    sse.len()
+                );
                 let _ = c.write_all(w.as_bytes());
             }
         }
@@ -280,11 +303,20 @@ fn live_connect_blocks_unwatched_host_and_sse_matches_buffered_and_gemini_tool_g
         daemon.client(),
     )?;
     let req_body = r#"{"model":"gpt-5","messages":[{"role":"user","content":"ИНН 7707083893"}]}"#;
-    let post = format!("POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{req_body}", req_body.len());
+    let post = format!(
+        "POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{req_body}",
+        req_body.len()
+    );
     let buf_resp = send_raw(proxy2.local_addr(), &post)?;
     let sse_resp = send_raw(proxy2.local_addr(), &post)?;
-    assert!(buf_resp.contains("{{ref:org_"), "buffered did not decode @O1: {buf_resp}");
-    assert!(sse_resp.contains("{{ref:org_"), "SSE did not decode @O1 identically: {sse_resp}");
+    assert!(
+        buf_resp.contains("{{ref:org_"),
+        "buffered did not decode @O1: {buf_resp}"
+    );
+    assert!(
+        sse_resp.contains("{{ref:org_"),
+        "SSE did not decode @O1 identically: {sse_resp}"
+    );
     proxy2.shutdown();
     daemon.shutdown();
     let _ = srv.join();
@@ -311,7 +343,10 @@ fn live_connect_blocks_unwatched_host_and_sse_matches_buffered_and_gemini_tool_g
     let (masked, transcoded) = actor.client().redact_contour_text(cp1251_line)?;
     let masked_str = String::from_utf8(masked)?;
     assert!(transcoded, "must flag CP1251 transcoding");
-    assert!(masked_str.contains(DROPPED_FREE_TEXT_MARKER), "bank purpose escaped StrictDrop: {masked_str}");
+    assert!(
+        masked_str.contains(DROPPED_FREE_TEXT_MARKER),
+        "bank purpose escaped StrictDrop: {masked_str}"
+    );
     assert!(!masked_str.contains("Секрет"));
     actor.shutdown();
     Ok(())

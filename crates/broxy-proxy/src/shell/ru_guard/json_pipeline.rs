@@ -14,9 +14,7 @@ use crate::domain::error::ProxyError;
 use crate::domain::ru_guard::is_free_text_danger_key;
 use crate::domain::visual_proto::VisualReplyContext;
 
-use super::envelope_walk::{
-    current_utc_audit_day, inject_cached_primer, parse_unique_json_value,
-};
+use super::envelope_walk::{current_utc_audit_day, inject_cached_primer, parse_unique_json_value};
 use super::pipeline::{ActorState, RedactSurface};
 use super::visual_policy::{
     MAX_EMBEDDED_JSON_DEPTH, detect_embedded_attachment, detect_unapproved_attachment,
@@ -38,14 +36,21 @@ impl ActorState {
         if matches!(surface, RedactSurface::CloudEgress) {
             if let Some(approved) = pre_approved {
                 if let Some(reason) = detect_unapproved_attachment(&value, &approved) {
-                    return Err(ProxyError::InvalidHttp(format!("UNSUPPORTED_MEDIA:{reason}")));
+                    return Err(ProxyError::InvalidHttp(format!(
+                        "UNSUPPORTED_MEDIA:{reason}"
+                    )));
                 }
                 approved_visual = approved;
             } else if let Some(visual_sock) = self.cfg.visual_socket.clone() {
-                (approved_visual, visual_ctx) =
-                    sanitize_json_visual_attachments(self.cfg.visual_timeout_ms, &visual_sock, &mut value)?;
+                (approved_visual, visual_ctx) = sanitize_json_visual_attachments(
+                    self.cfg.visual_timeout_ms,
+                    &visual_sock,
+                    &mut value,
+                )?;
             } else if let Some(reason) = detect_embedded_attachment(&value) {
-                return Err(ProxyError::InvalidHttp(format!("UNSUPPORTED_MEDIA:{reason}")));
+                return Err(ProxyError::InvalidHttp(format!(
+                    "UNSUPPORTED_MEDIA:{reason}"
+                )));
             }
         }
         if self.cfg.clinical_mode.is_on() {
@@ -278,7 +283,9 @@ impl ActorState {
             if matches!(surface, RedactSurface::CloudEgress)
                 && let Some(reason) = detect_embedded_attachment(&nested)
             {
-                return Err(ProxyError::InvalidHttp(format!("UNSUPPORTED_MEDIA:{reason}")));
+                return Err(ProxyError::InvalidHttp(format!(
+                    "UNSUPPORTED_MEDIA:{reason}"
+                )));
             }
             let no_visual = HashSet::new();
             let walked = self.walk_json_value(&nested, None, surface, depth + 1, &no_visual)?;

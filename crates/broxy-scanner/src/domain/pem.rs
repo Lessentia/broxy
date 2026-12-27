@@ -3,8 +3,14 @@ pub(super) const BEGIN: &str = "-----BEGIN ";
 const DASHES: &str = "-----";
 
 pub(super) enum Header {
-    Partial { start: usize },
-    Confirmed { start: usize, body: usize, footer: String },
+    Partial {
+        start: usize,
+    },
+    Confirmed {
+        start: usize,
+        body: usize,
+        footer: String,
+    },
 }
 
 pub(super) fn header_from(text: &str, mut cursor: usize) -> Option<Header> {
@@ -17,7 +23,9 @@ pub(super) fn header_from(text: &str, mut cursor: usize) -> Option<Header> {
             let name = &window[..dash];
             if name.contains("PRIVATE KEY") && !name.contains(['\n', '\r']) {
                 return Some(Header::Confirmed {
-                    start, body: label + dash + DASHES.len(), footer: format!("-----END {name}-----"),
+                    start,
+                    body: label + dash + DASHES.len(),
+                    footer: format!("-----END {name}-----"),
                 });
             }
             cursor = label + dash;
@@ -34,7 +42,9 @@ pub(super) fn open_header(text: &str) -> Option<Header> {
     let mut cursor = 0;
     loop {
         let header = header_from(text, cursor)?;
-        if let Header::Confirmed { body, ref footer, .. } = header
+        if let Header::Confirmed {
+            body, ref footer, ..
+        } = header
             && let Some(end) = text[body..].find(footer)
         {
             cursor = body + end + footer.len();

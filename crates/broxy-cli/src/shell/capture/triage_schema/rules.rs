@@ -4,8 +4,8 @@ use broxy_proxy::shell::redaction::Surface;
 use broxy_scanner::ScanPolicy;
 use broxy_vault::{MonotonicClock, Vault, VaultConfig};
 
-use super::FrameCategory;
 use super::super::stream::scanner_engine;
+use super::FrameCategory;
 
 const MAX_EXCERPT_BYTES: usize = 160;
 
@@ -151,6 +151,12 @@ fn is_clean_excerpt(text: &str, scan_excerpts: bool) -> bool {
     };
     let clock = MonotonicClock::new();
     Surface::Local
-        .content(engine, &ScanPolicy::default(), &mut vault, text, clock.now_ms())
+        .content(
+            engine,
+            &ScanPolicy::default(),
+            &mut vault,
+            text,
+            clock.now_ms(),
+        )
         .is_ok_and(|redacted| redacted == text)
 }

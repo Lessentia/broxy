@@ -97,7 +97,10 @@ fn presented_wire_compatibility_both_directions_and_strict_deserialization()
     let null_ref: IpcResponse = serde_json::from_str(
         r#"{"status":"presented","text":"ok\n","notice":null,"log_ref":null}"#,
     )?;
-    assert!(matches!(null_ref, IpcResponse::Presented { log_ref: None, .. }));
+    assert!(matches!(
+        null_ref,
+        IpcResponse::Presented { log_ref: None, .. }
+    ));
 
     // 6) Negative wire tests: non-log, passported, non-canonical, or malformed values MUST fail closed.
     let bad_refs = [
@@ -111,9 +114,13 @@ fn presented_wire_compatibility_both_directions_and_strict_deserialization()
         "12345".to_owned(),
     ];
     for raw_ref in bad_refs {
-        let bad = format!(r#"{{"status":"presented","text":"ok","notice":null,"log_ref":{raw_ref}}}"#);
+        let bad =
+            format!(r#"{{"status":"presented","text":"ok","notice":null,"log_ref":{raw_ref}}}"#);
         let parsed = serde_json::from_str::<IpcResponse>(&bad);
-        assert!(parsed.is_err(), "invalid wire log_ref must be rejected: {bad}");
+        assert!(
+            parsed.is_err(),
+            "invalid wire log_ref must be rejected: {bad}"
+        );
     }
     Ok(())
 }
@@ -229,7 +236,10 @@ fn session_daemon_returns_proven_log_ref_for_short_and_spoofed_outputs_and_none_
     else {
         return Err("expected Presented".into());
     };
-    assert!(unstored_ref.is_none(), "store_log=false must return log_ref=None");
+    assert!(
+        unstored_ref.is_none(),
+        "store_log=false must return log_ref=None"
+    );
 
     // 3) CaptureFinish obeys the exact same store_log contract.
     for store_log in [true, false] {
@@ -256,7 +266,10 @@ fn session_daemon_returns_proven_log_ref_for_short_and_spoofed_outputs_and_none_
             let cap_ref = log_ref.ok_or("CaptureFinish(store_log=true) must return log_ref")?;
             assert_ne!(cap_ref.as_str(), SPOOFED);
         } else {
-            assert!(log_ref.is_none(), "CaptureFinish(store_log=false) must return None");
+            assert!(
+                log_ref.is_none(),
+                "CaptureFinish(store_log=false) must return None"
+            );
         }
     }
 

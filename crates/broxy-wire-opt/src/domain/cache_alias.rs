@@ -61,7 +61,8 @@ impl AppendOnlyAliaser {
         *counter = next;
         let token = MicroToken::new(kind, next)?;
         self.by_canonical.insert(key, token.clone());
-        self.by_token.insert(token.as_str().to_string(), target.clone());
+        self.by_token
+            .insert(token.as_str().to_string(), target.clone());
         self.ledger.push(AliasBinding {
             token: token.clone(),
             target: target.clone(),
@@ -134,7 +135,10 @@ impl AppendOnlyAliaser {
         let mut i = 0usize;
         while i < bytes.len() {
             if bytes.get(i) != Some(&b'@') {
-                let ch_len = text.get(i..).and_then(|s| s.chars().next()).map_or(1, char::len_utf8);
+                let ch_len = text
+                    .get(i..)
+                    .and_then(|s| s.chars().next())
+                    .map_or(1, char::len_utf8);
                 if let Some(s) = text.get(i..i + ch_len) {
                     out.push_str(s);
                 }

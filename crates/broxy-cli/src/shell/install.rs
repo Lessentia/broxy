@@ -216,7 +216,9 @@ fn run_locked(
                 let _missing = plan_directories(target, &plan)?;
                 if r.phase != Phase::Complete || r.pending.is_some() || r.ca_stage.is_some() {
                     verify_for_uninstall(target, &r)?;
-                    return Err("interrupted install: uninstall recorded artifacts before retrying".into());
+                    return Err(
+                        "interrupted install: uninstall recorded artifacts before retrying".into(),
+                    );
                 }
                 validate_existing_install(target, &plan, &journal.lock, &r)?;
                 terminal.out_line(format_args!("Existing installation verified."));
@@ -260,7 +262,11 @@ fn read_receipt(path: &Path) -> Outcome<Option<Receipt>> {
     if receipt.broxy_receipt != default_receipt_magic() {
         return Err(format!("unsupported receipt version {}", receipt.broxy_receipt).into());
     }
-    if receipt.journal_slot.as_deref().is_some_and(|s| !valid_journal_slot(s)) {
+    if receipt
+        .journal_slot
+        .as_deref()
+        .is_some_and(|s| !valid_journal_slot(s))
+    {
         return Err("invalid pending receipt slot".into());
     }
     receipt.journal = Some(InstalledFile::observed(&meta, &data));

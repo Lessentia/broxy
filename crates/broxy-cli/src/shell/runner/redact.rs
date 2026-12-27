@@ -45,7 +45,9 @@ pub(crate) fn classify_proxy_error(error: &ProxyError) -> FailureReason {
     }
 }
 
-fn prepare_local(input_len: usize) -> Result<(MonotonicClock, ScannerEngine, Vault), LocalRedactError> {
+fn prepare_local(
+    input_len: usize,
+) -> Result<(MonotonicClock, ScannerEngine, Vault), LocalRedactError> {
     let clock = MonotonicClock::new();
     // Build the full DFA only when one local scan can repay the construction cost.
     let engine = if input_len <= 512 * 1024 {

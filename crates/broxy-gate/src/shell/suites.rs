@@ -114,7 +114,9 @@ fn check_inventory_completeness(
         }
     }
     if !missing_required.is_empty() {
-        return Err(format!("missing required workspace test targets: {missing_required:?}").into());
+        return Err(
+            format!("missing required workspace test targets: {missing_required:?}").into(),
+        );
     }
     let uncovered: Vec<String> = scoped
         .iter()
@@ -269,7 +271,11 @@ mod tests {
     #[test]
     fn every_integration_target_runs_in_full() -> Result<()> {
         // A filtered witness alone must not stand in for an entire test binary.
-        assert!(!inventory::runs_in_layer('E', "broxy-ast", "git_armored_lock"));
+        assert!(!inventory::runs_in_layer(
+            'E',
+            "broxy-ast",
+            "git_armored_lock"
+        ));
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let target = std::env::var_os("CARGO_TARGET_DIR")
             .map_or_else(|| root.join("target"), std::path::PathBuf::from);
@@ -284,7 +290,10 @@ mod tests {
             })
             .map(|(pkg, target)| format!("{pkg}/{target}"))
             .collect();
-        assert!(omitted.is_empty(), "unassigned integration tests: {omitted:?}");
+        assert!(
+            omitted.is_empty(),
+            "unassigned integration tests: {omitted:?}"
+        );
         Ok(())
     }
     #[test]

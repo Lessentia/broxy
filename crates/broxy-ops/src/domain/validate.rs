@@ -14,16 +14,36 @@ impl<'de> Deserialize<'de> for SyntaxCheck {
 }
 impl<'de> Visitor<'de> for SyntaxVisitor {
     type Value = SyntaxCheck;
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("structured value") }
-    fn visit_bool<E>(self, _: bool) -> Result<SyntaxCheck, E> { Ok(SyntaxCheck) }
-    fn visit_i64<E>(self, _: i64) -> Result<SyntaxCheck, E> { Ok(SyntaxCheck) }
-    fn visit_u64<E>(self, _: u64) -> Result<SyntaxCheck, E> { Ok(SyntaxCheck) }
-    fn visit_f64<E>(self, _: f64) -> Result<SyntaxCheck, E> { Ok(SyntaxCheck) }
-    fn visit_str<E>(self, _: &str) -> Result<SyntaxCheck, E> { Ok(SyntaxCheck) }
-    fn visit_bytes<E>(self, _: &[u8]) -> Result<SyntaxCheck, E> { Ok(SyntaxCheck) }
-    fn visit_unit<E>(self) -> Result<SyntaxCheck, E> { Ok(SyntaxCheck) }
-    fn visit_none<E>(self) -> Result<SyntaxCheck, E> { Ok(SyntaxCheck) }
-    fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<SyntaxCheck, D::Error> { SyntaxCheck::deserialize(d) }
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("structured value")
+    }
+    fn visit_bool<E>(self, _: bool) -> Result<SyntaxCheck, E> {
+        Ok(SyntaxCheck)
+    }
+    fn visit_i64<E>(self, _: i64) -> Result<SyntaxCheck, E> {
+        Ok(SyntaxCheck)
+    }
+    fn visit_u64<E>(self, _: u64) -> Result<SyntaxCheck, E> {
+        Ok(SyntaxCheck)
+    }
+    fn visit_f64<E>(self, _: f64) -> Result<SyntaxCheck, E> {
+        Ok(SyntaxCheck)
+    }
+    fn visit_str<E>(self, _: &str) -> Result<SyntaxCheck, E> {
+        Ok(SyntaxCheck)
+    }
+    fn visit_bytes<E>(self, _: &[u8]) -> Result<SyntaxCheck, E> {
+        Ok(SyntaxCheck)
+    }
+    fn visit_unit<E>(self) -> Result<SyntaxCheck, E> {
+        Ok(SyntaxCheck)
+    }
+    fn visit_none<E>(self) -> Result<SyntaxCheck, E> {
+        Ok(SyntaxCheck)
+    }
+    fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<SyntaxCheck, D::Error> {
+        SyntaxCheck::deserialize(d)
+    }
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<SyntaxCheck, A::Error> {
         while seq.next_element::<SyntaxCheck>()?.is_some() {}
         Ok(SyntaxCheck)
@@ -76,11 +96,11 @@ impl ValidationReport {
 #[must_use]
 pub fn validate_syntax(format: FormatKind, input: &str) -> ValidationReport {
     let check = match format {
-        FormatKind::Json => serde_json::from_str::<SyntaxCheck>(
-            input.strip_prefix('\u{feff}').unwrap_or(input),
-        )
-        .map(|_| ())
-        .map_err(|err| err.to_string()),
+        FormatKind::Json => {
+            serde_json::from_str::<SyntaxCheck>(input.strip_prefix('\u{feff}').unwrap_or(input))
+                .map(|_| ())
+                .map_err(|err| err.to_string())
+        }
         FormatKind::Toml => toml::from_str::<SyntaxCheck>(input)
             .map(|_| ())
             .map_err(|err| err.to_string()),

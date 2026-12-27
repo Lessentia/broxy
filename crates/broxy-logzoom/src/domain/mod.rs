@@ -3,11 +3,11 @@
 pub mod ansi;
 pub mod command;
 mod diagnostics;
-mod progress;
-mod sections;
 pub mod digest;
 pub mod error;
 pub mod json;
+mod progress;
+mod sections;
 pub mod store;
 pub mod triage;
 pub mod window;

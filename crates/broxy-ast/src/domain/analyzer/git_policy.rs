@@ -12,14 +12,8 @@ const GIT_CONFIG_ENV_VARS: &[&str] = &[
     "GIT_CONFIG_SYSTEM",
 ];
 
-const HOOK_SENSITIVE_SUBCOMMANDS: &[&str] = &[
-    "commit",
-    "push",
-    "merge",
-    "add",
-    "config",
-    "update-index",
-];
+const HOOK_SENSITIVE_SUBCOMMANDS: &[&str] =
+    &["commit", "push", "merge", "add", "config", "update-index"];
 
 const SENSITIVE_FORCE_ADD_NAMES: &[&str] = &[
     ".env",
@@ -63,22 +57,25 @@ pub(super) fn effects(global: &Options, args: &[Word]) -> Vec<Effect> {
         "config" if mutates_protected_config_key(&opts, sub_args) => out.push(
             Effect::UnverifiedWrite("modifying protected git hook/ignore config is forbidden"),
         ),
-        "add" if opts.has(&["-f", "--force"])
-            && !opts.dry_run()
-            && (opts.has(&["--pathspec-from-file"])
-                || opts.operands.iter().any(|&i| {
-                    sub_args
-                        .get(i)
-                        .is_some_and(|w| is_sensitive_force_add_target(w.spelling()))
-                })) =>
+        "add"
+            if opts.has(&["-f", "--force"])
+                && !opts.dry_run()
+                && (opts.has(&["--pathspec-from-file"])
+                    || opts.operands.iter().any(|&i| {
+                        sub_args
+                            .get(i)
+                            .is_some_and(|w| is_sensitive_force_add_target(w.spelling()))
+                    })) =>
         {
             out.push(Effect::UnverifiedWrite(
                 "forcing `git add -f` on a sensitive or unverified file list is forbidden",
             ));
         }
-        "update-index" if touches_sensitive_index_path(sub_args) => out.push(
-            Effect::UnverifiedWrite("staging a sensitive or unverified path via `git update-index` is forbidden"),
-        ),
+        "update-index" if touches_sensitive_index_path(sub_args) => {
+            out.push(Effect::UnverifiedWrite(
+                "staging a sensitive or unverified path via `git update-index` is forbidden",
+            ))
+        }
         _ => {}
     }
     out
@@ -101,12 +98,15 @@ pub(super) fn env_bypass(
     if env.is_exported("HUSKY") && env.get_value("HUSKY") != Some("1") {
         return Some("disabling git hooks via `HUSKY` is forbidden".into());
     }
-    let sensitive_sub = git_subcommand(args).is_some_and(|s| HOOK_SENSITIVE_SUBCOMMANDS.contains(&s));
+    let sensitive_sub =
+        git_subcommand(args).is_some_and(|s| HOOK_SENSITIVE_SUBCOMMANDS.contains(&s));
     if sensitive_sub
         && env.is_exported("GIT_DIR")
         && !env.get_value("GIT_DIR").is_some_and(is_local_dot_git)
     {
-        return Some("overriding `GIT_DIR` before a hook/index-sensitive git command is forbidden".into());
+        return Some(
+            "overriding `GIT_DIR` before a hook/index-sensitive git command is forbidden".into(),
+        );
     }
     for word in words.iter().take(exec_index) {
         let Some((name, val)) = word.spelling().split_once('=') else {
@@ -192,10 +192,10 @@ fn is_local_dot_git(val: &str) -> bool {
 }
 
 fn has_external_git_dir(global: &Options, args: &[Word]) -> bool {
-    global.flags.iter().any(|flag| {
-        flag.name == "--git-dir"
-            && !flag.spelling(args).is_some_and(is_local_dot_git)
-    })
+    global
+        .flags
+        .iter()
+        .any(|flag| flag.name == "--git-dir" && !flag.spelling(args).is_some_and(is_local_dot_git))
 }
 
 fn forbidden_global_config(global: &Options, args: &[Word]) -> Option<&'static str> {
@@ -214,7 +214,11 @@ fn forbidden_global_config(global: &Options, args: &[Word]) -> Option<&'static s
         if key.eq_ignore_ascii_case("core.excludesfile") {
             return Some("overriding `core.excludesFile` via git global flags is forbidden");
         }
-        if key.len() > 6 && key.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("alias.")) {
+        if key.len() > 6
+            && key
+                .get(..6)
+                .is_some_and(|p| p.eq_ignore_ascii_case("alias."))
+        {
             return Some("defining inline `alias.*` via `git -c` is forbidden");
         }
     }

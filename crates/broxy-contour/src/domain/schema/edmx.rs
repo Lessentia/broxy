@@ -26,9 +26,9 @@ pub fn parse_odata_metadata(xml: &str) -> Result<Vec<EntitySchema>, ContourError
             .get(tag_start..)
             .ok_or_else(|| ContourError::MalformedMetadata("invalid tag boundary".into()))?;
         if rest.starts_with("<!--") {
-            let end_comment = rest
-                .find("-->")
-                .ok_or_else(|| ContourError::MalformedMetadata("unterminated XML comment".into()))?;
+            let end_comment = rest.find("-->").ok_or_else(|| {
+                ContourError::MalformedMetadata("unterminated XML comment".into())
+            })?;
             pos = tag_start + end_comment + 3;
             continue;
         }
@@ -104,8 +104,8 @@ fn process_tag(
             .ok_or_else(|| ContourError::MalformedMetadata("<Property> missing Name".into()))?;
         let type_name = find_attr(&attrs, "Type").unwrap_or("Unknown");
         let max_len = find_attr(&attrs, "MaxLength").and_then(|v| v.parse::<u32>().ok());
-        let nullable = find_attr(&attrs, "Nullable")
-            .is_none_or(|v| !v.eq_ignore_ascii_case("false"));
+        let nullable =
+            find_attr(&attrs, "Nullable").is_none_or(|v| !v.eq_ignore_ascii_case("false"));
         let field = FieldDescriptor::new(
             prop_name,
             FieldType::from_type_name(type_name, max_len),

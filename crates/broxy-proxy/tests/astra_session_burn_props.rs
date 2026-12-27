@@ -99,7 +99,9 @@ fn live_shared_daemon_contour_proxy_continuity_and_atomic_burn()
     let srv_1c = thread::spawn(move || -> Vec<String> {
         let mut seen = Vec::new();
         for _ in 0..2 {
-            let Ok((mut c, _)) = mock_1c.accept() else { break };
+            let Ok((mut c, _)) = mock_1c.accept() else {
+                break;
+            };
             let mut buf = [0u8; 8192];
             let n = c.read(&mut buf).unwrap_or(0);
             let req = String::from_utf8_lossy(&buf[..n]).to_string();
@@ -121,7 +123,9 @@ fn live_shared_daemon_contour_proxy_continuity_and_atomic_burn()
     let mock_cloud = TcpListener::bind("127.0.0.1:0")?;
     let mock_cloud_addr = mock_cloud.local_addr()?;
     let srv_cloud = thread::spawn(move || -> String {
-        let Ok((mut c, _)) = mock_cloud.accept() else { return String::new() };
+        let Ok((mut c, _)) = mock_cloud.accept() else {
+            return String::new();
+        };
         let mut buf = [0u8; 8192];
         let n = c.read(&mut buf).unwrap_or(0);
         let req = String::from_utf8_lossy(&buf[..n]).to_string();
@@ -134,7 +138,11 @@ fn live_shared_daemon_contour_proxy_continuity_and_atomic_burn()
         req
     });
 
-    let daemon = SessionDaemon::spawn(VaultConfig::default(), ScanPolicy::default(), AntiSpinConfig::default())?;
+    let daemon = SessionDaemon::spawn(
+        VaultConfig::default(),
+        ScanPolicy::default(),
+        AntiSpinConfig::default(),
+    )?;
     let ipc = IpcServer::bind(sock_path.clone(), daemon.client())?;
     let proxy = ProxyServer::bind_with_options(
         ProxyConfig {
@@ -158,7 +166,10 @@ fn live_shared_daemon_contour_proxy_continuity_and_atomic_burn()
         },
         daemon.client(),
     )?;
-    let contour_key = proxy.contour_token().ok_or("missing contour token")?.clone();
+    let contour_key = proxy
+        .contour_token()
+        .ok_or("missing contour token")?
+        .clone();
     write_contour_key_file(&sock_path, &contour_key)?;
     let loaded = read_contour_key_file(&sock_path)?;
 
@@ -193,21 +204,41 @@ fn live_shared_daemon_contour_proxy_continuity_and_atomic_burn()
     assert_eq!(fio_tok, "@P1");
 
     // Step 2: Agent sends @O1 @P1 through ProxyServer -> cloud receives @O1 @P1 (NOT @@O1 @@P1!).
-    let cloud_body = format!(r#"{{"model":"gpt-5","messages":[{{"role":"user","content":"{org_tok} {fio_tok} 60.01"}}]}}"#);
-    let _cloud_resp = send_http(proxy.local_addr(), &post_wire("/v1/chat/completions", &cloud_body))?;
+    let cloud_body = format!(
+        r#"{{"model":"gpt-5","messages":[{{"role":"user","content":"{org_tok} {fio_tok} 60.01"}}]}}"#
+    );
+    let _cloud_resp = send_http(
+        proxy.local_addr(),
+        &post_wire("/v1/chat/completions", &cloud_body),
+    )?;
 
     // Step 3: Agent posts draft BEFORE burn -> 1C receives real Russian names.
     let draft = format!(r#"{{"Posted":false,"Контрагент":"{org_tok}","ФизЛицо":"{fio_tok}"}}"#);
-    let pre_burn = send_http(contour.local_addr(), &post_wire("/Document_АктСверки", &draft))?;
-    assert!(pre_burn.starts_with("HTTP/1.1 200 OK"), "pre_burn: {pre_burn}");
+    let pre_burn = send_http(
+        contour.local_addr(),
+        &post_wire("/Document_АктСверки", &draft),
+    )?;
+    assert!(
+        pre_burn.starts_with("HTTP/1.1 200 OK"),
+        "pre_burn: {pre_burn}"
+    );
 
     // Step 4: User runs `broxy burn` over IPC -> atomically burns Vault + RU Guard + AliasLedger!
     let burn_reply = send_ipc_request(&sock_path, &IpcRequest::Burn)?;
-    assert!(matches!(burn_reply, IpcResponse::Burned { .. }), "burn failed: {burn_reply:?}");
+    assert!(
+        matches!(burn_reply, IpcResponse::Burned { .. }),
+        "burn failed: {burn_reply:?}"
+    );
 
     // Step 5: Agent resubmits the exact same draft AFTER burn -> MUST fail closed with 403!
-    let post_burn = send_http(contour.local_addr(), &post_wire("/Document_АктСверки", &draft))?;
-    assert!(post_burn.starts_with("HTTP/1.1 403 Forbidden"), "P0-07 post-burn resolved!: {post_burn}");
+    let post_burn = send_http(
+        contour.local_addr(),
+        &post_wire("/Document_АктСверки", &draft),
+    )?;
+    assert!(
+        post_burn.starts_with("HTTP/1.1 403 Forbidden"),
+        "P0-07 post-burn resolved!: {post_burn}"
+    );
 
     contour.shutdown();
     proxy.shutdown();
@@ -216,10 +247,15 @@ fn live_shared_daemon_contour_proxy_continuity_and_atomic_burn()
     let _ = std::fs::remove_dir_all(&dir);
 
     let cloud_seen = srv_cloud.join().map_err(|_| "cloud panicked")?;
-    assert!(cloud_seen.contains("@O1 @P1") && !cloud_seen.contains("@@O1"), "cloud saw escaped tokens: {cloud_seen}");
+    assert!(
+        cloud_seen.contains("@O1 @P1") && !cloud_seen.contains("@@O1"),
+        "cloud saw escaped tokens: {cloud_seen}"
+    );
     let one_c_seen = srv_1c.join().map_err(|_| "1c panicked")?;
     assert_eq!(one_c_seen.len(), 2, "post-burn request must never reach 1C");
-    assert!(one_c_seen[1].contains("ООО «Полюс»") && one_c_seen[1].contains("Соколов Петр Сергеевич"));
+    assert!(
+        one_c_seen[1].contains("ООО «Полюс»") && one_c_seen[1].contains("Соколов Петр Сергеевич")
+    );
     Ok(())
 }
 

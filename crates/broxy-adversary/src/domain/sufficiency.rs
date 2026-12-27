@@ -58,7 +58,13 @@ impl ActiveRkn140Methods {
                 vec![Identifiers, CompositionSemantics, Decomposition]
             }
             Rkn140Method::FullDefenseInDepth12345 => {
-                vec![Identifiers, CompositionSemantics, Decomposition, Shuffling, Aggregation]
+                vec![
+                    Identifiers,
+                    CompositionSemantics,
+                    Decomposition,
+                    Shuffling,
+                    Aggregation,
+                ]
             }
         };
         if posture.generalizes_quasi_ids() && !methods.contains(&CompositionSemantics) {
@@ -155,8 +161,12 @@ pub fn assess_rkn140_sufficiency(case: &AdversaryCase) -> SufficiencyAssessment 
         SufficiencyVerdict::Sufficient
     };
 
-    let recommended_methods =
-        build_recommendations(verdict, &active, direct_pii_protected, binary_phi_unquarantined);
+    let recommended_methods = build_recommendations(
+        verdict,
+        &active,
+        direct_pii_protected,
+        binary_phi_unquarantined,
+    );
 
     SufficiencyAssessment {
         case_id: case.case_id.raw(),

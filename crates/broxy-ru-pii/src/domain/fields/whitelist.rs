@@ -14,8 +14,26 @@ pub enum PreservedKind {
 }
 
 const VAT_RATES: &[&str] = &[
-    "0%", "5%", "7%", "10%", "20%", "22%", "5/105", "7/107", "10/110", "20/120", "22/122",
-    "без ндс", "ндс0", "ндс5", "ндс7", "ндс10", "ндс20", "ндс22", "безндс", "ндс20_120",
+    "0%",
+    "5%",
+    "7%",
+    "10%",
+    "20%",
+    "22%",
+    "5/105",
+    "7/107",
+    "10/110",
+    "20/120",
+    "22/122",
+    "без ндс",
+    "ндс0",
+    "ндс5",
+    "ндс7",
+    "ндс10",
+    "ндс20",
+    "ндс22",
+    "безндс",
+    "ндс20_120",
     "ндс10_110",
 ];
 
@@ -79,7 +97,10 @@ pub fn classify_preserved_value(token: &str) -> Option<PreservedKind> {
 #[must_use]
 pub fn is_chart_of_accounts_code(token: &str) -> bool {
     let trimmed = token.trim();
-    if matches!(trimmed, "МЦ" | "МЦ.02" | "МЦ.04" | "ГТД" | "УСН" | "НЕ" | "РВ") {
+    if matches!(
+        trimmed,
+        "МЦ" | "МЦ.02" | "МЦ.04" | "ГТД" | "УСН" | "НЕ" | "РВ"
+    ) {
         return true;
     }
     let mut parts = trimmed.split('.');
@@ -93,7 +114,9 @@ pub fn is_chart_of_accounts_code(token: &str) -> bool {
     let mut sub_count = 0usize;
     for sub in parts {
         sub_count += 1;
-        if sub_count > 2 || !(1..=2).contains(&sub.len()) || !sub.bytes().all(|b| b.is_ascii_digit())
+        if sub_count > 2
+            || !(1..=2).contains(&sub.len())
+            || !sub.bytes().all(|b| b.is_ascii_digit())
         {
             return false;
         }
@@ -122,7 +145,14 @@ pub fn is_valid_safe_field_value(
             is_vat_rate(trimmed)
                 || matches!(
                     lower.as_str(),
-                    "осно" | "усн" | "усн доходы" | "усн доходы-расходы" | "псн" | "есхн" | "аусн" | "нпд"
+                    "осно"
+                        | "усн"
+                        | "усн доходы"
+                        | "усн доходы-расходы"
+                        | "псн"
+                        | "есхн"
+                        | "аусн"
+                        | "нпд"
                 )
         }
         crate::domain::fields::SafeFieldReason::BslCodeMetadata => {
@@ -135,15 +165,28 @@ pub fn is_valid_safe_field_value(
             is_document_date(trimmed)
                 || matches!(
                     trimmed,
-                    "RUB" | "RUR" | "USD" | "EUR" | "CNY" | "KZT" | "BYN" | "643" | "810" | "840"
-                        | "978" | "156" | "руб." | "руб" | "₽"
+                    "RUB"
+                        | "RUR"
+                        | "USD"
+                        | "EUR"
+                        | "CNY"
+                        | "KZT"
+                        | "BYN"
+                        | "643"
+                        | "810"
+                        | "840"
+                        | "978"
+                        | "156"
+                        | "руб."
+                        | "руб"
+                        | "₽"
                 )
                 || (trimmed.len() <= 32
                     && crate::domain::detectors::scan_ru_pii(trimmed).is_empty()
                     && trimmed.split_whitespace().count() <= 3
-                    && trimmed
-                        .chars()
-                        .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '/' | '.' | ' ' | '№')))
+                    && trimmed.chars().all(|c| {
+                        c.is_alphanumeric() || matches!(c, '-' | '_' | '/' | '.' | ' ' | '№')
+                    }))
         }
     }
 }

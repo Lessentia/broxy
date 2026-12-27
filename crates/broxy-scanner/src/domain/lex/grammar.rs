@@ -23,7 +23,10 @@ pub(super) const MANY: usize = usize::MAX;
 pub(super) const RULES: &[(Rule, &[&str])] = &[
     (Key, crate::domain::fingerprint::CREDENTIALS),
     (Auth, &["bearer", "basic"]),
-    (Run(Url, 20, MANY), &["sk-", "xai-", "gsk_", "nvapi-", "glpat-", "pypi-"]),
+    (
+        Run(Url, 20, MANY),
+        &["sk-", "xai-", "gsk_", "nvapi-", "glpat-", "pypi-"],
+    ),
     (
         Run(Alnum, 16, MANY),
         &["sk_live_", "sk_test_", "rk_live_", "rk_test_"],
@@ -41,13 +44,42 @@ pub(super) const RULES: &[(Rule, &[&str])] = &[
     ),
     (Rule::Sendgrid, &["SG."]),
     (Rule::Jwt, &["eyJ"]),
-    (Rule::Uri, &[
-        "postgres://", "postgresql://", "mysql://", "mongodb+srv://", "mongodb://",
-        "rediss://", "redis://", "amqps://", "amqp://", "ftp://", "ftps://", "sftp://", "ssh://",
-        "smtp://", "smtps://", "imap://", "imaps://", "ldap://", "ldaps://", "socks4://",
-        "socks5://", "socks5h://", "nats://", "clickhouse://", "mariadb://", "cockroachdb://",
-        "mssql://", "sqlserver://", "neo4j://", "bolt://", "pulsar://",
-    ]),
+    (
+        Rule::Uri,
+        &[
+            "postgres://",
+            "postgresql://",
+            "mysql://",
+            "mongodb+srv://",
+            "mongodb://",
+            "rediss://",
+            "redis://",
+            "amqps://",
+            "amqp://",
+            "ftp://",
+            "ftps://",
+            "sftp://",
+            "ssh://",
+            "smtp://",
+            "smtps://",
+            "imap://",
+            "imaps://",
+            "ldap://",
+            "ldaps://",
+            "socks4://",
+            "socks5://",
+            "socks5h://",
+            "nats://",
+            "clickhouse://",
+            "mariadb://",
+            "cockroachdb://",
+            "mssql://",
+            "sqlserver://",
+            "neo4j://",
+            "bolt://",
+            "pulsar://",
+        ],
+    ),
 ];
 
 // Unicode simple folding of ASCII letters has exactly these two non-ASCII equivalents.
@@ -78,8 +110,14 @@ pub(super) fn folded_literals(word: &str) -> Vec<String> {
 impl Rule {
     pub(super) fn variants(self, word: &str) -> Vec<String> {
         if self == Key && word.contains('_') {
-            [word.to_owned(), word.replace('_', "-"), word.replace('_', "")]
-                .iter().flat_map(|s| folded_literals(s)).collect()
+            [
+                word.to_owned(),
+                word.replace('_', "-"),
+                word.replace('_', ""),
+            ]
+            .iter()
+            .flat_map(|s| folded_literals(s))
+            .collect()
         } else if matches!(self, Key | Auth) {
             folded_literals(word)
         } else {

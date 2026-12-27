@@ -144,7 +144,8 @@ fn prepare_socket_path(socket_path: &Path) -> Result<(), ProxyError> {
     }
     match UnixStream::connect(socket_path) {
         Ok(_) => Err(ProxyError::Io(format!(
-            "another live broxy daemon is already listening on {}", socket_path.display()
+            "another live broxy daemon is already listening on {}",
+            socket_path.display()
         ))),
         Err(err) if err.kind() == io::ErrorKind::ConnectionRefused => {
             let current = fs::symlink_metadata(socket_path).map_err(client::ipc_io)?;

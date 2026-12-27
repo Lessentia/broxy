@@ -31,7 +31,9 @@ fn drain_valid_utf8(bytes: &[u8], out: &mut String, remainder: &mut Vec<u8>) {
         if invalid.is_empty() {
             continue;
         }
-        if parts.peek().is_none() && std::str::from_utf8(invalid).is_err_and(|e| e.error_len().is_none()) {
+        if parts.peek().is_none()
+            && std::str::from_utf8(invalid).is_err_and(|e| e.error_len().is_none())
+        {
             remainder.extend_from_slice(invalid);
         } else {
             out.push(char::REPLACEMENT_CHARACTER);

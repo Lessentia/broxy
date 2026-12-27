@@ -43,7 +43,8 @@ pub(in crate::domain) fn resolve_overlaps(
     // Preserve existing `{{ref:...}}` handles as protected intervals, and resolve intersections
     // via interval subtraction for tainted candidates so a higher-priority span (e.g. PEM) or
     // an embedded protected handle can NEVER cancel redaction of surrounding sensitive bytes.
-    let mut occupied: std::collections::BTreeMap<usize, usize> = protected.iter().copied().collect();
+    let mut occupied: std::collections::BTreeMap<usize, usize> =
+        protected.iter().copied().collect();
     let mut chosen = Vec::with_capacity(candidates.len());
     for cand in candidates {
         let left = occupied.range(..=cand.start).next_back();

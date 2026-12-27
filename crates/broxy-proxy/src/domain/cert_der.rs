@@ -34,7 +34,9 @@ fn parse_and_validate_tbs<'a>(
     let version = if let Some((ver_wrap, next)) = expect_tag(tbs, 0xa0) {
         tbs = next;
         let (ver, tail) = expect_tag(ver_wrap, 0x02).ok_or_else(crypto_error)?;
-        let [v] = ver else { return Err(crypto_error()); };
+        let [v] = ver else {
+            return Err(crypto_error());
+        };
         if !tail.is_empty() || *v > 2 {
             return Err(crypto_error());
         }
@@ -65,7 +67,14 @@ fn parse_and_validate_tbs<'a>(
     let (spki, rest) = expect_tag(next, 0x30).ok_or_else(crypto_error)?;
     validate_spki(spki)?;
     let extensions = parse_tbs_optional_fields(rest, version)?;
-    Ok((TbsSummary { version, not_before, not_after }, extensions))
+    Ok((
+        TbsSummary {
+            version,
+            not_before,
+            not_after,
+        },
+        extensions,
+    ))
 }
 
 fn validate_spki(spki: &[u8]) -> Result<(), ProxyError> {
@@ -261,7 +270,9 @@ pub(crate) fn probe_dns_name_for_ca(cert_der: &[u8]) -> Option<String> {
 
 /// Extract a P-256 certificate's public key in canonical 65-byte uncompressed SEC 1 encoding
 /// (transparently decompressing `0x02`/`0x03` compressed points via SEC 1 §2.3.4).
-pub(crate) fn extract_p256_public_key_uncompressed(cert_der: &[u8]) -> Result<[u8; 65], ProxyError> {
+pub(crate) fn extract_p256_public_key_uncompressed(
+    cert_der: &[u8],
+) -> Result<[u8; 65], ProxyError> {
     let (cert_seq, _) = expect_tag(cert_der, 0x30).ok_or_else(crypto_error)?;
     let (mut tbs, _) = expect_tag(cert_seq, 0x30).ok_or_else(crypto_error)?;
     if let Some((_, next)) = expect_tag(tbs, 0xa0) {
@@ -293,8 +304,8 @@ pub(crate) fn extract_p256_public_key_uncompressed(cert_der: &[u8]) -> Result<[u
 pub(crate) fn uncompressed_p256_spki_inner(point: &[u8; 65]) -> Vec<u8> {
     let mut out = Vec::with_capacity(87);
     out.extend_from_slice(&[
-        0x30, 0x13, 0x06, 0x07, 42, 134, 72, 206, 61, 2, 1, 0x06, 0x08, 42, 134, 72, 206, 61, 3,
-        1, 7, 0x03, 0x42, 0x00,
+        0x30, 0x13, 0x06, 0x07, 42, 134, 72, 206, 61, 2, 1, 0x06, 0x08, 42, 134, 72, 206, 61, 3, 1,
+        7, 0x03, 0x42, 0x00,
     ]);
     out.extend_from_slice(point);
     out

@@ -51,7 +51,12 @@ impl HttpRequest {
         let mut decoded = Vec::with_capacity(path.len());
         while let Some(b) = bytes.next() {
             if b == b'%' {
-                let mut nibble = || bytes.next().and_then(|c| char::from(c).to_digit(16)).ok_or_else(invalid);
+                let mut nibble = || {
+                    bytes
+                        .next()
+                        .and_then(|c| char::from(c).to_digit(16))
+                        .ok_or_else(invalid)
+                };
                 let code = nibble()? * 16 + nibble()?;
                 decoded.push(u8::try_from(code).map_err(|_| invalid())?);
             } else {

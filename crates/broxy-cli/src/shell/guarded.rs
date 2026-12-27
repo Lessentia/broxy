@@ -36,11 +36,18 @@ pub(super) enum Approval {
 }
 
 impl Approval {
-    pub(super) fn check(source: &Invocation, bindings: Bindings) -> Result<Self, Vec<broxy_ast::Violation>> {
+    pub(super) fn check(
+        source: &Invocation,
+        bindings: Bindings,
+    ) -> Result<Self, Vec<broxy_ast::Violation>> {
         let guard = AstGuard::default();
         match source {
-            Invocation::Script(s) => guard.authorize_script_with_env(s, bindings).map(Self::Script),
-            Invocation::Argv { program, args } => guard.authorize_argv(program, args).map(Self::Argv),
+            Invocation::Script(s) => guard
+                .authorize_script_with_env(s, bindings)
+                .map(Self::Script),
+            Invocation::Argv { program, args } => {
+                guard.authorize_argv(program, args).map(Self::Argv)
+            }
         }
     }
 
@@ -246,7 +253,11 @@ pub fn run(
     let output = capture::run(child, live, terminal, output_mode)?;
     let code = output.code;
     stage(terminal, Stage::Presentation);
-    let spin = cfg.modules.anti_spin.is_on().then_some((key, i32::from(code)));
+    let spin = cfg
+        .modules
+        .anti_spin
+        .is_on()
+        .then_some((key, i32::from(code)));
     present(terminal, &cfg, live, spin, output_mode, output).map_err(|(err_stage, reason)| {
         fail(terminal, err_stage, reason);
         format!(
@@ -259,10 +270,7 @@ pub fn run(
     Ok(ExitCode::from(code))
 }
 
-fn inspect_git_invocation(
-    source: &Invocation,
-    bindings: &[(String, String)],
-) -> GitCommitIntent {
+fn inspect_git_invocation(source: &Invocation, bindings: &[(String, String)]) -> GitCommitIntent {
     match source {
         Invocation::Script(script) => inspect_git_script_with_env(script, bindings),
         Invocation::Argv { program, args } => {

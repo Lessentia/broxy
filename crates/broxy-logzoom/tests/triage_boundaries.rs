@@ -3,8 +3,7 @@
 
 use broxy_logzoom::{
     ExitOutcome, LogStore, LogStoreConfig, RedactedTranscript, ReportMode, TranscriptCapture,
-    domain::window::LineMap,
-    triage_transcript,
+    domain::window::LineMap, triage_transcript,
 };
 use broxy_vault::{RefHandle, RefKind};
 use proptest::prelude::*;
@@ -45,7 +44,11 @@ fn triage_separated_with_replay(
         outcome,
         truncated: false,
     };
-    let live = tx.report(map, Some((&mut store, handle.clone(), 1)), ReportMode::Triage);
+    let live = tx.report(
+        map,
+        Some((&mut store, handle.clone(), 1)),
+        ReportMode::Triage,
+    );
     let replay = store.triage_at(handle.as_str(), 2)?;
     assert_eq!(
         live, replay,
@@ -64,12 +67,8 @@ fn blocker1_incomplete_python_traceback_never_poisons_stderr_same_stream_or_repl
         "    return gateway.post(req)\n",
     );
     let stderr = "ERROR runner ECONNREFUSED in src/worker.rs:81:7\n";
-    let (raw, doc) = triage_separated_with_replay(
-        stdout,
-        stderr,
-        ExitOutcome::ExitCode(1),
-        LineMap::default(),
-    )?;
+    let (raw, doc) =
+        triage_separated_with_replay(stdout, stderr, ExitOutcome::ExitCode(1), LineMap::default())?;
     let frames = frames_of(&doc)?;
     let conn = frames
         .iter()
@@ -109,8 +108,14 @@ fn blocker1_incomplete_python_traceback_never_poisons_stderr_same_stream_or_repl
         .iter()
         .find(|f| f["code"] == "ECONNREFUSED")
         .ok_or_else(|| format!("missing ECONNREFUSED: {raw_noloc}"))?;
-    assert!(conn_noloc["file"].is_null(), "borrowed stdout file: {raw_noloc}");
-    assert!(conn_noloc["line"].is_null(), "borrowed stdout line: {raw_noloc}");
+    assert!(
+        conn_noloc["file"].is_null(),
+        "borrowed stdout file: {raw_noloc}"
+    );
+    assert!(
+        conn_noloc["line"].is_null(),
+        "borrowed stdout line: {raw_noloc}"
+    );
 
     // Even in ONE combined stream, incomplete Python traceback MUST NOT swallow non-Python ERROR!
     let combined = format!("{stdout}{stderr}");
@@ -307,7 +312,10 @@ fn blocker1_all_forward_and_backward_context_kinds_obey_stream_seams_and_store_t
         assert_f["file"].is_null(),
         "stderr assert stole stdout panic header: {r_panic}"
     );
-    assert_eq!(d_panic["drill_needed"], true, "truncated stdout panic must flag drill_needed: {r_panic}");
+    assert_eq!(
+        d_panic["drill_needed"], true,
+        "truncated stdout panic must flag drill_needed: {r_panic}"
+    );
 
     // 2. Rust assert header in stdout + `left:`/`right:` in stderr must NOT pull across streams.
     let (r_assert, d_assert) = triage_separated_with_replay(
@@ -333,7 +341,10 @@ fn blocker1_all_forward_and_backward_context_kinds_obey_stream_seams_and_store_t
         .iter()
         .find(|f| f["code"] == "E0308")
         .ok_or_else(|| format!("missing E0308: {r_rustc}"))?;
-    assert!(e308["file"].is_null(), "E0308 stole stderr pointer: {r_rustc}");
+    assert!(
+        e308["file"].is_null(),
+        "E0308 stole stderr pointer: {r_rustc}"
+    );
     assert!(
         !e308["excerpt"]
             .as_str()
@@ -369,9 +380,9 @@ fn blocker1_all_forward_and_backward_context_kinds_obey_stream_seams_and_store_t
         "stdout pytest E assert stole stderr footer: {r_pyt}"
     );
     assert!(
-        frames_pyt
-            .iter()
-            .any(|f| f["code"] == "ASSERTION_FAILED" && f["file"] == "tests/other.py" && f["line"] == 99),
+        frames_pyt.iter().any(|f| f["code"] == "ASSERTION_FAILED"
+            && f["file"] == "tests/other.py"
+            && f["line"] == 99),
         "stderr pytest footer missing: {r_pyt}"
     );
 
@@ -471,7 +482,8 @@ fn blocker2_coded_python_exceptions_never_leak_private_constants_and_preserve_dr
         assert_eq!(doc["drill_needed"], false, "{json}");
 
         // Standalone exception line also must never leak its constant.
-        let standalone = triage_transcript(&format!("{exc_line}\n"), ExitOutcome::ExitCode(1), None);
+        let standalone =
+            triage_transcript(&format!("{exc_line}\n"), ExitOutcome::ExitCode(1), None);
         assert!(
             !standalone.contains(secret),
             "leaked private constant {secret} in standalone JSON: {standalone}"
@@ -492,7 +504,9 @@ fn blocker2_coded_python_exceptions_never_leak_private_constants_and_preserve_dr
     assert!(
         frames_of(&pyt_doc)?
             .iter()
-            .any(|f| f["code"] == "ASSERTION_FAILED" && f["file"] == "tests/test_auth.py" && f["line"] == 18),
+            .any(|f| f["code"] == "ASSERTION_FAILED"
+                && f["file"] == "tests/test_auth.py"
+                && f["line"] == 18),
         "{pyt_json}"
     );
     assert!(
@@ -519,8 +533,16 @@ fn blocker2_coded_python_exceptions_never_leak_private_constants_and_preserve_dr
     assert!(!custom_json.contains("helvetia_bank"), "{custom_json}");
     let custom_doc = parse_json(&custom_json)?;
     assert_eq!(custom_doc["unclassified_errors"], 1, "{custom_json}");
-    assert_eq!(frames_of(&custom_doc)?[0]["code"], "UNCLASSIFIED", "{custom_json}");
-    assert_eq!(frames_of(&custom_doc)?[0]["file"], "src/app/ledger.py", "{custom_json}");
+    assert_eq!(
+        frames_of(&custom_doc)?[0]["code"],
+        "UNCLASSIFIED",
+        "{custom_json}"
+    );
+    assert_eq!(
+        frames_of(&custom_doc)?[0]["file"],
+        "src/app/ledger.py",
+        "{custom_json}"
+    );
     assert_eq!(frames_of(&custom_doc)?[0]["line"], 51, "{custom_json}");
     assert!(
         frames_of(&custom_doc)?[0]["excerpt"]
@@ -539,7 +561,10 @@ fn blocker3_strict_pytest_grammar_keeps_unknown_failed_lines_honest_and_useful()
     let mig_doc = parse_json(&mig_json)?;
     let mig_frames = frames_of(&mig_doc)?;
     assert_eq!(mig_frames.len(), 1, "{mig_json}");
-    assert_eq!(mig_frames[0]["code"], "UNCLASSIFIED", "falsely tagged TEST_FAILED: {mig_json}");
+    assert_eq!(
+        mig_frames[0]["code"], "UNCLASSIFIED",
+        "falsely tagged TEST_FAILED: {mig_json}"
+    );
     assert_eq!(mig_doc["unclassified_errors"], 1, "{mig_json}");
     assert!(
         mig_frames[0]["excerpt"]
@@ -567,10 +592,19 @@ fn blocker3_strict_pytest_grammar_keeps_unknown_failed_lines_honest_and_useful()
     }
 
     // Substance-free `FAILED tenant=helvetia_bank` scrubs entity and sets drill_needed=true honestly.
-    let redacted_fail = triage_transcript("FAILED tenant=helvetia_bank\n", ExitOutcome::ExitCode(1), None);
+    let redacted_fail = triage_transcript(
+        "FAILED tenant=helvetia_bank\n",
+        ExitOutcome::ExitCode(1),
+        None,
+    );
     assert!(!redacted_fail.contains("helvetia_bank"), "{redacted_fail}");
     let rf_doc = parse_json(&redacted_fail)?;
-    assert!(!frames_of(&rf_doc)?.iter().any(|f| f["code"] == "TEST_FAILED"), "{redacted_fail}");
+    assert!(
+        !frames_of(&rf_doc)?
+            .iter()
+            .any(|f| f["code"] == "TEST_FAILED"),
+        "{redacted_fail}"
+    );
     assert_eq!(rf_doc["drill_needed"], true, "{redacted_fail}");
 
     // Genuine pytest / cargo / go test failures MUST classify as TEST_FAILED.
@@ -604,15 +638,19 @@ fn ten_adjacent_traces_zero_misattribution_across_go_python_pytest_and_timestamp
             10 + i * 10
         ));
     }
-    let gnv_doc = parse_json(&triage_transcript(&go_nonverbose, ExitOutcome::ExitCode(1), None))?;
+    let gnv_doc = parse_json(&triage_transcript(
+        &go_nonverbose,
+        ExitOutcome::ExitCode(1),
+        None,
+    ))?;
     let gnv_frames = frames_of(&gnv_doc)?;
     for i in 0..10usize {
         let expected_file = format!("case{i}_test.go");
         let expected_line = 10 + i * 10;
         assert!(
-            gnv_frames
-                .iter()
-                .any(|f| f["code"] == "TEST_FAILED" && f["file"] == expected_file && f["line"] == expected_line),
+            gnv_frames.iter().any(|f| f["code"] == "TEST_FAILED"
+                && f["file"] == expected_file
+                && f["line"] == expected_line),
             "non-verbose Go test {i} misattributed (expected {expected_file}:{expected_line}): {gnv_doc}"
         );
     }
@@ -631,15 +669,19 @@ fn ten_adjacent_traces_zero_misattribution_across_go_python_pytest_and_timestamp
     for i in (0..10usize).rev() {
         go_parallel.push_str(&format!("--- FAIL: TestPar{i} (0.01s)\n"));
     }
-    let gp_doc = parse_json(&triage_transcript(&go_parallel, ExitOutcome::ExitCode(1), None))?;
+    let gp_doc = parse_json(&triage_transcript(
+        &go_parallel,
+        ExitOutcome::ExitCode(1),
+        None,
+    ))?;
     let gp_frames = frames_of(&gp_doc)?;
     for i in 0..10usize {
         let expected_file = format!("par{i}_test.go");
         let expected_line = 20 + i * 7;
         assert!(
-            gp_frames
-                .iter()
-                .any(|f| f["code"] == "TEST_FAILED" && f["file"] == expected_file && f["line"] == expected_line),
+            gp_frames.iter().any(|f| f["code"] == "TEST_FAILED"
+                && f["file"] == expected_file
+                && f["line"] == expected_line),
             "parallel Go test {i} misattributed (expected {expected_file}:{expected_line}): {gp_doc}"
         );
     }
@@ -652,14 +694,20 @@ fn ten_adjacent_traces_zero_misattribution_across_go_python_pytest_and_timestamp
             30 + i * 3
         ));
     }
-    let gsnv_doc = parse_json(&triage_transcript(&go_sub_nv, ExitOutcome::ExitCode(1), None))?;
+    let gsnv_doc = parse_json(&triage_transcript(
+        &go_sub_nv,
+        ExitOutcome::ExitCode(1),
+        None,
+    ))?;
     for i in 0..10usize {
         let expected_file = format!("sub{i}_test.go");
         let expected_line = 30 + i * 3;
         assert!(
             frames_of(&gsnv_doc)?
                 .iter()
-                .any(|f| f["code"] == "TEST_FAILED" && f["file"] == expected_file && f["line"] == expected_line),
+                .any(|f| f["code"] == "TEST_FAILED"
+                    && f["file"] == expected_file
+                    && f["line"] == expected_line),
             "non-verbose Go subtest {i} misattributed: {gsnv_doc}"
         );
     }
@@ -675,14 +723,20 @@ fn ten_adjacent_traces_zero_misattribution_across_go_python_pytest_and_timestamp
     for i in 0..10usize {
         go_sub_v.push_str(&format!("    --- FAIL: TestParent/sub{i} (0.01s)\n"));
     }
-    let gsv_doc = parse_json(&triage_transcript(&go_sub_v, ExitOutcome::ExitCode(1), None))?;
+    let gsv_doc = parse_json(&triage_transcript(
+        &go_sub_v,
+        ExitOutcome::ExitCode(1),
+        None,
+    ))?;
     for i in 0..10usize {
         let expected_file = format!("sub{i}_test.go");
         let expected_line = 30 + i * 3;
         assert!(
             frames_of(&gsv_doc)?
                 .iter()
-                .any(|f| f["code"] == "TEST_FAILED" && f["file"] == expected_file && f["line"] == expected_line),
+                .any(|f| f["code"] == "TEST_FAILED"
+                    && f["file"] == expected_file
+                    && f["line"] == expected_line),
             "verbose Go subtest {i} misattributed: {gsv_doc}"
         );
     }
@@ -720,8 +774,14 @@ fn ten_adjacent_traces_zero_misattribution_across_go_python_pytest_and_timestamp
     }
     let py_raw = triage_transcript(&py_mix, ExitOutcome::ExitCode(1), None);
     for i in 0..5usize {
-        assert!(!py_raw.contains(&format!("SECRET_PY_{i}")), "leaked secret: {py_raw}");
-        assert!(!py_raw.contains("should_not_double_count"), "leaked body line: {py_raw}");
+        assert!(
+            !py_raw.contains(&format!("SECRET_PY_{i}")),
+            "leaked secret: {py_raw}"
+        );
+        assert!(
+            !py_raw.contains("should_not_double_count"),
+            "leaked body line: {py_raw}"
+        );
     }
     let py_doc = parse_json(&py_raw)?;
     let py_frames = frames_of(&py_doc)?;
@@ -729,17 +789,18 @@ fn ten_adjacent_traces_zero_misattribution_across_go_python_pytest_and_timestamp
         let py_file = format!("src/py_{i}.py");
         let py_line = 10 + i * 5;
         assert!(
-            py_frames
-                .iter()
-                .any(|f| f["code"] == "VALUE_ERROR" && f["file"] == py_file && f["line"] == py_line),
+            py_frames.iter().any(|f| f["code"] == "VALUE_ERROR"
+                && f["file"] == py_file
+                && f["line"] == py_line),
             "Python traceback {i} lost repo frame {py_file}:{py_line} (stdlib clobber?): {py_raw}"
         );
         let rs_file = format!("src/worker_{i}.rs");
         let rs_line = 50 + i * 4;
         assert!(
-            py_frames
-                .iter()
-                .any(|f| f["code"] == "ECONNREFUSED" && f["file"] == rs_file && f["line"] == rs_line && f["col"] == 7),
+            py_frames.iter().any(|f| f["code"] == "ECONNREFUSED"
+                && f["file"] == rs_file
+                && f["line"] == rs_line
+                && f["col"] == 7),
             "Service error {i} lost coords {rs_file}:{rs_line}:7: {py_raw}"
         );
     }
@@ -765,7 +826,10 @@ fn ten_adjacent_traces_zero_misattribution_across_go_python_pytest_and_timestamp
             .iter()
             .find(|f| f["code"] == "JSON_PARSE" && f["file"] == f_name && f["line"] == line)
             .ok_or_else(|| format!("pytest block {i} lost {f_name}:{line}: {pyt10_doc}"))?;
-        assert_eq!(hit["count"], 1, "pytest block {i} double-counted: {pyt10_doc}");
+        assert_eq!(
+            hit["count"], 1,
+            "pytest block {i} double-counted: {pyt10_doc}"
+        );
     }
 
     // 6. Wall-clock timestamps `HH:MM:SS` must NEVER be parsed as `line: MM, col: SS` or shadow real paths!
@@ -783,9 +847,10 @@ fn ten_adjacent_traces_zero_misattribution_across_go_python_pytest_and_timestamp
         let f_name = format!("src/worker_{i}.rs");
         let line = 70 + i;
         assert!(
-            ts_frames
-                .iter()
-                .any(|f| f["code"] == "ECONNREFUSED" && f["file"] == f_name && f["line"] == line && f["col"] == 7),
+            ts_frames.iter().any(|f| f["code"] == "ECONNREFUSED"
+                && f["file"] == f_name
+                && f["line"] == line
+                && f["col"] == 7),
             "timestamp shadowed repo location {f_name}:{line}: {ts_doc}"
         );
     }
@@ -822,15 +887,16 @@ fn go_panic_stack_and_empirical_60_trace_oracle_with_irreducible_limit() -> Resu
     )?;
     let frames = frames_of(&doc)?;
     assert!(
-        frames
-            .iter()
-            .any(|f| f["code"] == "ECONNREFUSED" && f["file"] == "src/worker.rs" && f["line"] == 81 && f["col"] == 7),
+        frames.iter().any(|f| f["code"] == "ECONNREFUSED"
+            && f["file"] == "src/worker.rs"
+            && f["line"] == 81
+            && f["col"] == 7),
         "{raw}"
     );
     assert!(
-        frames
-            .iter()
-            .any(|f| f["code"] == "UNCLASSIFIED" && f["file"] == "src/billing.go" && f["line"] == 14),
+        frames.iter().any(|f| f["code"] == "UNCLASSIFIED"
+            && f["file"] == "src/billing.go"
+            && f["line"] == 14),
         "{raw}"
     );
 
@@ -842,14 +908,19 @@ fn go_panic_stack_and_empirical_60_trace_oracle_with_irreducible_limit() -> Resu
     // 10 non-verbose Go + 10 parallel Go + 10 nested subtests = 30 Go traces.
     let mut go_nv = String::new();
     for i in 0..10usize {
-        go_nv.push_str(&format!("--- FAIL: TestNV{i} (0.01s)\n    nv{i}_test.go:{}: mismatch\n", 10 + i));
+        go_nv.push_str(&format!(
+            "--- FAIL: TestNV{i} (0.01s)\n    nv{i}_test.go:{}: mismatch\n",
+            10 + i
+        ));
     }
     let nv_doc = parse_json(&triage_transcript(&go_nv, ExitOutcome::ExitCode(1), None))?;
     for i in 0..10usize {
         total_cases += 1;
         let expected_f = format!("nv{i}_test.go");
         let expected_l = 10 + i;
-        if frames_of(&nv_doc)?.iter().any(|f| f["code"] == "TEST_FAILED" && f["file"] == expected_f && f["line"] == expected_l) {
+        if frames_of(&nv_doc)?.iter().any(|f| {
+            f["code"] == "TEST_FAILED" && f["file"] == expected_f && f["line"] == expected_l
+        }) {
             exact_hits += 1;
         } else {
             misattributions += 1;
@@ -861,7 +932,10 @@ fn go_panic_stack_and_empirical_60_trace_oracle_with_irreducible_limit() -> Resu
         go_par.push_str(&format!("=== RUN   TestP{i}\n=== PAUSE TestP{i}\n"));
     }
     for i in 0..10usize {
-        go_par.push_str(&format!("=== CONT  TestP{i}\n    p{i}_test.go:{}: mismatch\n", 30 + i));
+        go_par.push_str(&format!(
+            "=== CONT  TestP{i}\n    p{i}_test.go:{}: mismatch\n",
+            30 + i
+        ));
     }
     for i in (0..10usize).rev() {
         go_par.push_str(&format!("--- FAIL: TestP{i} (0.01s)\n"));
@@ -871,7 +945,9 @@ fn go_panic_stack_and_empirical_60_trace_oracle_with_irreducible_limit() -> Resu
         total_cases += 1;
         let expected_f = format!("p{i}_test.go");
         let expected_l = 30 + i;
-        if frames_of(&par_doc)?.iter().any(|f| f["code"] == "TEST_FAILED" && f["file"] == expected_f && f["line"] == expected_l) {
+        if frames_of(&par_doc)?.iter().any(|f| {
+            f["code"] == "TEST_FAILED" && f["file"] == expected_f && f["line"] == expected_l
+        }) {
             exact_hits += 1;
         } else {
             misattributions += 1;
@@ -893,7 +969,12 @@ fn go_panic_stack_and_empirical_60_trace_oracle_with_irreducible_limit() -> Resu
         assert!(!py_raw.contains(&format!("PRIV_{i}")));
         let expected_f = format!("src/b{i}.py");
         let expected_l = 40 + i;
-        if frames_of(&py_doc)?.iter().any(|f| f["code"] == "VALUE_ERROR" && f["file"] == expected_f && f["line"] == expected_l && f["excerpt"].is_null()) {
+        if frames_of(&py_doc)?.iter().any(|f| {
+            f["code"] == "VALUE_ERROR"
+                && f["file"] == expected_f
+                && f["line"] == expected_l
+                && f["excerpt"].is_null()
+        }) {
             exact_hits += 1;
         } else {
             misattributions += 1;
@@ -907,11 +988,18 @@ fn go_panic_stack_and_empirical_60_trace_oracle_with_irreducible_limit() -> Resu
             "Traceback (most recent call last):\n  File \"src/billing_{i}.py\", line {}, in charge\n    post()\n",
             10 + i
         );
-        let err = format!("08:32:4{} ERROR runner ECONNREFUSED in src/worker_{i}.rs:{}:7\n", i % 10, 80 + i);
-        let (_, d) = triage_separated_with_replay(&out, &err, ExitOutcome::ExitCode(1), LineMap::default())?;
+        let err = format!(
+            "08:32:4{} ERROR runner ECONNREFUSED in src/worker_{i}.rs:{}:7\n",
+            i % 10,
+            80 + i
+        );
+        let (_, d) =
+            triage_separated_with_replay(&out, &err, ExitOutcome::ExitCode(1), LineMap::default())?;
         let exp_f = format!("src/worker_{i}.rs");
         let exp_l = 80 + i;
-        if frames_of(&d)?.iter().any(|f| f["code"] == "ECONNREFUSED" && f["file"] == exp_f && f["line"] == exp_l && f["col"] == 7) {
+        if frames_of(&d)?.iter().any(|f| {
+            f["code"] == "ECONNREFUSED" && f["file"] == exp_f && f["line"] == exp_l && f["col"] == 7
+        }) {
             exact_hits += 1;
             split_batch_ok += 1;
         } else {
@@ -927,12 +1015,18 @@ fn go_panic_stack_and_empirical_60_trace_oracle_with_irreducible_limit() -> Resu
             60 + i
         ));
     }
-    let pyt_doc = parse_json(&triage_transcript(&pyt_batch, ExitOutcome::ExitCode(1), None))?;
+    let pyt_doc = parse_json(&triage_transcript(
+        &pyt_batch,
+        ExitOutcome::ExitCode(1),
+        None,
+    ))?;
     for i in 0..10usize {
         total_cases += 1;
         let exp_f = format!("src/m{i}.py");
         let exp_l = 60 + i;
-        if frames_of(&pyt_doc)?.iter().any(|f| f["code"] == "JSON_PARSE" && f["file"] == exp_f && f["line"] == exp_l && f["count"] == 1) {
+        if frames_of(&pyt_doc)?.iter().any(|f| {
+            f["code"] == "JSON_PARSE" && f["file"] == exp_f && f["line"] == exp_l && f["count"] == 1
+        }) {
             exact_hits += 1;
         } else {
             misattributions += 1;
@@ -941,12 +1035,17 @@ fn go_panic_stack_and_empirical_60_trace_oracle_with_irreducible_limit() -> Resu
 
     for i in 0..10usize {
         total_cases += 1;
-        let line = format!("FAILED schema migration {i}: checksum mismatch in journal {}\n", 140 + i);
+        let line = format!(
+            "FAILED schema migration {i}: checksum mismatch in journal {}\n",
+            140 + i
+        );
         let d = parse_json(&triage_transcript(&line, ExitOutcome::ExitCode(1), None))?;
         let fs = frames_of(&d)?;
         if fs.len() == 1
             && fs[0]["code"] == "UNCLASSIFIED"
-            && fs[0]["excerpt"].as_str().is_some_and(|e| e.contains("checksum mismatch"))
+            && fs[0]["excerpt"]
+                .as_str()
+                .is_some_and(|e| e.contains("checksum mismatch"))
         {
             exact_hits += 1;
         } else {
@@ -966,7 +1065,11 @@ fn go_panic_stack_and_empirical_60_trace_oracle_with_irreducible_limit() -> Resu
     // an orphan indented Python `File` frame immediately followed by `SyntaxError` is bit-identical
     // to a genuine CPython headless SyntaxError — proving why preserving `stderr_start` is necessary.
     let unframed_same_stream = "  File \"src/stale.py\", line 14\n    def broken(:\n               ^\nSyntaxError: invalid syntax\n";
-    let merged_doc = parse_json(&triage_transcript(unframed_same_stream, ExitOutcome::ExitCode(1), None))?;
+    let merged_doc = parse_json(&triage_transcript(
+        unframed_same_stream,
+        ExitOutcome::ExitCode(1),
+        None,
+    ))?;
     assert_eq!(frames_of(&merged_doc)?[0]["file"], "src/stale.py");
     let (_, sep_doc) = triage_separated_with_replay(
         "  File \"src/stale.py\", line 14\n    def broken(:\n               ^\n",

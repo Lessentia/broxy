@@ -35,8 +35,16 @@ pub(crate) fn encode_pem(label: &str, der: &[u8]) -> Result<Vec<u8>, ProxyError>
             let c = triplet.get(2).copied().unwrap_or(0);
             out.push(b64_char_ct(a >> 2));
             out.push(b64_char_ct(((a & 3) << 4) | (b >> 4)));
-            out.push(if triplet.len() > 1 { b64_char_ct(((b & 15) << 2) | (c >> 6)) } else { b'=' });
-            out.push(if triplet.len() > 2 { b64_char_ct(c & 63) } else { b'=' });
+            out.push(if triplet.len() > 1 {
+                b64_char_ct(((b & 15) << 2) | (c >> 6))
+            } else {
+                b'='
+            });
+            out.push(if triplet.len() > 2 {
+                b64_char_ct(c & 63)
+            } else {
+                b'='
+            });
         }
         out.push(b'\n');
     }
@@ -253,7 +261,9 @@ pub(crate) fn parse_strict_single_pem(
     bytes: &[u8],
     label: &str,
 ) -> Result<Zeroizing<Vec<u8>>, ProxyError> {
-    let mut result = Zeroizing::new(Vec::with_capacity(bytes.len().min(MAX_PEM_BODY_BYTES) / 4 * 3 + 3));
+    let mut result = Zeroizing::new(Vec::with_capacity(
+        bytes.len().min(MAX_PEM_BODY_BYTES) / 4 * 3 + 3,
+    ));
     let count = for_each_pem_section(bytes, label, PemMode::StrictSingle, |der| {
         result.extend_from_slice(der);
         Ok(())
@@ -320,7 +330,11 @@ pub fn verify_trust_bundle_pem(
     {
         return Err(crypto_error());
     }
-    let mode = if single_cert { PemMode::StrictSingle } else { PemMode::Bundle };
+    let mode = if single_cert {
+        PemMode::StrictSingle
+    } else {
+        PemMode::Bundle
+    };
     let mut matched = false;
     let mut store = RootCertStore::empty();
     let count = for_each_pem_section(bytes, "CERTIFICATE", mode, |der| {

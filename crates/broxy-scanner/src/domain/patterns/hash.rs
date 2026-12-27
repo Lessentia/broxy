@@ -49,7 +49,8 @@ pub(super) fn find_hashes_and_uuids(
             let assignment = (kind != RefKind::Uuid && policy.secrets.is_enabled())
                 .then(|| ambiguous_hex_assignment(&text[..start]))
                 .flatten();
-            let (kind, context_start) = assignment.map_or((kind, start), |key| (RefKind::Secret, key));
+            let (kind, context_start) =
+                assignment.map_or((kind, start), |key| (RefKind::Secret, key));
             out.push(DetectedSpan {
                 start,
                 end: at,
@@ -63,7 +64,10 @@ pub(super) fn find_hashes_and_uuids(
 /// Clean digest handles include a preview. Only give a hash-shaped field value
 /// that treatment when the field identifies it as a digest or Git object.
 fn ambiguous_hex_assignment(prefix: &str) -> Option<usize> {
-    let value = prefix.strip_suffix(['"', '\'']).unwrap_or(prefix).trim_end();
+    let value = prefix
+        .strip_suffix(['"', '\''])
+        .unwrap_or(prefix)
+        .trim_end();
     let name = value.strip_suffix(['=', ':'])?.trim_end();
     let left = name.strip_suffix(['"', '\'']).unwrap_or(name);
     let key = left
@@ -72,7 +76,11 @@ fn ambiguous_hex_assignment(prefix: &str) -> Option<usize> {
     let digest_labels = [
         "sha", "sha1", "sha256", "sha512", "hash", "digest", "checksum", "commit", "oid",
     ];
-    if !is_field_name(key.as_bytes()) || digest_labels.iter().any(|label| key.eq_ignore_ascii_case(label)) {
+    if !is_field_name(key.as_bytes())
+        || digest_labels
+            .iter()
+            .any(|label| key.eq_ignore_ascii_case(label))
+    {
         return None;
     }
     Some(left.len() - key.len())

@@ -109,7 +109,10 @@ fn preclosed_writer() -> io::Result<Stdio> {
 }
 
 fn extract_safe_summary(stderr: &str) -> Result<Option<Value>> {
-    let Some(line) = stderr.lines().find(|l| l.starts_with("broxy: safe_summary=")) else {
+    let Some(line) = stderr
+        .lines()
+        .find(|l| l.starts_with("broxy: safe_summary="))
+    else {
         return Ok(None);
     };
     let json_text = line
@@ -122,7 +125,11 @@ fn efficiency_report(cwd: &Path, home: &Path, runtime: &Path, state: &Path) -> R
     let out = cli(cwd, home, runtime, state, true)
         .args(["feedback", "efficiency"])
         .output()?;
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     Ok(serde_json::from_slice(&out.stdout)?)
 }
 
@@ -141,7 +148,10 @@ fn offline_and_log_capacity_salvage_recover_diagnostics_without_rerunning_child(
     let plain_err = format!("{FACT}INFO {TOK_KEY}={SECRET_TOKEN}\nINFO step complete\n");
     fs::write(root.join("plain_err"), &plain_err)?;
     let no_logzoom_cfg = root.join("no-logzoom.toml");
-    fs::write(&no_logzoom_cfg, "profile = \"minimal\"\n[modules]\nlogzoom = false\n")?;
+    fs::write(
+        &no_logzoom_cfg,
+        "profile = \"minimal\"\n[modules]\nlogzoom = false\n",
+    )?;
 
     // 1) Offline delivery loss (stdout preclosed in agent mode, and /dev/full) recovers E0308!
     let marker_ep = root.join("offline-ep-once");
@@ -156,7 +166,10 @@ fn offline_and_log_capacity_salvage_recover_diagnostics_without_rerunning_child(
     assert_eq!(fs::read_to_string(&marker_ep)?, "x\n");
     let err_ep = String::from_utf8(out_ep.stderr)?;
     assert!(!err_ep.contains(SECRET_TOKEN), "leaked secret: {err_ep}");
-    assert!(!err_ep.contains("log_ref="), "offline leaked log_ref: {err_ep}");
+    assert!(
+        !err_ep.contains("log_ref="),
+        "offline leaked log_ref: {err_ep}"
+    );
     assert!(err_ep.contains("safe_summary=triage_fallback"), "{err_ep}");
     let doc_ep = extract_safe_summary(&err_ep)?.ok_or("expected offline delivery summary")?;
     assert_eq!(doc_ep["schema"], "broxy.triage.v2");
@@ -167,7 +180,10 @@ fn offline_and_log_capacity_salvage_recover_diagnostics_without_rerunning_child(
 
     #[cfg(target_os = "linux")]
     {
-        for (label, extra_cfg) in [("offline-full", None), ("offline-nologzoom-full", Some(&no_logzoom_cfg))] {
+        for (label, extra_cfg) in [
+            ("offline-full", None),
+            ("offline-nologzoom-full", Some(&no_logzoom_cfg)),
+        ] {
             let marker = root.join(format!("{label}-once"));
             let script = format!("echo x >> '{}'; cat plain_err", marker.display());
             let mut cmd = cli(&root, &home, &runtime, &state, true);
@@ -238,7 +254,14 @@ fn offline_and_log_capacity_salvage_recover_diagnostics_without_rerunning_child(
         let script = format!("echo x >> '{}'; cat plain_err", marker.display());
         let out = cli(&root, &home, &runtime, &state, true)
             .env("BROXY_SESSION_ID", format!("sess_{label}"))
-            .args(["run", "--socket", sock.to_str().ok_or("sock")?, "--shell", "--", &script])
+            .args([
+                "run",
+                "--socket",
+                sock.to_str().ok_or("sock")?,
+                "--shell",
+                "--",
+                &script,
+            ])
             .output()?;
         stop.store(true, Ordering::Relaxed);
         srv.join().map_err(|_| "mock panicked")??;
@@ -264,7 +287,12 @@ fn offline_and_log_capacity_salvage_recover_diagnostics_without_rerunning_child(
         for code in [0i32, 47] {
             let status = cli(&root, &home, &runtime, &state, true)
                 .env("BROXY_SESSION_MODE", "manual")
-                .args(["run", "--shell", "--", &format!("cat plain_err; exit {code}")])
+                .args([
+                    "run",
+                    "--shell",
+                    "--",
+                    &format!("cat plain_err; exit {code}"),
+                ])
                 .stdout(preclosed_writer()?)
                 .stderr(File::options().write(true).open("/dev/full")?)
                 .status()?;
@@ -288,13 +316,19 @@ fn offline_and_log_capacity_salvage_recover_diagnostics_without_rerunning_child(
         assert_eq!(raw_out.status.code(), Some(2));
         let raw_err = String::from_utf8(raw_out.stderr)?;
         assert!(raw_err.contains("protection=refused"), "{raw_err}");
-        assert!(!raw_err.contains("stdout output failed"), "duplicate io diagnostic: {raw_err}");
+        assert!(
+            !raw_err.contains("stdout output failed"),
+            "duplicate io diagnostic: {raw_err}"
+        );
     }
 
     let rep = efficiency_report(&root, &home, &runtime, &state)?;
     let rec = &rep["last_7_days"]["recovery"];
     assert_eq!(rec["status"], "complete");
-    assert_eq!(rec["scope_limit"], "cli_write_only_client_read_and_answer_unobserved");
+    assert_eq!(
+        rec["scope_limit"],
+        "cli_write_only_client_read_and_answer_unobserved"
+    );
     assert_eq!(rec["metrics"]["unattributed_events"], 0);
     assert!(rec["metrics"]["safe_summary_written"].as_u64().unwrap_or(0) >= 1);
     assert!(rec["metrics"]["no_artifact_written"].as_u64().unwrap_or(0) >= 2);
@@ -439,7 +473,10 @@ fn recovery_telemetry_distinguishes_prepared_written_lost_and_preserves_rollback
     assert_eq!(fs::metadata(&rec_path)?.mode() & 0o077, 0);
     let rec_raw = fs::read_to_string(&rec_path)?;
     for forbidden in [MARKER, SECRET_TOKEN, "{{ref:", "mixed_bad", "big_log"] {
-        assert!(!rec_raw.contains(forbidden), "leaked {forbidden} in recovery store");
+        assert!(
+            !rec_raw.contains(forbidden),
+            "leaked {forbidden} in recovery store"
+        );
     }
 
     // Simulate rollback to 40d33fcb1d21: increment legacy failed_after_spawn without touching recovery store.
@@ -451,7 +488,10 @@ fn recovery_telemetry_distinguishes_prepared_written_lost_and_preserves_rollback
 
     let partial = efficiency_report(&root, &home, &runtime, &state)?;
     assert_eq!(partial["last_7_days"]["recovery"]["status"], "partial");
-    assert_eq!(partial["last_7_days"]["recovery"]["metrics"]["unattributed_events"], 1);
+    assert_eq!(
+        partial["last_7_days"]["recovery"]["metrics"]["unattributed_events"],
+        1
+    );
     assert_eq!(
         partial["last_7_days"]["recovery"]["metrics"]["child_zero_unattributed_events"],
         1
@@ -497,7 +537,13 @@ fn raw_closed_stderr_records_not_attempted_while_both_closed_notice_records_read
     //    so exit 47 is preserved and notice_reader_closed_total stays 0!
     let only_err = cli(&root, &home, &runtime, &state, true)
         .env("BROXY_SESSION_MODE", "manual")
-        .args(["run", "--raw", "--shell", "--", "printf 'child err\\n' >&2; exit 47"])
+        .args([
+            "run",
+            "--raw",
+            "--shell",
+            "--",
+            "printf 'child err\\n' >&2; exit 47",
+        ])
         .stdout(Stdio::piped())
         .stderr(preclosed_writer()?)
         .output()?;
@@ -510,13 +556,22 @@ fn raw_closed_stderr_records_not_attempted_while_both_closed_notice_records_read
     assert_eq!(rec1["metrics"]["unattributed_events"], 0);
     assert_eq!(rec1["metrics"]["notice_reader_closed_total"], 0);
     assert_eq!(rec1["metrics"]["notice_write_lost_total"], 0);
-    assert_eq!(rec1["counts"]["by_artifact_write"]["none"]["not_attempted"], 1);
+    assert_eq!(
+        rec1["counts"]["by_artifact_write"]["none"]["not_attempted"],
+        1
+    );
 
     // 2) --raw child writes ONLY to preclosed stdout with preclosed stderr (agent mode, exit 47):
     //    stderr had NOT failed before finish, so notice attempt runs and observes ReaderClosed.
     let both_closed = cli(&root, &home, &runtime, &state, true)
         .env("BROXY_SESSION_MODE", "manual")
-        .args(["run", "--raw", "--shell", "--", "printf 'child out\\n'; exit 47"])
+        .args([
+            "run",
+            "--raw",
+            "--shell",
+            "--",
+            "printf 'child out\\n'; exit 47",
+        ])
         .stdout(preclosed_writer()?)
         .stderr(preclosed_writer()?)
         .status()?;
@@ -528,15 +583,27 @@ fn raw_closed_stderr_records_not_attempted_while_both_closed_notice_records_read
     assert_eq!(rec2["metrics"]["unattributed_events"], 0);
     assert_eq!(rec2["metrics"]["notice_reader_closed_total"], 1);
     assert_eq!(rec2["metrics"]["notice_write_lost_total"], 1);
-    assert_eq!(rec2["counts"]["by_artifact_write"]["none"]["not_attempted"], 1);
-    assert_eq!(rec2["counts"]["by_artifact_write"]["none"]["reader_closed"], 1);
+    assert_eq!(
+        rec2["counts"]["by_artifact_write"]["none"]["not_attempted"],
+        1
+    );
+    assert_eq!(
+        rec2["counts"]["by_artifact_write"]["none"]["reader_closed"],
+        1
+    );
 
     // 3) Linux /dev/full on stderr only in --raw: no notice attempted -> notice_write_fault_total == 0.
     #[cfg(target_os = "linux")]
     {
         let full_err = cli(&root, &home, &runtime, &state, true)
             .env("BROXY_SESSION_MODE", "manual")
-            .args(["run", "--raw", "--shell", "--", "printf 'child err\\n' >&2; exit 47"])
+            .args([
+                "run",
+                "--raw",
+                "--shell",
+                "--",
+                "printf 'child err\\n' >&2; exit 47",
+            ])
             .stdout(Stdio::piped())
             .stderr(File::options().write(true).open("/dev/full")?)
             .output()?;
@@ -545,7 +612,10 @@ fn raw_closed_stderr_records_not_attempted_while_both_closed_notice_records_read
         let rec3 = &rep3["last_7_days"]["recovery"];
         assert_eq!(rec3["status"], "complete");
         assert_eq!(rec3["metrics"]["notice_write_fault_total"], 0);
-        assert_eq!(rec3["counts"]["by_artifact_write"]["none"]["not_attempted"], 2);
+        assert_eq!(
+            rec3["counts"]["by_artifact_write"]["none"]["not_attempted"],
+            2
+        );
     }
     Ok(())
 }

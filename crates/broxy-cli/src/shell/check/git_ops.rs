@@ -182,7 +182,9 @@ pub(crate) fn has_broxy_hook(hooks_dir: &Path, name: &str) -> bool {
         !trimmed.is_empty()
             && !trimmed.starts_with('#')
             && trimmed.contains("check")
-            && (trimmed.contains("broxy") || trimmed.contains("--staged") || trimmed.contains("--commit-msg"))
+            && (trimmed.contains("broxy")
+                || trimmed.contains("--staged")
+                || trimmed.contains("--commit-msg"))
     })
 }
 

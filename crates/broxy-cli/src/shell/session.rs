@@ -81,7 +81,10 @@ impl Workspace {
                 return Err("runtime path inside project".into());
             }
             return Ok(Some(Self {
-                dir, uid, marker: root.join(".git"), identity: (marker.dev(), marker.ino()),
+                dir,
+                uid,
+                marker: root.join(".git"),
+                identity: (marker.dev(), marker.ino()),
             }));
         }
         Ok(None)
@@ -110,16 +113,15 @@ impl Workspace {
             Ok(m)
                 if m.file_type().is_socket()
                     && m.uid() == self.uid
-                    && m.mode() & 0o777 == 0o600 =>
-            {}
+                    && m.mode() & 0o777 == 0o600 => {}
             Ok(_) => return Err("expected a private session socket".into()),
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
             Err(e) => return Err(e.into()),
         }
-        let Some(caps) = probe(&socket)? else { return Ok(false) };
-        if caps.protocol_version != runner::PROTOCOL
-            || !caps.supports_reports()
-        {
+        let Some(caps) = probe(&socket)? else {
+            return Ok(false);
+        };
+        if caps.protocol_version != runner::PROTOCOL || !caps.supports_reports() {
             return Err("incompatible workspace session".into());
         }
         Ok(true)
@@ -129,7 +131,9 @@ impl Workspace {
     pub(super) fn lease(&self, access: Access) -> Outcome<Option<File>> {
         let config = match access {
             Access::Read => {
-                if !self.dir.try_exists()? { return Ok(None); }
+                if !self.dir.try_exists()? {
+                    return Ok(None);
+                }
                 let dir = self.directory()?;
                 wait_for(|| dir.try_lock_shared(), || Ok(true))?;
                 return Ok(self.ready()?.then_some(dir));
@@ -139,18 +143,23 @@ impl Workspace {
         };
         let dir = self.directory()?;
         let mut child: Option<Child> = None;
-        wait_for(|| dir.try_lock_shared(), || {
-            if self.ready()? { return Ok(true); }
-            dir.unlock()?;
-            if let Some(process) = &mut child {
-                if let Some(status) = process.try_wait()? {
-                    return Err(format!("session exited during startup ({status})").into());
+        wait_for(
+            || dir.try_lock_shared(),
+            || {
+                if self.ready()? {
+                    return Ok(true);
                 }
-            } else {
-                child = Some(start(config.as_deref())?);
-            }
-            Ok(false)
-        })?;
+                dir.unlock()?;
+                if let Some(process) = &mut child {
+                    if let Some(status) = process.try_wait()? {
+                        return Err(format!("session exited during startup ({status})").into());
+                    }
+                } else {
+                    child = Some(start(config.as_deref())?);
+                }
+                Ok(false)
+            },
+        )?;
         Ok(Some(dir))
     }
 
@@ -170,8 +179,9 @@ impl Workspace {
         dir.unlock()?;
         while let Some(age) = daemon.idle_ms() {
             thread::sleep(Duration::from_millis(250));
-            if !ipc.is_bound() || !fs::symlink_metadata(&workspace.marker)
-                .is_ok_and(|m| (m.dev(), m.ino()) == workspace.identity)
+            if !ipc.is_bound()
+                || !fs::symlink_metadata(&workspace.marker)
+                    .is_ok_and(|m| (m.dev(), m.ino()) == workspace.identity)
             {
                 break;
             }
@@ -210,10 +220,17 @@ fn wait_for(
 }
 
 /// Only the long-lived helper must drop caller-owned pipes and locks.
-#[expect(unsafe_code, reason = "pre_exec changes flags only in the forked helper")]
+#[expect(
+    unsafe_code,
+    reason = "pre_exec changes flags only in the forked helper"
+)]
 fn isolate(cmd: &mut Command) -> io::Result<()> {
     let mut inherited = Vec::new();
-    let dir = if cfg!(target_os = "linux") { "/proc/self/fd" } else { "/dev/fd" };
+    let dir = if cfg!(target_os = "linux") {
+        "/proc/self/fd"
+    } else {
+        "/dev/fd"
+    };
     for entry in fs::read_dir(dir)? {
         let name = entry?.file_name();
         if let Some(fd) = name.to_str().and_then(|s| s.parse::<libc::c_int>().ok())
@@ -229,7 +246,9 @@ fn isolate(cmd: &mut Command) -> io::Result<()> {
             for &fd in &inherited {
                 if libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) < 0 {
                     let e = io::Error::last_os_error();
-                    if e.raw_os_error() != Some(libc::EBADF) { return Err(e); }
+                    if e.raw_os_error() != Some(libc::EBADF) {
+                        return Err(e);
+                    }
                 }
             }
             Ok(())
@@ -262,7 +281,11 @@ fn start(config: Option<&Path>) -> Outcome<Child> {
     if let Some(path) = config {
         cmd.arg("--config").arg(path);
     }
-    Ok(cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?)
+    Ok(cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?)
 }
 
 #[test]

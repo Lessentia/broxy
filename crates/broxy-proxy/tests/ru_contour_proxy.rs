@@ -184,7 +184,10 @@ fn ru_compliance_blocks_pdf_binary_and_roundtrips_append_only_micro_tokens() -> 
         body_t1
     );
     let resp_t1 = send_raw(proxy.local_addr(), &req_t1)?;
-    assert!(resp_t1.starts_with("HTTP/1.1 200 OK"), "t1 failed: {resp_t1}");
+    assert!(
+        resp_t1.starts_with("HTTP/1.1 200 OK"),
+        "t1 failed: {resp_t1}"
+    );
     assert!(
         resp_t1.contains(hash),
         "clean sha handle should rehydrate back to client after wire decode: {resp_t1}"
@@ -197,17 +200,31 @@ fn ru_compliance_blocks_pdf_binary_and_roundtrips_append_only_micro_tokens() -> 
         body_t2
     );
     let resp_t2 = send_raw(proxy.local_addr(), &req_t2)?;
-    assert!(resp_t2.starts_with("HTTP/1.1 200 OK"), "t2 failed: {resp_t2}");
+    assert!(
+        resp_t2.starts_with("HTTP/1.1 200 OK"),
+        "t2 failed: {resp_t2}"
+    );
 
     proxy.shutdown();
     daemon.shutdown();
 
     let seen = mock.join().map_err(|_| "mock upstream panicked")?;
     assert_eq!(seen.len(), 2);
-    assert!(seen[0].contains("@H1"), "upstream T1 must see @H1: {}", seen[0]);
-    assert!(seen[1].contains("@H1"), "upstream T2 must reuse @H1: {}", seen[1]);
+    assert!(
+        seen[0].contains("@H1"),
+        "upstream T1 must see @H1: {}",
+        seen[0]
+    );
+    assert!(
+        seen[1].contains("@H1"),
+        "upstream T2 must reuse @H1: {}",
+        seen[1]
+    );
     assert!(!seen[0].contains(hash), "raw hash leaked to upstream");
-    assert!(!seen[0].contains("ref:sha_"), "verbose handle was not compacted");
+    assert!(
+        !seen[0].contains("ref:sha_"),
+        "verbose handle was not compacted"
+    );
     Ok(())
 }
 

@@ -48,9 +48,7 @@ pub(super) fn prefix_conflicts_with_key(prefix: &str, key: &str) -> bool {
 
 pub(super) fn has_foreign_primary_owner(lexed: &LexedLine, raw_visible: &str, key: &str) -> bool {
     let claims = scan_identity_claims(lexed, raw_visible, key);
-    claims.matched_primary.is_none()
-        && claims.matched_header.is_none()
-        && claims.foreign_owner
+    claims.matched_primary.is_none() && claims.matched_header.is_none() && claims.foreign_owner
 }
 
 pub(super) fn line_declares_own_header_or_primary(
@@ -163,7 +161,10 @@ fn record_id_pair(
         let (slot, matched_keys) = if is_meta {
             (&mut summary.matched_meta, &mut summary.matched_meta_keys)
         } else {
-            (&mut summary.matched_primary, &mut summary.matched_primary_keys)
+            (
+                &mut summary.matched_primary,
+                &mut summary.matched_primary_keys,
+            )
         };
         if slot.is_none() {
             *slot = Some(format!("{}={key}", pair.key));
@@ -209,17 +210,21 @@ fn check_header_pair(
 }
 
 fn match_neutral_pair(lexed: &LexedLine, key: &str) -> Option<PlainMatch> {
-    let matched_key = lexed.items.iter().enumerate().find_map(|(idx, item)| match item {
-        LexItem::Pair(pair)
-            if classify_field_role(&pair.key) == FieldRole::Neutral
-                && pair.value_kind != ValueKind::Empty
-                && !xref::prev_bare_is_strong_cross_ref(lexed, idx)
-                && pair_value_matches_key(pair, key) =>
-        {
-            Some(pair.key.clone())
-        }
-        LexItem::Pair(_) | LexItem::Bare(_) | LexItem::Quoted(_) => None,
-    })?;
+    let matched_key = lexed
+        .items
+        .iter()
+        .enumerate()
+        .find_map(|(idx, item)| match item {
+            LexItem::Pair(pair)
+                if classify_field_role(&pair.key) == FieldRole::Neutral
+                    && pair.value_kind != ValueKind::Empty
+                    && !xref::prev_bare_is_strong_cross_ref(lexed, idx)
+                    && pair_value_matches_key(pair, key) =>
+            {
+                Some(pair.key.clone())
+            }
+            LexItem::Pair(_) | LexItem::Bare(_) | LexItem::Quoted(_) => None,
+        })?;
     let lower = matched_key.to_ascii_lowercase();
     let conflicting = lexed.items.iter().any(|item| match item {
         LexItem::Pair(p) => {
@@ -234,7 +239,9 @@ fn match_neutral_pair(lexed: &LexedLine, key: &str) -> Option<PlainMatch> {
             "{matched_key}={key} [conflicting id]"
         ))))
     } else {
-        Some(PlainMatch::Clean(cap_anchor(&format!("{matched_key}={key}"))))
+        Some(PlainMatch::Clean(cap_anchor(&format!(
+            "{matched_key}={key}"
+        ))))
     }
 }
 
@@ -264,8 +271,9 @@ fn match_multi_token_bare_key(lexed: &LexedLine, raw_visible: &str, key: &str) -
     let mut run_start: Option<usize> = None;
     let mut run_end = 0usize;
     let check_span = |s: usize, e: usize| {
-        tokens::find_delimited_in_span(raw_visible, s, e, key)
-            .map(|found| PlainMatch::Clean(cap_anchor(&tokens::plain_anchor(raw_visible, found, key))))
+        tokens::find_delimited_in_span(raw_visible, s, e, key).map(|found| {
+            PlainMatch::Clean(cap_anchor(&tokens::plain_anchor(raw_visible, found, key)))
+        })
     };
     for (idx, item) in lexed.items.iter().enumerate() {
         match item {

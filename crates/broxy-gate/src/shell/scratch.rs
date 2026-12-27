@@ -1,4 +1,7 @@
-use super::{build_slot::managed_tmp, process::{Result, git}};
+use super::{
+    build_slot::managed_tmp,
+    process::{Result, git},
+};
 use std::{
     env, fs,
     io::{self, ErrorKind},
@@ -252,7 +255,10 @@ mod tests {
         fs::write(live_repo.join("lib.rs"), "v2-mutated-live")?;
 
         let slot = PrivateSlot::clone_from_snapshot(&snapshot)?;
-        assert_eq!(slot.root().parent(), Some(env::temp_dir().canonicalize()?.as_path()));
+        assert_eq!(
+            slot.root().parent(),
+            Some(env::temp_dir().canonicalize()?.as_path())
+        );
         let cloned = fs::read_to_string(slot.root().join("lib.rs"))?;
         let has_target = slot.root().join("target").exists();
         slot.clean()?;

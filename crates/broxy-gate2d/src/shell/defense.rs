@@ -7,10 +7,7 @@ use super::{
     uds,
 };
 use crate::domain::{
-    adjudicate::Priors,
-    calibration::Calibration,
-    cascade::CascadeConfig,
-    tag::Policy,
+    adjudicate::Priors, calibration::Calibration, cascade::CascadeConfig, tag::Policy,
 };
 use crate::domain::{
     defense::{Mode, compose, cutoff, quasi},

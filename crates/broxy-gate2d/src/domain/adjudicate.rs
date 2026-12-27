@@ -42,9 +42,9 @@ pub(crate) use lexicon::{
     at_sentence_start, extend_trailing_name_suffix, is_init_surname_or_name, is_institutional_cap,
     is_non_name_sentence_starter, is_non_person_cap, is_patronymic_word,
 };
-use residual::named;
 pub use residual::harmless_residual;
 pub(crate) use residual::has_code_text_person_hit;
+use residual::named;
 use terms::TERMS;
 
 fn has_secret_word(folded: &str) -> bool {
@@ -68,11 +68,14 @@ pub(super) fn leading_medical_catalog_code_end(text: &str) -> Option<usize> {
         && b.get(4).is_some_and(u8::is_ascii_uppercase);
     let is_nomenclature = b.len() == 10
         && matches!(b.first(), Some(b'A' | b'B'))
-        && b.get(1..3).is_some_and(|d| d.iter().all(u8::is_ascii_digit))
+        && b.get(1..3)
+            .is_some_and(|d| d.iter().all(u8::is_ascii_digit))
         && b.get(3) == Some(&b'.')
-        && b.get(4..6).is_some_and(|d| d.iter().all(u8::is_ascii_digit))
+        && b.get(4..6)
+            .is_some_and(|d| d.iter().all(u8::is_ascii_digit))
         && b.get(6) == Some(&b'.')
-        && b.get(7..10).is_some_and(|d| d.iter().all(u8::is_ascii_digit));
+        && b.get(7..10)
+            .is_some_and(|d| d.iter().all(u8::is_ascii_digit));
     if (is_atc || is_nomenclature) && trimmed.len() > token.len() {
         Some(offset + token.len())
     } else {

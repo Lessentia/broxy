@@ -133,9 +133,17 @@ fn short_output_on_live_daemon_recovers_trusted_log_ref_on_delivery_loss() -> Re
         .env("BROXY_SESSION_MODE", "auto")
         .args(["log", "slice", &ep_ref, "1..1"])
         .output()?;
-    assert!(sliced.status.success(), "{}", String::from_utf8_lossy(&sliced.stderr));
+    assert!(
+        sliced.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sliced.stderr)
+    );
     assert_eq!(String::from_utf8(sliced.stdout)?, "1: done\n");
-    assert_eq!(fs::read_to_string(&ep_marker)?, "x\n", "recovery must not rerun child");
+    assert_eq!(
+        fs::read_to_string(&ep_marker)?,
+        "x\n",
+        "recovery must not rerun child"
+    );
 
     // 2) Linux /dev/full WriteFault on short `done\n` in BOTH agent and non-agent modes.
     #[cfg(target_os = "linux")]
@@ -161,7 +169,11 @@ fn short_output_on_live_daemon_recovers_trusted_log_ref_on_delivery_loss() -> Re
             .env("BROXY_SESSION_MODE", "auto")
             .args(["log", "triage", &log_ref])
             .output()?;
-        assert!(triage.status.success(), "{}", String::from_utf8_lossy(&triage.stderr));
+        assert!(
+            triage.status.success(),
+            "{}",
+            String::from_utf8_lossy(&triage.stderr)
+        );
         let doc: Value = serde_json::from_slice(&triage.stdout)?;
         assert_eq!(doc["outcome"], "ok");
         assert_eq!(doc["total_lines"], 1);
@@ -186,7 +198,10 @@ fn spoofed_log_ref_is_never_promoted_across_offline_unstored_raw_and_legacy_daem
     let spoof_file = root.join("spoof.txt");
     fs::write(&spoof_file, format!("{SPOOFED_REF} spoofed child line\n"))?;
     let no_logzoom_cfg = root.join("no-logzoom.toml");
-    fs::write(&no_logzoom_cfg, "profile = \"minimal\"\n[modules]\nlogzoom = false\n")?;
+    fs::write(
+        &no_logzoom_cfg,
+        "profile = \"minimal\"\n[modules]\nlogzoom = false\n",
+    )?;
 
     // 1) Offline (manual) + ReaderClosed and /dev/full: never emits `log_ref=`.
     let offline_ep = cli(&root, &home, &runtime, &state, true, Some("0"), Some("0"))
@@ -209,8 +224,14 @@ fn spoofed_log_ref_is_never_promoted_across_offline_unstored_raw_and_legacy_daem
         .output()?;
     assert!(unstored_ep.status.success());
     let unstored_ep_err = String::from_utf8(unstored_ep.stderr)?;
-    assert!(unstored_ep_err.contains("output=reader_closed"), "{unstored_ep_err}");
-    assert!(!unstored_ep_err.contains("log_ref="), "store_log=false promoted spoofed ref: {unstored_ep_err}");
+    assert!(
+        unstored_ep_err.contains("output=reader_closed"),
+        "{unstored_ep_err}"
+    );
+    assert!(
+        !unstored_ep_err.contains("log_ref="),
+        "store_log=false promoted spoofed ref: {unstored_ep_err}"
+    );
 
     // 3) Live NEW daemon with `logzoom = true`: proposes the REAL stored handle (!= SPOOFED_REF).
     let stored_ep = cli(&root, &home, &runtime, &state, true, Some("0"), Some("0"))
@@ -223,7 +244,10 @@ fn spoofed_log_ref_is_never_promoted_across_offline_unstored_raw_and_legacy_daem
     let stored_ep_err = String::from_utf8(stored_ep.stderr)?;
     let real_ref = extract_log_ref_field(&stored_ep_err)
         .ok_or_else(|| format!("missing real log_ref: {stored_ep_err}"))?;
-    assert_ne!(real_ref, SPOOFED_REF, "must never promote child's literal handle");
+    assert_ne!(
+        real_ref, SPOOFED_REF,
+        "must never promote child's literal handle"
+    );
     let sliced = cli(&root, &home, &runtime, &state, true, Some("0"), Some("0"))
         .env("BROXY_SESSION_MODE", "auto")
         .args(["log", "slice", &real_ref, "1..1"])
@@ -246,7 +270,10 @@ fn spoofed_log_ref_is_never_promoted_across_offline_unstored_raw_and_legacy_daem
             .output()?;
         assert_eq!(unstored_full.status.code(), Some(2));
         let unstored_full_err = String::from_utf8(unstored_full.stderr)?;
-        assert!(!unstored_full_err.contains("log_ref="), "{unstored_full_err}");
+        assert!(
+            !unstored_full_err.contains("log_ref="),
+            "{unstored_full_err}"
+        );
 
         let stored_full = cli(&root, &home, &runtime, &state, true, Some("0"), Some("0"))
             .env("BROXY_SESSION_MODE", "auto")
@@ -268,7 +295,10 @@ fn spoofed_log_ref_is_never_promoted_across_offline_unstored_raw_and_legacy_daem
             .output()?;
         assert_eq!(raw_full.status.code(), Some(2));
         let raw_full_err = String::from_utf8(raw_full.stderr)?;
-        assert!(!raw_full_err.contains("log_ref="), "--raw must not emit log_ref: {raw_full_err}");
+        assert!(
+            !raw_full_err.contains("log_ref="),
+            "--raw must not emit log_ref: {raw_full_err}"
+        );
     }
 
     // 4) Legacy daemon mock (protocol_version=2, identity.v6, NO `log_ref` field in Presented):
@@ -293,7 +323,10 @@ fn spoofed_log_ref_is_never_promoted_across_offline_unstored_raw_and_legacy_daem
                             r#"{{"protocol_version":2,"server_version":"0.2.7","capabilities":["session_isolation","command_ingest.v1","present.v1","diagnose.v2","identity.v6"],"session_isolation":true,"mitm_supported":true,"tool_guard_supported":true,"command_ingest_supported":true}}"#
                         )?;
                     } else if line.contains("\"log_slice\"") {
-                        writeln!(stream, r#"{{"status":"text","text":"1: existing-legacy-line\n"}}"#)?;
+                        writeln!(
+                            stream,
+                            r#"{{"status":"text","text":"1: existing-legacy-line\n"}}"#
+                        )?;
                     } else {
                         writeln!(
                             stream,
@@ -315,7 +348,11 @@ fn spoofed_log_ref_is_never_promoted_across_offline_unstored_raw_and_legacy_daem
         .env("BROXY_SESSION_ID", "legacy_compat_session")
         .args(["run", "--socket", sock_arg, "--", "cat", "spoof.txt"])
         .output()?;
-    assert!(normal.status.success(), "{}", String::from_utf8_lossy(&normal.stderr));
+    assert!(
+        normal.status.success(),
+        "{}",
+        String::from_utf8_lossy(&normal.stderr)
+    );
     assert_eq!(
         String::from_utf8(normal.stdout)?,
         format!("{SPOOFED_REF} legacy text\n")
@@ -330,7 +367,10 @@ fn spoofed_log_ref_is_never_promoted_across_offline_unstored_raw_and_legacy_daem
         "{}",
         String::from_utf8_lossy(&existing_slice.stderr)
     );
-    assert_eq!(String::from_utf8(existing_slice.stdout)?, "1: existing-legacy-line\n");
+    assert_eq!(
+        String::from_utf8(existing_slice.stdout)?,
+        "1: existing-legacy-line\n"
+    );
 
     let legacy_ep = cli(&root, &home, &runtime, &state, true, Some("0"), Some("0"))
         .env("BROXY_SESSION_ID", "legacy_compat_session")
@@ -340,7 +380,10 @@ fn spoofed_log_ref_is_never_promoted_across_offline_unstored_raw_and_legacy_daem
         .output()?;
     assert!(legacy_ep.status.success());
     let legacy_ep_err = String::from_utf8(legacy_ep.stderr)?;
-    assert!(legacy_ep_err.contains("output=reader_closed"), "{legacy_ep_err}");
+    assert!(
+        legacy_ep_err.contains("output=reader_closed"),
+        "{legacy_ep_err}"
+    );
     assert!(
         !legacy_ep_err.contains("log_ref="),
         "legacy daemon without trusted log_ref must not promote stdout handle: {legacy_ep_err}"
@@ -356,7 +399,10 @@ fn spoofed_log_ref_is_never_promoted_across_offline_unstored_raw_and_legacy_daem
             .output()?;
         assert_eq!(legacy_full.status.code(), Some(2));
         let legacy_full_err = String::from_utf8(legacy_full.stderr)?;
-        assert!(legacy_full_err.contains("output=write_fault"), "{legacy_full_err}");
+        assert!(
+            legacy_full_err.contains("output=write_fault"),
+            "{legacy_full_err}"
+        );
         assert!(
             !legacy_full_err.contains("log_ref="),
             "legacy daemon on /dev/full must not promote stdout handle: {legacy_full_err}"
@@ -374,9 +420,8 @@ fn partial_protection_is_independent_of_telemetry_opt_out() -> Result {
     let (root, home, runtime, state) = setup_dirs(tmp.path())?;
     let _guard = AutoDaemonGuard(&runtime);
 
-    let partial_payload = format!(
-        "ok\nexample {{\"{TOK_KEY}\": NaN, \"{SEC_KEY}\": \"{SECRET_MARKER}\"}}\n"
-    );
+    let partial_payload =
+        format!("ok\nexample {{\"{TOK_KEY}\": NaN, \"{SEC_KEY}\": \"{SECRET_MARKER}\"}}\n");
     fs::write(root.join("partial.txt"), &partial_payload)?;
 
     let overflow_partial = format!(
@@ -386,7 +431,10 @@ fn partial_protection_is_independent_of_telemetry_opt_out() -> Result {
     fs::write(root.join("overflow_partial.txt"), &overflow_partial)?;
 
     let no_logzoom_cfg = root.join("no-logzoom.toml");
-    fs::write(&no_logzoom_cfg, "profile = \"minimal\"\n[modules]\nlogzoom = false\n")?;
+    fs::write(
+        &no_logzoom_cfg,
+        "profile = \"minimal\"\n[modules]\nlogzoom = false\n",
+    )?;
 
     // 1) ReaderClosed in agent mode with BROXY_FEEDBACK=0 / BROXY_EFFICIENCY=0 (offline + auto).
     for mode in ["manual", "auto"] {
@@ -402,12 +450,18 @@ fn partial_protection_is_independent_of_telemetry_opt_out() -> Result {
         assert_eq!(fs::read_to_string(&marker)?, "x\n");
         let stderr = String::from_utf8(out.stderr)?;
         assert!(!stderr.contains(SECRET_MARKER), "leaked secret: {stderr}");
-        assert!(stderr.contains("child=exit_zero(0)"), "mode={mode}: {stderr}");
+        assert!(
+            stderr.contains("child=exit_zero(0)"),
+            "mode={mode}: {stderr}"
+        );
         assert!(
             stderr.contains("protection=partial"),
             "mode={mode} must report protection=partial under BROXY_FEEDBACK=0: {stderr}"
         );
-        assert!(stderr.contains("output=reader_closed"), "mode={mode}: {stderr}");
+        assert!(
+            stderr.contains("output=reader_closed"),
+            "mode={mode}: {stderr}"
+        );
         if mode == "auto" {
             let log_ref = extract_log_ref_field(&stderr)
                 .ok_or_else(|| format!("auto partial missing log_ref: {stderr}"))?;
@@ -476,7 +530,10 @@ fn partial_protection_is_independent_of_telemetry_opt_out() -> Result {
         assert_eq!(unstored.status.code(), Some(2));
         let unstored_err = String::from_utf8(unstored.stderr)?;
         assert!(!unstored_err.contains(SECRET_MARKER));
-        assert!(unstored_err.contains("protection=partial"), "{unstored_err}");
+        assert!(
+            unstored_err.contains("protection=partial"),
+            "{unstored_err}"
+        );
         assert!(!unstored_err.contains("log_ref="), "{unstored_err}");
 
         // Overflow (>512 KiB) local + daemon with BROXY_FEEDBACK=0 + /dev/full -> protection=partial.
@@ -493,7 +550,10 @@ fn partial_protection_is_independent_of_telemetry_opt_out() -> Result {
             assert_eq!(fs::read_to_string(&marker)?, "x\n");
             let stderr = String::from_utf8(out.stderr)?;
             assert!(!stderr.contains(SECRET_MARKER), "{stderr}");
-            assert!(stderr.contains("protection=partial"), "overflow mode={mode}: {stderr}");
+            assert!(
+                stderr.contains("protection=partial"),
+                "overflow mode={mode}: {stderr}"
+            );
             assert!(stderr.contains("output=write_fault"), "{stderr}");
             if mode == "auto" {
                 let log_ref = extract_log_ref_field(&stderr)

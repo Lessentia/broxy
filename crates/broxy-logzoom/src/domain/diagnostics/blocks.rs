@@ -69,7 +69,9 @@ impl BlockKind {
         line: &'a str,
     ) -> Option<Self> {
         if is_pytest_error_line(line) {
-            if source_exc.is_none() { *source_exc = Self::pytest_error_exception(line); }
+            if source_exc.is_none() {
+                *source_exc = Self::pytest_error_exception(line);
+            }
             Some(Self::PytestError)
         } else if Self::is_compatible_pytest_footer(*source_exc, line) {
             Some(Self::TracebackDone)
@@ -88,7 +90,11 @@ pub(in super::super) fn advance_block(kind: BlockKind, line: &str) -> Option<Blo
             if trimmed.is_empty() || is_common_block_boundary(line, trimmed) {
                 return None;
             }
-            Some(if is_assert_head(trimmed) { BlockKind::Assert } else { BlockKind::Generic })
+            Some(if is_assert_head(trimmed) {
+                BlockKind::Assert
+            } else {
+                BlockKind::Generic
+            })
         }
         BlockKind::Rustc => {
             if BlockKind::is_rustc_note_start(trimmed) {
@@ -142,11 +148,11 @@ pub(in super::super) fn advance_block(kind: BlockKind, line: &str) -> Option<Blo
                 None
             }
         }
-        BlockKind::JsTestFailure => is_js_test_continuation(line).then_some(BlockKind::JsTestFailure),
-        BlockKind::Generic => {
-            (is_proptest_continuation(line) || is_stacktrace_continuation(line))
-                .then_some(BlockKind::Generic)
+        BlockKind::JsTestFailure => {
+            is_js_test_continuation(line).then_some(BlockKind::JsTestFailure)
         }
+        BlockKind::Generic => (is_proptest_continuation(line) || is_stacktrace_continuation(line))
+            .then_some(BlockKind::Generic),
     }
 }
 
@@ -205,13 +211,27 @@ pub(in super::super) fn is_js_test_continuation(line: &str) -> bool {
         return false;
     }
     const PREFIXES: &[&str] = &[
-        "● ", "× ", "✕ ", "❯ ", "expect(", "Expected:", "Received:", "Expected substring:",
-        "Expected value:", "- Expected", "+ Received", "AssertionError", "at ",
+        "● ",
+        "× ",
+        "✕ ",
+        "❯ ",
+        "expect(",
+        "Expected:",
+        "Received:",
+        "Expected substring:",
+        "Expected value:",
+        "- Expected",
+        "+ Received",
+        "AssertionError",
+        "at ",
     ];
     if PREFIXES.iter().any(|p| trimmed.starts_with(p)) || is_js_code_frame_line(line) {
         return true;
     }
-    (line.starts_with("- ") || line.starts_with("+ ") || line.starts_with("  - ") || line.starts_with("  + "))
+    (line.starts_with("- ")
+        || line.starts_with("+ ")
+        || line.starts_with("  - ")
+        || line.starts_with("  + "))
         && !trimmed.starts_with("--- ")
         && !trimmed.starts_with("+++ ")
 }
@@ -223,13 +243,26 @@ fn is_stacktrace_continuation(line: &str) -> bool {
     }
     let indented = line.starts_with("  ") || line.starts_with('\t');
     const TRACE_PREFIX: &[&str] = &[
-        "at ", "--> ", "::: ", "| ", "Caused by:", "File \"", "note:", "help:", "= note:",
-        "= help:", "stack backtrace:",
+        "at ",
+        "--> ",
+        "::: ",
+        "| ",
+        "Caused by:",
+        "File \"",
+        "note:",
+        "help:",
+        "= note:",
+        "= help:",
+        "stack backtrace:",
     ];
     trimmed == "|"
         || is_assert_continuation(line)
-        || TRACE_PREFIX.iter().any(|prefix| trimmed.starts_with(prefix))
-        || (indented && (trimmed.contains(':') || trimmed.starts_with("0x")) && !is_error_line(trimmed))
+        || TRACE_PREFIX
+            .iter()
+            .any(|prefix| trimmed.starts_with(prefix))
+        || (indented
+            && (trimmed.contains(':') || trimmed.starts_with("0x"))
+            && !is_error_line(trimmed))
 }
 
 fn is_indented_non_empty(line: &str, trimmed: &str) -> bool {
@@ -259,7 +292,9 @@ fn is_rustc_note_continuation(line: &str, trimmed: &str) -> bool {
 }
 
 fn is_error_line_outside_backticks(trimmed: &str) -> bool {
-    if !trimmed.contains('`') { return is_error_line(trimmed); }
+    if !trimmed.contains('`') {
+        return is_error_line(trimmed);
+    }
     let mut outside = String::with_capacity(trimmed.len());
     let mut rest = trimmed;
     while let Some((before, after_open)) = rest.split_once('`') {
@@ -304,16 +339,13 @@ fn is_proptest_continuation(line: &str) -> bool {
 
 fn is_js_test_fail_head(trimmed: &str, next: Option<&str>) -> bool {
     (trimmed.starts_with("FAIL ") || trimmed.starts_with("FAIL\t"))
-        && next.is_some_and(|n| {
-            n.trim().is_empty() || is_js_test_continuation(n) || is_error_line(n)
-        })
+        && next
+            .is_some_and(|n| n.trim().is_empty() || is_js_test_continuation(n) || is_error_line(n))
 }
 
 fn is_js_code_frame_line(line: &str) -> bool {
     let trimmed = line.trim_start();
-    let rest = trimmed
-        .strip_prefix("> ")
-        .map_or(trimmed, str::trim_start);
+    let rest = trimmed.strip_prefix("> ").map_or(trimmed, str::trim_start);
     let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
     if digits > 0 {
         let after = rest.get(digits..).unwrap_or("").trim_start_matches(' ');

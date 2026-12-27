@@ -43,7 +43,8 @@ struct Fixture {
 
 impl Fixture {
     fn create(tag: &str) -> broxy_gate2d::shell::Result<Self> {
-        let dir = std::env::temp_dir().join(format!("broxy-g2-checkpol-{tag}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("broxy-g2-checkpol-{tag}-{}", std::process::id()));
         if dir.exists() {
             fs::remove_dir_all(&dir)?;
         }
@@ -177,7 +178,8 @@ fn check_policy_accepts_valid_cascade_and_precision_and_rejects_boundary_drift()
     assert!(check_val(&fx, "upper_sha.json", &upper_sha).is_err());
 
     let mut bad_model_sha = valid_cascade.clone();
-    bad_model_sha["models"][0]["weights"] = json!(format!("{}:{}", "0".repeat(64), sha256_hex(BIO_POLICY)));
+    bad_model_sha["models"][0]["weights"] =
+        json!(format!("{}:{}", "0".repeat(64), sha256_hex(BIO_POLICY)));
     assert!(check_val(&fx, "bad_model_sha.json", &bad_model_sha).is_err());
 
     let mut bad_runtime = valid_cascade.clone();
@@ -187,8 +189,16 @@ fn check_policy_accepts_valid_cascade_and_precision_and_rejects_boundary_drift()
     // Empty 0-byte model.onnx / policy.json / tokenizer.json MUST be rejected even with matching SHA-256.
     let empty_sha = sha256_hex(b"");
     for (asset_file, key, val) in [
-        ("model.onnx", "weights", format!("{empty_sha}:{}", sha256_hex(BIO_POLICY))),
-        ("policy.json", "weights", format!("{}:{empty_sha}", sha256_hex(b"synthetic-small-onnx"))),
+        (
+            "model.onnx",
+            "weights",
+            format!("{empty_sha}:{}", sha256_hex(BIO_POLICY)),
+        ),
+        (
+            "policy.json",
+            "weights",
+            format!("{}:{empty_sha}", sha256_hex(b"synthetic-small-onnx")),
+        ),
         ("tokenizer.json", "tokenizer", empty_sha.clone()),
     ] {
         let orig = fs::read(fx.model_a.join(asset_file))?;

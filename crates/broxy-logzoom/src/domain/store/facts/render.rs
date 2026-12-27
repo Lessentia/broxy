@@ -93,7 +93,10 @@ pub(super) fn render_facts(
         no_records: records.is_empty(),
         empty_output: text.is_empty(),
         budget_stop,
-        next_hit: local_next_hit.into_iter().chain(meta.daemon_match_limit_from).min(),
+        next_hit: local_next_hit
+            .into_iter()
+            .chain(meta.daemon_match_limit_from)
+            .min(),
     };
     let notes = build_notices(handle, query, &meta, &state, summary);
     RawSlice {

@@ -19,14 +19,12 @@ use broxy_proxy::{
 use broxy_scanner::ScanPolicy;
 use broxy_vault::SessionId;
 
-use super::{
-    SafeSummary, prepare_local_scanner, prove_complete_prefix, render_triage,
-};
+use super::super::super::endpoint::Endpoint;
 use super::super::{
     triage_schema::{TriageExpectation, TriageProfile, parse_closed_triage},
     witness::is_genuine_non_json_line,
 };
-use super::super::super::endpoint::Endpoint;
+use super::{SafeSummary, prepare_local_scanner, prove_complete_prefix, render_triage};
 
 /// Explicit session/route binding captured during `capture::run` for presentation-refusal salvage.
 /// Eliminates `Option<PathBuf>` conflation and forbids `SessionBinding::from_env()` re-reads.
@@ -39,7 +37,10 @@ pub enum PresentationBinding {
     /// Live daemon with `capture_window.v1` on an unscoped route (workspace or legacy socket).
     DaemonUnscoped { socket: PathBuf },
     /// Live daemon with `capture_window.v1` bound via immutable `BROXY_SESSION_ID`.
-    DaemonScoped { socket: PathBuf, session_id: SessionId },
+    DaemonScoped {
+        socket: PathBuf,
+        session_id: SessionId,
+    },
     /// Verified closed-world summary already obtained from the already-open `Endpoint`
     /// (used for `BROXY_SESSION_FILE` so file rotation can never switch sessions).
     PrecomputedDaemon(SafeSummary),
@@ -153,8 +154,12 @@ pub(in super::super) fn precompute_daemon_presentation_salvage(
     }
     let (prefix, prefix_lines) = extract_pre_malformed_prefix(&cleaned)?;
     let req = diagnose_prefix_req(prefix, termination);
-    let Ok(IpcResponse::Presented { text, omitted_lines: 0, log_ref: None, .. }) =
-        endpoint.request(&req)
+    let Ok(IpcResponse::Presented {
+        text,
+        omitted_lines: 0,
+        log_ref: None,
+        ..
+    }) = endpoint.request(&req)
     else {
         return None;
     };
@@ -185,7 +190,13 @@ pub(crate) fn salvage_presentation_malformed(
             let (prefix, prefix_lines) = extract_pre_malformed_prefix(&cleaned)?;
             let (clock, engine, mut vault) = prepare_local_scanner(prefix.len())?;
             let redacted = Surface::Local
-                .content(&engine, &ScanPolicy::default(), &mut vault, prefix, clock.now_ms())
+                .content(
+                    &engine,
+                    &ScanPolicy::default(),
+                    &mut vault,
+                    prefix,
+                    clock.now_ms(),
+                )
                 .ok()?;
             render_triage(redacted, LineMap::default(), 0, termination, prefix_lines)
         }
@@ -193,8 +204,12 @@ pub(crate) fn salvage_presentation_malformed(
             let cleaned = strip_ansi(raw);
             let (prefix, prefix_lines) = extract_pre_malformed_prefix(&cleaned)?;
             let req = diagnose_prefix_req(prefix, termination);
-            let IpcResponse::Presented { text, omitted_lines: 0, log_ref: None, .. } =
-                send_ipc_request(&socket, &req).ok()?
+            let IpcResponse::Presented {
+                text,
+                omitted_lines: 0,
+                log_ref: None,
+                ..
+            } = send_ipc_request(&socket, &req).ok()?
             else {
                 return None;
             };
@@ -213,8 +228,12 @@ pub(crate) fn salvage_presentation_malformed(
             let cleaned = strip_ansi(raw);
             let (prefix, prefix_lines) = extract_pre_malformed_prefix(&cleaned)?;
             let req = diagnose_prefix_req(prefix, termination);
-            let IpcResponse::Presented { text, omitted_lines: 0, log_ref: None, .. } =
-                send_scoped_ipc_request(&socket, &session_id, &req).ok()?
+            let IpcResponse::Presented {
+                text,
+                omitted_lines: 0,
+                log_ref: None,
+                ..
+            } = send_scoped_ipc_request(&socket, &session_id, &req).ok()?
             else {
                 return None;
             };

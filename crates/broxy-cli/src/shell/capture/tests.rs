@@ -119,7 +119,9 @@ fn salvage_rejects_open_json_pem_pure_jsonl_and_leaks() {
     let open_pem = format!("{fact}{dashes}BEGIN PRIVATE KEY{dashes}\nMIIE\n");
     assert!(recovery::salvage_utf8_prefix(&open_pem, None, IpcTermination::Success).is_none());
     // Pure JSONL MUST fail closed (None).
-    assert!(recovery::salvage_utf8_prefix("42\ntrue\n\"x\"\n", None, IpcTermination::Success).is_none());
+    assert!(
+        recovery::salvage_utf8_prefix("42\ntrue\n\"x\"\n", None, IpcTermination::Success).is_none()
+    );
     // Mixed valid lines with a secret + E0308 salvage ONLY closed-world E0308 with ZERO secret!
     let clean = format!("{fact}INFO {tok_key}={secret}\n");
     let saved = recovery::salvage_utf8_prefix(&clean, None, IpcTermination::Success)
@@ -185,7 +187,10 @@ fn capture_lease_keepalive_pings_only_when_idle_and_aborts_on_drop() -> io::Resu
     use std::{
         io::{BufRead, BufReader, Write},
         os::unix::net::UnixListener,
-        sync::{Arc, atomic::{AtomicBool, Ordering}},
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
         thread,
         time::{Duration, Instant},
     };
@@ -204,8 +209,8 @@ fn capture_lease_keepalive_pings_only_when_idle_and_aborts_on_drop() -> io::Resu
                     conn.set_read_timeout(Some(Duration::from_secs(1)))?;
                     let mut line = String::new();
                     BufReader::new(&conn).read_line(&mut line)?;
-                    let val: serde_json::Value = serde_json::from_str(line.trim())
-                        .map_err(io::Error::other)?;
+                    let val: serde_json::Value =
+                        serde_json::from_str(line.trim()).map_err(io::Error::other)?;
                     let op = val["op"].as_str().unwrap_or("").to_owned();
                     let empty = val["chunk"].as_str() == Some("");
                     ops.push(format!("{op}:{empty}"));
@@ -232,18 +237,23 @@ fn capture_lease_keepalive_pings_only_when_idle_and_aborts_on_drop() -> io::Resu
 
     // 2) Long idle pause (> interval) then drop without disarm: sends empty pings + CaptureAbort.
     let idle_id = broxy_proxy::CaptureId::from_entropy([2; 16]);
-    let idle = keepalive::CaptureLease::start_with_interval(
-        target,
-        idle_id,
-        Duration::from_millis(30),
-    );
+    let idle =
+        keepalive::CaptureLease::start_with_interval(target, idle_id, Duration::from_millis(30));
     thread::sleep(Duration::from_millis(120));
     drop(idle);
 
     stop.store(true, Ordering::Relaxed);
-    let ops = server.join().map_err(|_| io::Error::other("server panicked"))??;
-    let pings = ops.iter().filter(|s| s.as_str() == "capture_chunk:true").count();
-    let aborts = ops.iter().filter(|s| s.as_str() == "capture_abort:false").count();
+    let ops = server
+        .join()
+        .map_err(|_| io::Error::other("server panicked"))??;
+    let pings = ops
+        .iter()
+        .filter(|s| s.as_str() == "capture_chunk:true")
+        .count();
+    let aborts = ops
+        .iter()
+        .filter(|s| s.as_str() == "capture_abort:false")
+        .count();
     assert!(pings >= 2, "expected >= 2 idle pings, got {ops:?}");
     assert_eq!(aborts, 1, "expected 1 abort on drop, got {ops:?}");
     Ok(())

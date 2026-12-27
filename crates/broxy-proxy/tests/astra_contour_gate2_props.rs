@@ -176,29 +176,41 @@ fn live_contour_enforces_response_row_cap_204_header_strip_tsv_and_22pct_vat()
         },
         actor.client(),
     );
-    assert!(public_attempt.is_err(), "public internet sink must be rejected at bind");
+    assert!(
+        public_attempt.is_err(),
+        "public internet sink must be rejected at bind"
+    );
 
     // 3. Live mock backend testing: row-cap overflow 502, custom header stripped, TSV projection, 204 No Content.
     let backend = TcpListener::bind("127.0.0.1:0")?;
     let backend_addr = backend.local_addr()?;
     let srv = thread::spawn(move || {
         for idx in 0..3 {
-            let Ok((mut c, _)) = backend.accept() else { break };
+            let Ok((mut c, _)) = backend.accept() else {
+                break;
+            };
             let mut buf = [0u8; 4096];
             let _ = c.read(&mut buf);
             let wire = match idx {
                 // Case 0: returns 2 rows despite $top=1 -> MUST fail closed 502!
                 0 => {
                     let b = r#"{"value":[{"id":1},{"id":2}]}"#;
-                    format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Internal-Leak: secret\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len())
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Internal-Leak: secret\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                        b.len()
+                    )
                 }
                 // Case 1: returns 1 row + custom header; client asks Accept: text/tab-separated-values
                 1 => {
                     let b = r#"{"value":[{"Контрагент":"ООО «Альфа»","СчетДт":"60.01"}]}"#;
-                    format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Internal-Leak: secret\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len())
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Internal-Leak: secret\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                        b.len()
+                    )
                 }
                 // Case 2: 204 No Content
-                _ => "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned(),
+                _ => "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_owned(),
             };
             let _ = c.write_all(wire.as_bytes());
         }
@@ -216,20 +228,38 @@ fn live_contour_enforces_response_row_cap_204_header_strip_tsv_and_22pct_vat()
         actor.client(),
     )?;
 
-    let overflow = send_http(gw.local_addr(), "GET /Catalog_A?$top=1 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")?;
-    assert!(overflow.starts_with("HTTP/1.1 502 Bad Gateway"), "row overflow not blocked: {overflow}");
+    let overflow = send_http(
+        gw.local_addr(),
+        "GET /Catalog_A?$top=1 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    )?;
+    assert!(
+        overflow.starts_with("HTTP/1.1 502 Bad Gateway"),
+        "row overflow not blocked: {overflow}"
+    );
 
     let tsv = send_http(
         gw.local_addr(),
         "GET /Catalog_A?$top=1 HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/tab-separated-values\r\nConnection: close\r\n\r\n",
     )?;
     assert!(tsv.starts_with("HTTP/1.1 200 OK"), "{tsv}");
-    assert!(!tsv.contains("X-Internal-Leak"), "custom upstream header leaked: {tsv}");
+    assert!(
+        !tsv.contains("X-Internal-Leak"),
+        "custom upstream header leaked: {tsv}"
+    );
     assert!(!tsv.contains("Альфа"), "org leaked in TSV: {tsv}");
-    assert!(tsv.contains("text/tab-separated-values") && tsv.contains("@O1") && tsv.contains("60.01"), "{tsv}");
+    assert!(
+        tsv.contains("text/tab-separated-values") && tsv.contains("@O1") && tsv.contains("60.01"),
+        "{tsv}"
+    );
 
-    let no_content = send_http(gw.local_addr(), "GET /Catalog_A?$top=1 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")?;
-    assert!(no_content.starts_with("HTTP/1.1 204 No Content"), "{no_content}");
+    let no_content = send_http(
+        gw.local_addr(),
+        "GET /Catalog_A?$top=1 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    )?;
+    assert!(
+        no_content.starts_with("HTTP/1.1 204 No Content"),
+        "{no_content}"
+    );
 
     gw.shutdown();
     actor.shutdown();

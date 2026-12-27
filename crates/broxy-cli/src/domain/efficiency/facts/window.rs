@@ -48,7 +48,8 @@ impl ExactKind {
         self.output_bytes = if totals.output_bytes == u64::MAX && gap == AxisGap::Saturated {
             None
         } else {
-            self.output_bytes.map(|b| b + u128::from(totals.output_bytes))
+            self.output_bytes
+                .map(|b| b + u128::from(totals.output_bytes))
         };
     }
 
@@ -68,7 +69,10 @@ impl ExactKind {
         Self {
             calls: self.calls + other.calls,
             complete: self.complete + other.complete,
-            output_bytes: self.output_bytes.zip(other.output_bytes).map(|(a, b)| a + b),
+            output_bytes: self
+                .output_bytes
+                .zip(other.output_bytes)
+                .map(|(a, b)| a + b),
             forced: self.forced + other.forced,
             planned: self.planned + other.planned,
             task_fix: self.task_fix + other.task_fix,
@@ -124,12 +128,11 @@ impl AxisTotal {
                 },
                 AxisGap::Saturated,
             )
-            | (
-                Self::Saturated { legacy: acc_l },
-                AxisGap::Exact(_) | AxisGap::Saturated,
-            ) => Self::Saturated {
-                legacy: acc_l + legacy,
-            },
+            | (Self::Saturated { legacy: acc_l }, AxisGap::Exact(_) | AxisGap::Saturated) => {
+                Self::Saturated {
+                    legacy: acc_l + legacy,
+                }
+            }
         };
     }
 
@@ -231,7 +234,8 @@ impl LogViewAccumulator {
         }
         self.calls.add(legacy.calls, gaps.calls);
         self.complete.add(legacy.complete, gaps.complete);
-        self.output_bytes.add(legacy.output_bytes, gaps.output_bytes);
+        self.output_bytes
+            .add(legacy.output_bytes, gaps.output_bytes);
     }
 
     fn add_facts_exact(&mut self, day: &LogViewDay, gap: AxisGap) {
@@ -265,9 +269,7 @@ impl LogViewAccumulator {
                 return (self.merged, LogViewMetrics::unverified(self.accounting));
             }
             LogViewStatus::Complete => LogViewStatus::Complete,
-            LogViewStatus::Partial
-                if companion_calls == 0 && self.calls.total_legacy() > 0 =>
-            {
+            LogViewStatus::Partial if companion_calls == 0 && self.calls.total_legacy() > 0 => {
                 LogViewStatus::Unavailable
             }
             LogViewStatus::Partial => LogViewStatus::Partial,
@@ -318,7 +320,8 @@ impl SliceContext {
             ),
             AxisTotal::Saturated { .. } => (RatioBounds::default(), RatioBounds::default()),
         };
-        let (byte_share_of_views, byte_share_of_logs) = match (self.output_bytes, kind.output_bytes) {
+        let (byte_share_of_views, byte_share_of_logs) = match (self.output_bytes, kind.output_bytes)
+        {
             (AxisTotal::Exact { legacy, gap }, Some(bytes)) => (
                 RatioBounds::from_u128(bytes, gap, legacy),
                 self.logs.bytes.map_or_else(RatioBounds::default, |all| {

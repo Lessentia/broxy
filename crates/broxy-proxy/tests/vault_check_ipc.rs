@@ -79,7 +79,9 @@ fn check_only_token_checks_scoped_vault_cannot_escalate_and_revokes_on_burn() {
     )
     .expect("daemon");
     let sid = SessionId::parse("bxs_0123456789abcdef0123456789abcdef").expect("sid");
-    let scoped = daemon.client().with_scope(SessionScope::Scoped(sid.clone()));
+    let scoped = daemon
+        .client()
+        .with_scope(SessionScope::Scoped(sid.clone()));
     let secret = "Scoped-Only-Secret-Token-4412!";
     let _ = scoped
         .vault_put(RefKind::Secret, secret.as_bytes())
@@ -95,17 +97,23 @@ fn check_only_token_checks_scoped_vault_cannot_escalate_and_revokes_on_burn() {
     assert_eq!(format!("{token:?}"), "CheckToken([REDACTED])");
 
     // Works for CheckVaultLeaks on the scoped session (including .env unquoted!).
-    let hit = send_check_token_request(&sock, &token, format!("SECRET={secret}\n"))
-        .expect("check token");
+    let hit =
+        send_check_token_request(&sock, &token, format!("SECRET={secret}\n")).expect("check token");
     assert_eq!(hit, IpcResponse::VaultLeaks { lines: vec![1] });
 
     // Attempting to smuggle any other op with `check_token` is rejected by schema.
     let mut stream = UnixStream::connect(&sock).expect("connect");
-    let forged = format!("{{\"check_token\":\"{}\",\"op\":\"stats\"}}\n", token.as_str());
+    let forged = format!(
+        "{{\"check_token\":\"{}\",\"op\":\"stats\"}}\n",
+        token.as_str()
+    );
     stream.write_all(forged.as_bytes()).expect("write");
     let mut reply = String::new();
     BufReader::new(stream).read_line(&mut reply).expect("read");
-    assert!(reply.contains("\"error\""), "forged op must be rejected: {reply}");
+    assert!(
+        reply.contains("\"error\""),
+        "forged op must be rejected: {reply}"
+    );
 
     // Using `check_token` as a `session_id` is also rejected.
     let mut stream2 = UnixStream::connect(&sock).expect("connect");
@@ -115,8 +123,13 @@ fn check_only_token_checks_scoped_vault_cannot_escalate_and_revokes_on_burn() {
     );
     stream2.write_all(forged2.as_bytes()).expect("write");
     let mut reply2 = String::new();
-    BufReader::new(stream2).read_line(&mut reply2).expect("read");
-    assert!(reply2.contains("\"error\""), "check_token as session_id must fail: {reply2}");
+    BufReader::new(stream2)
+        .read_line(&mut reply2)
+        .expect("read");
+    assert!(
+        reply2.contains("\"error\""),
+        "check_token as session_id must fail: {reply2}"
+    );
 
     // Burning the scoped session immediately revokes its check tokens.
     let burned = send_scoped_ipc_request(&sock, &sid, &IpcRequest::Burn).expect("burn");
@@ -144,9 +157,8 @@ fn expired_scoped_session_revokes_check_token_even_after_same_id_recreation() {
     let _ = scoped
         .vault_put(RefKind::Secret, b"Old-Namespace-Secret-1111!")
         .expect("put old");
-    let IpcResponse::CheckToken { token } = scoped
-        .handle_ipc(IpcRequest::MintCheckToken)
-        .expect("mint")
+    let IpcResponse::CheckToken { token } =
+        scoped.handle_ipc(IpcRequest::MintCheckToken).expect("mint")
     else {
         panic!("expected CheckToken");
     };

@@ -179,7 +179,10 @@ fn rejects_unreachable_threshold_above_62_and_handles_64_entry_saturation_cleanl
         .validate()
         .is_err()
     );
-    assert!(serde_json::from_str::<SessionRiskConfig>(r#"{"escalate_bits":63,"min_categories":2}"#).is_err());
+    assert!(
+        serde_json::from_str::<SessionRiskConfig>(r#"{"escalate_bits":63,"min_categories":2}"#)
+            .is_err()
+    );
 
     let mut acc = SessionRiskAccumulator::new([0x33; 32], SessionRiskConfig::default())?;
     // Fill all 64 distinct feature hash slots using 64 distinct birth years (single category).

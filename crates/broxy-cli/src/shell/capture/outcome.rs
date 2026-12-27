@@ -78,9 +78,10 @@ pub(super) trait WaitClock {
 pub(super) const fn refusal_wait_mode(outcome: &CaptureOutcome) -> RefusalWait {
     match outcome {
         CaptureOutcome::Complete(_) => RefusalWait::Complete,
-        CaptureOutcome::InvalidUtf8 { .. } | CaptureOutcome::Fault { eof_reached: true, .. } => {
-            RefusalWait::AfterEof
-        }
+        CaptureOutcome::InvalidUtf8 { .. }
+        | CaptureOutcome::Fault {
+            eof_reached: true, ..
+        } => RefusalWait::AfterEof,
         CaptureOutcome::Fault {
             eof_reached: false, ..
         } => RefusalWait::MidStream,
@@ -175,8 +176,7 @@ pub(super) fn finalize_outcome(
             })
         }
         CaptureOutcome::InvalidUtf8 { offset, salvage } => {
-            let summary =
-                exit_info.and_then(|(term, _)| resolve_utf8_salvage(salvage, ep, term));
+            let summary = exit_info.and_then(|(term, _)| resolve_utf8_salvage(salvage, ep, term));
             let (availability, safe_summary_json) = summary_fields(summary, None);
             terminal.recovery().record_refusal(
                 Stage::InvalidUtf8,
@@ -206,7 +206,10 @@ pub(super) fn finalize_outcome(
         } => {
             let summary = exit_info.and_then(|(term, _)| {
                 if ep.is_none()
-                    && matches!(failure.reason, FailureReason::MalformedJson | FailureReason::SizeLimit)
+                    && matches!(
+                        failure.reason,
+                        FailureReason::MalformedJson | FailureReason::SizeLimit
+                    )
                 {
                     salvage_window.and_then(|saved| salvage_window_prefix(saved, term))
                 } else {

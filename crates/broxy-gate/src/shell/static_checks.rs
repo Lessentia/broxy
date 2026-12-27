@@ -115,15 +115,21 @@ pub fn run(
         } else {
             Some(
                 checked(
-                    cargo_with_target(root, target_dir, "build", linker_flag)
-                        .args(["-p", "broxy-cli", "--bin", "broxy"]),
+                    cargo_with_target(root, target_dir, "build", linker_flag).args([
+                        "-p",
+                        "broxy-cli",
+                        "--bin",
+                        "broxy",
+                    ]),
                 )
                 .map(|_| false),
             )
         };
 
         let oracles_out = match oracle_handle {
-            Some(h) => h.join().unwrap_or_else(|_| Err("oracle thread panic".into())),
+            Some(h) => h
+                .join()
+                .unwrap_or_else(|_| Err("oracle thread panic".into())),
             None if run_oracles => (|| -> Result<BTreeMap<&'static str, Value>> {
                 let oracle_dir = oracles::OracleDir::new(root)?;
                 let map = oracles::run_all(target_dir, oracle_dir.path());
@@ -203,7 +209,9 @@ fn skip_comment(source: &str) -> Option<&str> {
         cur = cur.get(i..)?;
         if let Some(next) = cur.strip_prefix("*/") {
             depth -= 1;
-            if depth == 0 { return Some(next); }
+            if depth == 0 {
+                return Some(next);
+            }
             cur = next;
         } else if let Some(next) = cur.strip_prefix("/*") {
             depth += 1;
@@ -216,11 +224,16 @@ fn skip_comment(source: &str) -> Option<&str> {
 }
 
 fn skip_raw_string(source: &str) -> Option<&str> {
-    let suffix = ["br", "cr", "r"].iter().find_map(|p| source.strip_prefix(p))?;
+    let suffix = ["br", "cr", "r"]
+        .iter()
+        .find_map(|p| source.strip_prefix(p))?;
     let rest = suffix.trim_start_matches('#');
     let body = rest.strip_prefix('"')?;
     let hashes = suffix.get(..suffix.len() - rest.len())?;
-    Some(body.split_once(&format!("\"{hashes}")).map_or("", |(_, tail)| tail))
+    Some(
+        body.split_once(&format!("\"{hashes}"))
+            .map_or("", |(_, tail)| tail),
+    )
 }
 
 fn skip_string(source: &str) -> Option<&str> {
@@ -230,20 +243,30 @@ fn skip_string(source: &str) -> Option<&str> {
         .or_else(|| source.strip_prefix('"'))?;
     let mut chars = body.chars();
     while let Some(c) = chars.next() {
-        if c == '"' { break; }
-        if c == '\\' { chars.next(); }
+        if c == '"' {
+            break;
+        }
+        if c == '\\' {
+            chars.next();
+        }
     }
     Some(chars.as_str())
 }
 
 fn skip_char(source: &str) -> Option<&str> {
-    let body = source.strip_prefix("b'").or_else(|| source.strip_prefix('\''))?;
+    let body = source
+        .strip_prefix("b'")
+        .or_else(|| source.strip_prefix('\''))?;
     let mut chars = body.chars();
     match chars.next()? {
         '\\' => match chars.next()? {
-            'x' => { let _ = (chars.next()?, chars.next()?); }
+            'x' => {
+                let _ = (chars.next()?, chars.next()?);
+            }
             'u' => {
-                if chars.next()? != '{' { return None; }
+                if chars.next()? != '{' {
+                    return None;
+                }
                 return chars.as_str().split_once('}')?.1.strip_prefix('\'');
             }
             _ => (),
@@ -257,20 +280,23 @@ fn skip_char(source: &str) -> Option<&str> {
 fn is_rust_pattern_whitespace(c: char) -> bool {
     matches!(
         c,
-        '\u{0009}'..='\u{000D}'
-            | '\u{0020}'
-            | '\u{0085}'
-            | '\u{200E}'
-            | '\u{200F}'
-            | '\u{2028}'
-            | '\u{2029}'
+        '\u{0009}'
+            ..='\u{000D}'
+                | '\u{0020}'
+                | '\u{0085}'
+                | '\u{200E}'
+                | '\u{200F}'
+                | '\u{2028}'
+                | '\u{2029}'
     )
 }
 
 fn skip_ws_and_comments(mut rest: &str) -> &str {
     loop {
         rest = rest.trim_start_matches(is_rust_pattern_whitespace);
-        let Some(after) = skip_comment(rest) else { return rest; };
+        let Some(after) = skip_comment(rest) else {
+            return rest;
+        };
         rest = after;
     }
 }
@@ -288,16 +314,23 @@ fn skip_non_code(rest: &str) -> Option<&str> {
 
 fn scan_attr_allows(after_hash: &str) -> Option<(usize, &str)> {
     let mut rest = skip_ws_and_comments(after_hash);
-    if let Some(after_bang) = rest.strip_prefix('!') { rest = skip_ws_and_comments(after_bang); }
+    if let Some(after_bang) = rest.strip_prefix('!') {
+        rest = skip_ws_and_comments(after_bang);
+    }
     rest = rest.strip_prefix('[')?;
     let (mut depth, mut allows) = (1usize, 0usize);
     while let Some(first) = rest.chars().next() {
-        if let Some(next) = skip_non_code(rest) { rest = next; }
-        else if let Some(next) = rest.strip_prefix('[') { depth += 1; rest = next; }
-        else if let Some(next) = rest.strip_prefix(']') {
+        if let Some(next) = skip_non_code(rest) {
+            rest = next;
+        } else if let Some(next) = rest.strip_prefix('[') {
+            depth += 1;
+            rest = next;
+        } else if let Some(next) = rest.strip_prefix(']') {
             depth -= 1;
             rest = next;
-            if depth == 0 { return Some((allows, rest)); }
+            if depth == 0 {
+                return Some((allows, rest));
+            }
         } else if let Some(ident_start) = rest
             .strip_prefix("r#")
             .or_else(|| is_ident_char(first).then_some(rest))
@@ -309,25 +342,34 @@ fn scan_attr_allows(after_hash: &str) -> Option<(usize, &str)> {
                 allows += 1;
             }
             rest = tail;
-        } else { rest = rest.get(first.len_utf8()..).unwrap_or(""); }
+        } else {
+            rest = rest.get(first.len_utf8()..).unwrap_or("");
+        }
     }
     Some((allows, rest))
 }
 
 pub(super) fn count_rust_allow_attrs(source: &str) -> Result<i64> {
     let mut rest = source.strip_prefix('\u{feff}').unwrap_or(source);
-    if let Some(shebang) = rest.strip_prefix("#!") && !skip_ws_and_comments(shebang).starts_with('[') {
+    if let Some(shebang) = rest.strip_prefix("#!")
+        && !skip_ws_and_comments(shebang).starts_with('[')
+    {
         rest = shebang.split_once('\n').map_or("", |(_, tail)| tail);
     }
     let mut count = 0usize;
     while let Some(first) = rest.chars().next() {
-        if let Some(next) = skip_non_code(rest) { rest = next; }
-        else if let Some(after_hash) = rest.strip_prefix('#') {
+        if let Some(next) = skip_non_code(rest) {
+            rest = next;
+        } else if let Some(after_hash) = rest.strip_prefix('#') {
             if let Some((found, after_attr)) = scan_attr_allows(after_hash) {
                 count += found;
                 rest = after_attr;
-            } else { rest = after_hash; }
-        } else { rest = rest.get(first.len_utf8()..).unwrap_or(""); }
+            } else {
+                rest = after_hash;
+            }
+        } else {
+            rest = rest.get(first.len_utf8()..).unwrap_or("");
+        }
     }
     Ok(i64::try_from(count)?)
 }

@@ -57,7 +57,11 @@ impl ClinicalDate {
     #[must_use]
     pub fn to_epoch_days(self) -> i64 {
         let adj_year = i64::from(self.year) - i64::from(self.month <= 2);
-        let era = if adj_year >= 0 { adj_year } else { adj_year - 399 } / 400;
+        let era = if adj_year >= 0 {
+            adj_year
+        } else {
+            adj_year - 399
+        } / 400;
         let yoe = adj_year - era * 400;
         let m = i64::from(self.month);
         let d = i64::from(self.day);
@@ -68,7 +72,9 @@ impl ClinicalDate {
 
     /// Reconstructs a validated calendar date from days since Unix epoch (`1970-01-01`).
     pub fn from_epoch_days(days: i64) -> Result<Self, MedicalError> {
-        let z = days.checked_add(719_468).ok_or(MedicalError::DateOverflow)?;
+        let z = days
+            .checked_add(719_468)
+            .ok_or(MedicalError::DateOverflow)?;
         let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
         let doe = z - era * 146_097;
         let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
@@ -208,7 +214,10 @@ impl TimelineAnchor {
             mix = (mix ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
         }
         let offset = i64::try_from(mix % 3651).map_err(|_| MedicalError::DateOverflow)? - 1825;
-        let shifted = reference_date.to_epoch_days().checked_add(offset).ok_or(MedicalError::DateOverflow)?;
+        let shifted = reference_date
+            .to_epoch_days()
+            .checked_add(offset)
+            .ok_or(MedicalError::DateOverflow)?;
         Ok(Self {
             anchor_date: ClinicalDate::from_epoch_days(shifted)?,
             reference_date,
@@ -261,7 +270,9 @@ impl fmt::Debug for TimelineAnchor {
 /// Parses ISO-8601 date (`YYYY-MM-DD`, ignoring an optional `T...` timestamp suffix).
 pub fn parse_iso_date(raw: &str) -> Result<ClinicalDate, MedicalError> {
     let trimmed = raw.trim();
-    let date_part = trimmed.get(..10).ok_or_else(|| MedicalError::InvalidDate(raw.to_string()))?;
+    let date_part = trimmed
+        .get(..10)
+        .ok_or_else(|| MedicalError::InvalidDate(raw.to_string()))?;
     let bytes = date_part.as_bytes();
     if bytes.get(4) != Some(&b'-') || bytes.get(7) != Some(&b'-') {
         return Err(MedicalError::InvalidDate(raw.to_string()));
@@ -317,7 +328,8 @@ fn parse_ascii_digits(segment: Option<&str>) -> Result<i32, MedicalError> {
     if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
         return Err(MedicalError::InvalidDate(s.to_string()));
     }
-    s.parse::<i32>().map_err(|_| MedicalError::InvalidDate(s.to_string()))
+    s.parse::<i32>()
+        .map_err(|_| MedicalError::InvalidDate(s.to_string()))
 }
 
 const fn is_leap_year(year: i32) -> bool {

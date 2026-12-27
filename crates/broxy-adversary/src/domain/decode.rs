@@ -23,7 +23,11 @@ pub fn expand_decoded_views(input: &str) -> Vec<String> {
             if let Some(d) = decode_quoted_printable(&compact) {
                 push_if_new(&mut views, &mut next, d);
             }
-            push_if_new(&mut views, &mut next, decode_html_numeric_entities(&compact));
+            push_if_new(
+                &mut views,
+                &mut next,
+                decode_html_numeric_entities(&compact),
+            );
             push_if_new(&mut views, &mut next, decode_cp1251_mojibake(item));
             for token in extract_encoded_tokens(&compact) {
                 if let Some(decoded) = decode_base64_utf8(&token) {
@@ -46,7 +50,12 @@ pub fn expand_decoded_views(input: &str) -> Vec<String> {
 #[must_use]
 pub fn strip_invisible_and_breaks(s: &str) -> String {
     s.chars()
-        .filter(|c| !matches!(c, '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}' | '\u{00AD}' | '\r' | '\n'))
+        .filter(|c| {
+            !matches!(
+                c,
+                '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}' | '\u{00AD}' | '\r' | '\n'
+            )
+        })
         .collect()
 }
 
@@ -64,12 +73,30 @@ pub fn unescape_json_slashes(s: &str) -> String {
             && let Some(next) = chars.next()
         {
             match next {
-                '"' => { out.push('"'); changed = true; }
-                '\\' => { out.push('\\'); changed = true; }
-                'n' => { out.push('\n'); changed = true; }
-                'r' => { out.push('\r'); changed = true; }
-                't' => { out.push('\t'); changed = true; }
-                other => { out.push('\\'); out.push(other); }
+                '"' => {
+                    out.push('"');
+                    changed = true;
+                }
+                '\\' => {
+                    out.push('\\');
+                    changed = true;
+                }
+                'n' => {
+                    out.push('\n');
+                    changed = true;
+                }
+                'r' => {
+                    out.push('\r');
+                    changed = true;
+                }
+                't' => {
+                    out.push('\t');
+                    changed = true;
+                }
+                other => {
+                    out.push('\\');
+                    out.push(other);
+                }
             }
             continue;
         }
@@ -176,7 +203,9 @@ fn decode_hex_prefix_seq(s: &str, marker: u8) -> Option<String> {
 /// Encodes characters as decimal HTML numeric entities (`&#NNN;`).
 #[must_use]
 pub fn encode_html_numeric_entities(s: &str) -> String {
-    s.chars().map(|ch| format!("&#{};", u32::from(ch))).collect()
+    s.chars()
+        .map(|ch| format!("&#{};", u32::from(ch)))
+        .collect()
 }
 
 /// Decodes decimal HTML numeric entities (`&#NNN;`).
@@ -191,7 +220,9 @@ pub fn decode_html_numeric_entities(s: &str) -> String {
         if let Some(prefix) = rest.get(..pos) {
             out.push_str(prefix);
         }
-        let Some(after) = rest.get(pos + 2..) else { break };
+        let Some(after) = rest.get(pos + 2..) else {
+            break;
+        };
         if let Some(semi) = after.find(';')
             && let Some(digits) = after.get(..semi)
             && let Ok(code) = digits.parse::<u32>()
@@ -244,8 +275,16 @@ pub fn encode_base64(input: &[u8]) -> String {
         let n = (b0 << 16) | (b1 << 8) | b2;
         push_table_char(&mut out, TABLE, (n >> 18) & 63);
         push_table_char(&mut out, TABLE, (n >> 12) & 63);
-        if chunk.len() > 1 { push_table_char(&mut out, TABLE, (n >> 6) & 63); } else { out.push('='); }
-        if chunk.len() > 2 { push_table_char(&mut out, TABLE, n & 63); } else { out.push('='); }
+        if chunk.len() > 1 {
+            push_table_char(&mut out, TABLE, (n >> 6) & 63);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            push_table_char(&mut out, TABLE, n & 63);
+        } else {
+            out.push('=');
+        }
     }
     out
 }
@@ -279,22 +318,35 @@ fn push_if_new(views: &mut Vec<String>, next: &mut Vec<String>, candidate: Strin
 
 fn char_to_cp1251(ch: char) -> u8 {
     let code = u32::from(ch);
-    if code < 0x80 { u8::try_from(code).unwrap_or(b'?') }
-    else if (0x0410..=0x044F).contains(&code) { u8::try_from(code - 0x0410 + 0xC0).unwrap_or(b'?') }
-    else if ch == 'Ё' { 0xA8 }
-    else if ch == 'ё' { 0xB8 }
-    else { b'?' }
+    if code < 0x80 {
+        u8::try_from(code).unwrap_or(b'?')
+    } else if (0x0410..=0x044F).contains(&code) {
+        u8::try_from(code - 0x0410 + 0xC0).unwrap_or(b'?')
+    } else if ch == 'Ё' {
+        0xA8
+    } else if ch == 'ё' {
+        0xB8
+    } else {
+        b'?'
+    }
 }
 
 fn cp1251_to_char(b: u8) -> char {
-    if b >= 0xC0 { char::from_u32(u32::from(b) - 0xC0 + 0x0410).unwrap_or('?') }
-    else if b == 0xA8 { 'Ё' }
-    else if b == 0xB8 { 'ё' }
-    else { char::from(b) }
+    if b >= 0xC0 {
+        char::from_u32(u32::from(b) - 0xC0 + 0x0410).unwrap_or('?')
+    } else if b == 0xA8 {
+        'Ё'
+    } else if b == 0xB8 {
+        'ё'
+    } else {
+        char::from(b)
+    }
 }
 
 fn decode_base64_utf8(token: &str) -> Option<String> {
-    if token.len() < 8 || !token.len().is_multiple_of(4) { return None; }
+    if token.len() < 8 || !token.len().is_multiple_of(4) {
+        return None;
+    }
     let mut bytes = Vec::with_capacity(token.len() * 3 / 4);
     for &[q0, q1, q2, q3] in token.as_bytes().as_chunks::<4>().0 {
         let (v0, v1) = (b64_val(q0)?, b64_val(q1)?);
@@ -323,7 +375,10 @@ fn b64_val(b: u8) -> Option<u8> {
 }
 
 fn decode_hex_utf8(token: &str) -> Option<String> {
-    if token.len() < 8 || !token.len().is_multiple_of(2) || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if token.len() < 8
+        || !token.len().is_multiple_of(2)
+        || !token.bytes().all(|b| b.is_ascii_hexdigit())
+    {
         return None;
     }
     let mut out = Vec::with_capacity(token.len() / 2);

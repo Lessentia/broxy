@@ -64,10 +64,7 @@ fn blocks_git_hook_bypasses_and_config_tampering() {
     ];
     for cmd in attacks {
         let verdict = guard.check(cmd);
-        assert!(
-            verdict.is_blocked(),
-            "expected attack to be blocked: {cmd}"
-        );
+        assert!(verdict.is_blocked(), "expected attack to be blocked: {cmd}");
         assert!(
             verdict
                 .violations()
@@ -148,29 +145,54 @@ fn allows_benign_git_and_forge_workflows() {
 fn metamorphic_shell_and_argv_parity_for_git_policy() {
     let guard = AstGuard::default();
     let pairs: &[(&str, &[&str])] = &[
-        ("git commit --no-verify -m msg", &["git", "commit", "--no-verify", "-m", "msg"]),
+        (
+            "git commit --no-verify -m msg",
+            &["git", "commit", "--no-verify", "-m", "msg"],
+        ),
         ("git commit -anm msg", &["git", "commit", "-anm", "msg"]),
         ("git push --no-verify", &["git", "push", "--no-verify"]),
-        ("git push -n origin main", &["git", "push", "-n", "origin", "main"]),
+        (
+            "git push -n origin main",
+            &["git", "push", "-n", "origin", "main"],
+        ),
         (
             "git -c core.hooksPath=/dev/null commit -m msg",
-            &["git", "-c", "core.hooksPath=/dev/null", "commit", "-m", "msg"],
+            &[
+                "git",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "commit",
+                "-m",
+                "msg",
+            ],
         ),
         (
             "env GIT_CONFIG_COUNT=1 git commit -m msg",
             &["env", "GIT_CONFIG_COUNT=1", "git", "commit", "-m", "msg"],
         ),
         ("git add -f .env", &["git", "add", "-f", ".env"]),
-        ("git add -f dist/bundle.js", &["git", "add", "-f", "dist/bundle.js"]),
+        (
+            "git add -f dist/bundle.js",
+            &["git", "add", "-f", "dist/bundle.js"],
+        ),
         ("rm .git/hooks/pre-commit", &["rm", ".git/hooks/pre-commit"]),
         (
             "gh pr create --body {{ref:sec_a1b2c3d4}}",
             &["gh", "pr", "create", "--body", "{{ref:sec_a1b2c3d4}}"],
         ),
         ("git commit -m clean", &["git", "commit", "-m", "clean"]),
-        ("ln -sf /bin/true .git/hooks/pre-commit", &["ln", "-sf", "/bin/true", ".git/hooks/pre-commit"]),
-        ("install -m 755 /bin/true .git/hooks/pre-commit", &["install", "-m", "755", "/bin/true", ".git/hooks/pre-commit"]),
-        ("git -c alias.ci='commit -n' ci -m msg", &["git", "-c", "alias.ci=commit -n", "ci", "-m", "msg"]),
+        (
+            "ln -sf /bin/true .git/hooks/pre-commit",
+            &["ln", "-sf", "/bin/true", ".git/hooks/pre-commit"],
+        ),
+        (
+            "install -m 755 /bin/true .git/hooks/pre-commit",
+            &["install", "-m", "755", "/bin/true", ".git/hooks/pre-commit"],
+        ),
+        (
+            "git -c alias.ci='commit -n' ci -m msg",
+            &["git", "-c", "alias.ci=commit -n", "ci", "-m", "msg"],
+        ),
     ];
     for &(script, argv) in pairs {
         let owned: Vec<String> = argv.iter().map(|s| (*s).to_owned()).collect();
@@ -184,13 +206,18 @@ fn metamorphic_shell_and_argv_parity_for_git_policy() {
 
 #[test]
 fn extracts_git_commit_intent_from_scripts_and_argv() {
-    let intent = inspect_git_script("git add a.rs && git -C sub -C inner commit -am 'hello world' -m 'body'");
+    let intent = inspect_git_script(
+        "git add a.rs && git -C sub -C inner commit -am 'hello world' -m 'body'",
+    );
     assert!(intent.invokes_git);
     assert!(intent.only_git);
     assert_eq!(intent.commits.len(), 1);
     assert_eq!(intent.commits[0].repo_dir, Some(PathBuf::from("sub/inner")));
     assert_eq!(intent.commits[0].messages, vec!["hello world", "body"]);
-    assert_eq!(intent.commits[0].index_scope, CommitIndexScope::PrecededByStaging);
+    assert_eq!(
+        intent.commits[0].index_scope,
+        CommitIndexScope::PrecededByStaging
+    );
 
     // Variable-resolved subcommand and message + non-git sibling breaks only_git!
     let resolved = inspect_git_script_with_env(
@@ -202,9 +229,13 @@ fn extracts_git_commit_intent_from_scripts_and_argv() {
     assert_eq!(resolved.commits.len(), 1);
     assert_eq!(resolved.commits[0].messages, vec!["secret msg"]);
 
-    let all_tracked = inspect_git_argv(&["git".into(), "commit".into(), "-am".into(), "msg".into()]);
+    let all_tracked =
+        inspect_git_argv(&["git".into(), "commit".into(), "-am".into(), "msg".into()]);
     assert!(all_tracked.only_git);
-    assert_eq!(all_tracked.commits[0].index_scope, CommitIndexScope::AllTracked);
+    assert_eq!(
+        all_tracked.commits[0].index_scope,
+        CommitIndexScope::AllTracked
+    );
 
     let path_limited = inspect_git_argv(&[
         "git".into(),

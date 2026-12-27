@@ -290,9 +290,10 @@ pub fn evaluate_egress_route(
     });
     for route in &cfg.proxy.routes {
         let (kind, raw_upstream) = match route {
-            RouteConfig::Prefix { prefix, upstream } => {
-                (RouteTargetKind::PrefixRoute(prefix.clone()), upstream.as_str())
-            }
+            RouteConfig::Prefix { prefix, upstream } => (
+                RouteTargetKind::PrefixRoute(prefix.clone()),
+                upstream.as_str(),
+            ),
             RouteConfig::Host { host, upstream } => {
                 (RouteTargetKind::HostRoute(host.clone()), upstream.as_str())
             }

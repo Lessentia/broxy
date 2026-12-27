@@ -54,7 +54,10 @@ fn presentation_state_owns_partial_omissions_and_trusted_log_ref() {
     let fault = storage_fault();
     let msg = rec.format_fault(&fault, true);
     assert!(msg.contains("protection=partial"), "{msg}");
-    assert!(msg.contains(&format!("log_ref={}", handle.as_str())), "{msg}");
+    assert!(
+        msg.contains(&format!("log_ref={}", handle.as_str())),
+        "{msg}"
+    );
 
     let closed = rec
         .format_reader_closed(OutputStream::Stdout)

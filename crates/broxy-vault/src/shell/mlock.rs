@@ -98,7 +98,10 @@ impl MlockedBuffer {
 
     /// Borrows the raw secret bytes without copying or exposing them to logs.
     #[must_use]
-    #[expect(unsafe_code, reason = "The borrow of self keeps its initialized mmap bytes alive for the returned slice")]
+    #[expect(
+        unsafe_code,
+        reason = "The borrow of self keeps its initialized mmap bytes alive for the returned slice"
+    )]
     pub fn as_bytes(&self) -> &[u8] {
         match self.ptr {
             Some(ptr) => unsafe { slice::from_raw_parts(ptr.as_ptr(), self.data_len) },
@@ -176,7 +179,10 @@ fn align_up(len: usize, page_size: usize) -> usize {
 )]
 fn os_page_size() -> usize {
     let raw = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-    usize::try_from(raw).ok().filter(|&n| n >= 4096).unwrap_or(4096)
+    usize::try_from(raw)
+        .ok()
+        .filter(|&n| n >= 4096)
+        .unwrap_or(4096)
 }
 
 #[expect(

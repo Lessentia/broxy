@@ -110,7 +110,10 @@ impl ActorState {
             && chunk.is_empty()
         {
             let Some(session) = self.captures.get_mut(id) else {
-                return ipc_error_coded(IpcErrorCode::NotFound, "unknown or expired capture session");
+                return ipc_error_coded(
+                    IpcErrorCode::NotFound,
+                    "unknown or expired capture session",
+                );
             };
             session.expires_at_ms = now.saturating_add(CAPTURE_TTL_MS);
             return IpcResponse::Ok;
@@ -257,11 +260,21 @@ impl ActorState {
             } = self.observe_spin(command, code, sample)
                 && action != "continue"
             {
-                notice = Some(format!("anti-spin [{action} x{count} sig={signature}]: {hint}"));
+                notice = Some(format!(
+                    "anti-spin [{action} x{count} sig={signature}]: {hint}"
+                ));
             }
         }
         if !store_log {
-            return render_unstored(text, map, truncated, omitted_lines, termination, mode, notice);
+            return render_unstored(
+                text,
+                map,
+                truncated,
+                omitted_lines,
+                termination,
+                mode,
+                notice,
+            );
         }
         let handle = match self.reserve_log_handle(text.as_bytes()) {
             Ok(handle) => handle,

@@ -124,7 +124,15 @@ fn url_credentials_own_only_their_components() -> Result<(), TestCaseError> {
             249,
         )?;
     }
-    for param in ["token", "api_key", "secret", "sig", "access_token", "key", "auth"] {
+    for param in [
+        "token",
+        "api_key",
+        "secret",
+        "sig",
+        "access_token",
+        "key",
+        "auth",
+    ] {
         let prefix = format!("http://api.example.com/v1?mode=live&{param}=");
         verify(
             &[
@@ -150,7 +158,11 @@ fn url_credentials_own_only_their_components() -> Result<(), TestCaseError> {
         "https://discord.com/api/webhooks/1234567/",
     ] {
         verify(
-            &[(url, None), (OPAQUE, Some(RefKind::Secret)), ("#view", None)],
+            &[
+                (url, None),
+                (OPAQUE, Some(RefKind::Secret)),
+                ("#view", None),
+            ],
             241,
         )?;
     }
@@ -172,7 +184,12 @@ fn url_credentials_own_only_their_components() -> Result<(), TestCaseError> {
 
 #[test]
 fn credentials_keep_their_taint() -> Result<(), TestCaseError> {
-    for prefix in ["", "AWS_SECRET_ACCESS_KEY=", "aws_secret_access_key: ", "key="] {
+    for prefix in [
+        "",
+        "AWS_SECRET_ACCESS_KEY=",
+        "aws_secret_access_key: ",
+        "key=",
+    ] {
         verify(&[(prefix, None), (AWS, Some(RefKind::Secret))], 245)?;
     }
     for token in [
@@ -206,16 +223,26 @@ fn image_exception_requires_valid_public_data() -> Result<(), TestCaseError> {
         verify(&[(&uri, None)], 235)?;
         for (prefix, suffix) in [("token=", ""), ("password = \"", "\""), ("api_key='", "'")] {
             verify(
-                &[(prefix, None), (&uri, Some(RefKind::Secret)), (suffix, None)],
+                &[
+                    (prefix, None),
+                    (&uri, Some(RefKind::Secret)),
+                    (suffix, None),
+                ],
                 235,
             )?;
         }
     }
     // The decoded bytes start with a synthetic GitHub credential. No credential alphabet is
     // visible on the wire. Also check raw Base64 containing the AWS access-key prefix.
-    for body in ["Z2hwXzAxMjM0NTY3ODlhYmNkZWZnaGlqa2xtbm9w", "QUJDAKIAQUJDQUJD"] {
+    for body in [
+        "Z2hwXzAxMjM0NTY3ODlhYmNkZWZnaGlqa2xtbm9w",
+        "QUJDAKIAQUJDQUJD",
+    ] {
         verify(
-            &[("data:image/png;base64,", None), (body, Some(RefKind::Secret))],
+            &[
+                ("data:image/png;base64,", None),
+                (body, Some(RefKind::Secret)),
+            ],
             235,
         )?;
     }
@@ -236,8 +263,8 @@ fn image_exception_requires_valid_public_data() -> Result<(), TestCaseError> {
 #[test]
 fn only_unquoted_unambiguous_code_expressions_are_exempt() -> Result<(), TestCaseError> {
     for receiver in [
-        "self", "this", "cls", "super", "props", "state", "config", "cfg", "settings", "options", "opts",
-        "env", "req", "res", "ctx", "args", "params",
+        "self", "this", "cls", "super", "props", "state", "config", "cfg", "settings", "options",
+        "opts", "env", "req", "res", "ctx", "args", "params",
     ] {
         let code = format!("let token = {receiver}.credentials._apiKey");
         verify(&[(&code, None)], 247)?;
@@ -316,7 +343,10 @@ fn long_public_syntax_keeps_context_through_bounded_stream_cuts() -> Result<(), 
         ],
         223,
     )?;
-    let slack = format!("https://hooks.slack.com/services/{}/B123/", "T".repeat(5000));
+    let slack = format!(
+        "https://hooks.slack.com/services/{}/B123/",
+        "T".repeat(5000)
+    );
     verify(
         &[
             (&slack, None),
@@ -329,7 +359,10 @@ fn long_public_syntax_keeps_context_through_bounded_stream_cuts() -> Result<(), 
     verify(
         &[
             (&svg, None),
-            ("Z2hwXzAxMjM0NTY3ODlhYmNkZWZnaGlqa2xtbm9w", Some(RefKind::Secret)),
+            (
+                "Z2hwXzAxMjM0NTY3ODlhYmNkZWZnaGlqa2xtbm9w",
+                Some(RefKind::Secret),
+            ),
         ],
         237,
     )
@@ -352,7 +385,8 @@ fn split_encoded_credential_prefix_taints_both_blocks() -> Result<(), TestCaseEr
 }
 
 #[test]
-fn structural_context_preserves_embedded_handles_and_adjacent_secrets() -> Result<(), TestCaseError> {
+fn structural_context_preserves_embedded_handles_and_adjacent_secrets() -> Result<(), TestCaseError>
+{
     let hole = "{{ref:env_a31f}}";
     verify(
         &[
@@ -443,7 +477,10 @@ fn entropy_primitive_respects_structural_separators() {
 fn hash_shaped_suffix_after_bad_uuid_and_slash_encodings() -> Result<(), TestCaseError> {
     let hash = "a13bd67f42089cea328d5cf1486eb079c91e45a7";
     verify(
-        &[("aabbccdd-aabb-aabb-aabb-", None), (hash, Some(RefKind::Hash))],
+        &[
+            ("aabbccdd-aabb-aabb-aabb-", None),
+            (hash, Some(RefKind::Hash)),
+        ],
         248,
     )?;
     verify(
@@ -503,7 +540,10 @@ fn echelon2_code_receiver_local_and_camel_case_filenames_preserve_data_while_cat
     // E2-4 (piripiri): kebab+camelCase JSON filename stays literal; random secret-like filename still redacts.
     verify(
         &[
-            ("demo/data/wb-api-v5-supplier-reportDetailByPeriod.json\n", None),
+            (
+                "demo/data/wb-api-v5-supplier-reportDetailByPeriod.json\n",
+                None,
+            ),
             ("demo/data/", None),
             ("wb-aB3dE5fG7hI9jK1lM3nO5p.json", Some(RefKind::Secret)),
             ("\n", None),

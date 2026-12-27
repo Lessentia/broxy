@@ -63,20 +63,35 @@ fn parses_and_classifies_1c_odata_metadata_into_five_tiers() {
 
     // QuasiId generalized
     assert_eq!(find("ДатаДокумента").class, SecurityClass::QuasiId);
-    assert_eq!(find("ДатаДокумента").action, RedactionAction::GeneralizeQuasi);
+    assert_eq!(
+        find("ДатаДокумента").action,
+        RedactionAction::GeneralizeQuasi
+    );
 
     // Commercial masked under standard policy
-    assert_eq!(find("КонтрагентНаименование").class, SecurityClass::Commercial);
+    assert_eq!(
+        find("КонтрагентНаименование").class,
+        SecurityClass::Commercial
+    );
     assert_eq!(find("СуммаДокумента").class, SecurityClass::Commercial);
-    assert_eq!(find("СуммаДокумента").action, RedactionAction::MaskCommercial);
+    assert_eq!(
+        find("СуммаДокумента").action,
+        RedactionAction::MaskCommercial
+    );
 
     // FreeTextDanger routed to Gate 2 SLM under standard policy
     assert_eq!(find("Комментарий").class, SecurityClass::FreeTextDanger);
     assert_eq!(find("Комментарий").action, RedactionAction::RouteGate2Slm);
-    assert_eq!(find("НазначениеПлатежа").class, SecurityClass::FreeTextDanger);
+    assert_eq!(
+        find("НазначениеПлатежа").class,
+        SecurityClass::FreeTextDanger
+    );
 
     // Unknown string column fails closed as FreeTextDanger
-    assert_eq!(find("ДопИнфоОтМенеджера").class, SecurityClass::FreeTextDanger);
+    assert_eq!(
+        find("ДопИнфоОтМенеджера").class,
+        SecurityClass::FreeTextDanger
+    );
     assert_eq!(
         find("ДопИнфоОтМенеджера").rule,
         ClassificationRule::UnknownTextFailClosed
@@ -89,8 +104,12 @@ fn classifies_mis_clinical_schema_under_high_compliance() {
         name: "mis_encounters".into(),
         source: SchemaSource::MisFhir,
         fields: vec![
-            FieldDescriptor::new("patient_name", FieldType::String { max_len: Some(120) }, false)
-                .unwrap(),
+            FieldDescriptor::new(
+                "patient_name",
+                FieldType::String { max_len: Some(120) },
+                false,
+            )
+            .unwrap(),
             FieldDescriptor::new("oms_policy", FieldType::String { max_len: Some(16) }, true)
                 .unwrap(),
             FieldDescriptor::new("snils", FieldType::String { max_len: Some(14) }, true).unwrap(),
@@ -101,8 +120,12 @@ fn classifies_mis_clinical_schema_under_high_compliance() {
             FieldDescriptor::new("icd10", FieldType::String { max_len: Some(8) }, false).unwrap(),
             FieldDescriptor::new("lab_unit", FieldType::String { max_len: Some(16) }, true)
                 .unwrap(),
-            FieldDescriptor::new("reference_range", FieldType::String { max_len: Some(32) }, true)
-                .unwrap(),
+            FieldDescriptor::new(
+                "reference_range",
+                FieldType::String { max_len: Some(32) },
+                true,
+            )
+            .unwrap(),
         ],
     };
 
@@ -126,15 +149,26 @@ fn classifies_mis_clinical_schema_under_high_compliance() {
     assert_eq!(by_name("icd10").class, SecurityClass::StructuralSafe);
     assert_eq!(by_name("icd10").action, RedactionAction::PreserveVerbatim);
     assert_eq!(by_name("lab_unit").class, SecurityClass::StructuralSafe);
-    assert_eq!(by_name("reference_range").class, SecurityClass::StructuralSafe);
+    assert_eq!(
+        by_name("reference_range").class,
+        SecurityClass::StructuralSafe
+    );
 }
 
 #[test]
 fn lattice_precedence_prefers_direct_pii_over_commercial_and_structural() {
     // Field combines INN (DirectPii) and Counterparty (Commercial) -> DirectPii wins.
-    let field = FieldDescriptor::new("ИННКонтрагента", FieldType::String { max_len: Some(12) }, false)
-        .unwrap();
-    let res = classify_field("Catalog_Контрагенты", &field, ClassificationPolicy::standard());
+    let field = FieldDescriptor::new(
+        "ИННКонтрагента",
+        FieldType::String { max_len: Some(12) },
+        false,
+    )
+    .unwrap();
+    let res = classify_field(
+        "Catalog_Контрагенты",
+        &field,
+        ClassificationPolicy::standard(),
+    );
     assert_eq!(res.class, SecurityClass::DirectPii);
 
     // Commercial policy toggle allows preserving commercial fields when disabled.

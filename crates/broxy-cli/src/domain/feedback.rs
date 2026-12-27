@@ -1,7 +1,7 @@
 //! Only closed categories and counters can enter the local feedback file.
-use broxy_proxy::IpcRequest;
 use super::args::{CheckSource, Command, OutputMode};
 use super::counter_map::unique;
+use broxy_proxy::IpcRequest;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -32,11 +32,13 @@ pub enum Feedback {
 
 impl Feedback {
     pub fn parse(action: &str, case: Option<String>) -> Result<Self, String> {
-        let usage = "expected feedback <report|efficiency> or feedback <bug|suggestion|step> --case CODE";
+        let usage =
+            "expected feedback <report|efficiency> or feedback <bug|suggestion|step> --case CODE";
         match (action, case) {
             ("report", None) => Ok(Self::Report),
             ("efficiency", None) => Ok(Self::Efficiency),
-            ("step", Some(name)) => super::efficiency::code(&name).map(Self::Step)
+            ("step", Some(name)) => super::efficiency::code(&name)
+                .map(Self::Step)
                 .ok_or_else(|| "invalid step outcome, see broxy feedback --help".into()),
             ("bug" | "suggestion", Some(name)) => {
                 let code = Case::deserialize(serde::de::value::StrDeserializer::<
@@ -91,9 +93,15 @@ impl Feature {
             } => Some(Self::Run),
             Command::Run { .. } => Some(Self::Raw),
             Command::Scan { .. } => Some(Self::Scan),
-            Command::LogGrep { .. } | Command::LogFacts(_) | Command::Ipc {
-                request: IpcRequest::LogSlice { .. } | IpcRequest::LogSliceRaw { .. }
-                    | IpcRequest::LogTriage { .. } | IpcRequest::LogView { .. }, ..
+            Command::LogGrep { .. }
+            | Command::LogFacts(_)
+            | Command::Ipc {
+                request:
+                    IpcRequest::LogSlice { .. }
+                    | IpcRequest::LogSliceRaw { .. }
+                    | IpcRequest::LogTriage { .. }
+                    | IpcRequest::LogView { .. },
+                ..
             } => Some(Self::Log),
             Command::Eq { .. }
             | Command::Diff { .. }

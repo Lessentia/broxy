@@ -49,10 +49,16 @@ fn mixed_records_retain_coordinates_and_diff_context() -> Result {
         for key in ["host", "peer", "PEER"] {
             let line = format!("FATAL lag {key}=private_name:8443 {key}=private_name:65536\n");
             let output = run_agent(
-                TranscriptCapture::Combined(line), ExitOutcome::ExitCode(1), false, live,
+                TranscriptCapture::Combined(line),
+                ExitOutcome::ExitCode(1),
+                false,
+                live,
             )?;
             assert!(output.contains(":8443"), "{output}");
-            assert!(!output.contains("private_name") && !output.contains("65536"), "{output}");
+            assert!(
+                !output.contains("private_name") && !output.contains("65536"),
+                "{output}"
+            );
         }
         for truncated in [false, true] {
             let log = format!(
@@ -82,17 +88,29 @@ fn mixed_records_retain_coordinates_and_diff_context() -> Result {
                 )?;
                 assert!(!result.contains("hidden"), "{result}");
                 if input.contains("expected") {
-                    assert!(result.contains("\"error\":true,\"expected\":1,\"actual\":2"), "{result}");
+                    assert!(
+                        result.contains("\"error\":true,\"expected\":1,\"actual\":2"),
+                        "{result}"
+                    );
                 } else {
                     let mut lines = result.lines();
-                    assert!(lines.next().is_some_and(|s| s.contains("FAILED")), "{result}");
-                    assert_eq!(lines.collect::<Vec<_>>(), ["{\"path\"", ":\"<redacted>\"}", "ERROR x"]);
+                    assert!(
+                        lines.next().is_some_and(|s| s.contains("FAILED")),
+                        "{result}"
+                    );
+                    assert_eq!(
+                        lines.collect::<Vec<_>>(),
+                        ["{\"path\"", ":\"<redacted>\"}", "ERROR x"]
+                    );
                 }
             }
         }
         let output = run_agent(
             TranscriptCapture::Separated {
-                stdout: format!("{}ERROR mismatch\nINFO account balance=-58\n", unfoldable_filler(300)),
+                stdout: format!(
+                    "{}ERROR mismatch\nINFO account balance=-58\n",
+                    unfoldable_filler(300)
+                ),
                 stderr: "done\n".to_owned(),
             },
             ExitOutcome::ExitCode(1),
@@ -166,7 +184,10 @@ fn defect1_scrubbed_agent_digest_obeys_budget_and_never_reverts_scrubbing() -> R
             live,
         )?;
         assert!(out.len() <= AGENT_BUDGET, "live={live} len={}", out.len());
-        assert!(!out.contains("ip=a"), "expanding scrub leaked ip=a (live={live}):\n{out}");
+        assert!(
+            !out.contains("ip=a"),
+            "expanding scrub leaked ip=a (live={live}):\n{out}"
+        );
     }
 
     // Short dropped heartbeat whose header exceeds raw len must never fall back to unscrubbed plain.
@@ -178,7 +199,10 @@ fn defect1_scrubbed_agent_digest_obeys_budget_and_never_reverts_scrubbing() -> R
         true,
     )?;
     assert!(out_hb.len() <= AGENT_BUDGET);
-    assert!(!out_hb.contains("user=bob") && !out_hb.contains("bob"), "{out_hb}");
+    assert!(
+        !out_hb.contains("user=bob") && !out_hb.contains("bob"),
+        "{out_hb}"
+    );
     Ok(())
 }
 
@@ -216,9 +240,11 @@ fn defect6b_scrubbed_digest_and_folding_preserve_stdout_stderr_boundary() -> Res
             !out.contains("request_path") && !out.contains("/demo"),
             "leaked request_path live={live}:\n{out}"
         );
-        let errors_part = out.split_once("[ERRORS]\n").map_or(out.as_str(), |(_, rest)| {
-            rest.split_once("\n[TAIL]\n").map_or(rest, |(e, _)| e)
-        });
+        let errors_part = out
+            .split_once("[ERRORS]\n")
+            .map_or(out.as_str(), |(_, rest)| {
+                rest.split_once("\n[TAIL]\n").map_or(rest, |(e, _)| e)
+            });
         assert!(
             errors_part.contains("--- FAIL: TestB (0.01s)"),
             "lost stderr failure live={live}:\n{out}"
@@ -239,9 +265,19 @@ fn defect6b_scrubbed_digest_and_folding_preserve_stdout_stderr_boundary() -> Res
             false,
             live,
         )?;
-        assert!(out_footer.len() <= AGENT_BUDGET, "live={live} len={}", out_footer.len());
-        assert!(!out_footer.contains("request_path") && !out_footer.contains("/demo"), "{out_footer}");
-        assert!(out_footer.contains("--- FAIL: TestB (0.01s)"), "{out_footer}");
+        assert!(
+            out_footer.len() <= AGENT_BUDGET,
+            "live={live} len={}",
+            out_footer.len()
+        );
+        assert!(
+            !out_footer.contains("request_path") && !out_footer.contains("/demo"),
+            "{out_footer}"
+        );
+        assert!(
+            out_footer.contains("--- FAIL: TestB (0.01s)"),
+            "{out_footer}"
+        );
         assert!(
             !out_footer.contains("a_test.go:7") && !out_footer.contains("=== RUN   TestA"),
             "stdout TestA leaked into digest with multi-line stderr footer (live={live}):\n{out_footer}"
@@ -266,7 +302,10 @@ fn defect6b_scrubbed_digest_and_folding_preserve_stdout_stderr_boundary() -> Res
     )?;
     assert!(out_v2.len() <= AGENT_BUDGET);
     assert!(!out_v2.contains("/demo"), "{out_v2}");
-    assert!(out_v2.contains("[STDERR]\n"), "lost [STDERR] section:\n{out_v2}");
+    assert!(
+        out_v2.contains("[STDERR]\n"),
+        "lost [STDERR] section:\n{out_v2}"
+    );
     assert!(out_v2.contains("stderr_stream_only_marker_42"), "{out_v2}");
     assert!(out_v2.contains("--- FAIL: TestB (0.01s)"), "{out_v2}");
     assert!(!out_v2.contains("a_test.go:7"), "{out_v2}");
@@ -296,7 +335,10 @@ fn defect6b_scrubbed_digest_and_folding_preserve_stdout_stderr_boundary() -> Res
         "folded across stdout/stderr seam:\n{out_seam}"
     );
     assert!(out_seam.contains("=== RUN   TestSplit"), "{out_seam}");
-    assert!(out_seam.contains("--- PASS: TestSplit (0.01s)"), "{out_seam}");
+    assert!(
+        out_seam.contains("--- PASS: TestSplit (0.01s)"),
+        "{out_seam}"
+    );
     Ok(())
 }
 
@@ -354,7 +396,8 @@ fn defect2_successful_compact_json_passthrough_survives_scanner_and_agent_mode()
         "failed JSON leaked private path:\n{out_fail}"
     );
     for live in [false, true] {
-        let nested = r#"{"error":true,"data":[{"path":"one/private path","pa\u0074h":"two/private"}]}"#;
+        let nested =
+            r#"{"error":true,"data":[{"path":"one/private path","pa\u0074h":"two/private"}]}"#;
         let output = run_agent(
             TranscriptCapture::Combined(nested.to_owned()),
             ExitOutcome::ExitCode(1),
@@ -376,10 +419,17 @@ fn defect2_successful_compact_json_passthrough_survives_scanner_and_agent_mode()
         false,
         true,
     )?;
-    assert!(out_over.len() <= AGENT_BUDGET, "over-cap JSON exceeded budget: {}", out_over.len());
+    assert!(
+        out_over.len() <= AGENT_BUDGET,
+        "over-cap JSON exceeded budget: {}",
+        out_over.len()
+    );
 
     // Astra (2): ANSI prefix before exact-16 KiB JSON must return ANSI-clean valid JSON within limit.
-    let ansi_exact_body = format!("[\"{}\"]", "x".repeat(COMPACT_JSON_PASSTHROUGH_MAX_BYTES - 4));
+    let ansi_exact_body = format!(
+        "[\"{}\"]",
+        "x".repeat(COMPACT_JSON_PASSTHROUGH_MAX_BYTES - 4)
+    );
     assert_eq!(ansi_exact_body.len(), COMPACT_JSON_PASSTHROUGH_MAX_BYTES);
     let ansi_exact = format!("\x1b[0m{ansi_exact_body}");
     assert_eq!(ansi_exact.len(), COMPACT_JSON_PASSTHROUGH_MAX_BYTES + 4);
@@ -427,14 +477,21 @@ fn defect2_successful_compact_json_passthrough_survives_scanner_and_agent_mode()
         )?,
         "{\"path\":\"out\",\"error\":true}\n"
     );
-    let ansi_over = format!("\x1b[0m[\"{}\"]", "x".repeat(COMPACT_JSON_PASSTHROUGH_MAX_BYTES - 3));
+    let ansi_over = format!(
+        "\x1b[0m[\"{}\"]",
+        "x".repeat(COMPACT_JSON_PASSTHROUGH_MAX_BYTES - 3)
+    );
     let out_ansi_over = run_agent(
         TranscriptCapture::Combined(ansi_over),
         ExitOutcome::Success,
         false,
         true,
     )?;
-    assert!(out_ansi_over.len() <= AGENT_BUDGET, "over-cap ANSI JSON: {}", out_ansi_over.len());
+    assert!(
+        out_ansi_over.len() <= AGENT_BUDGET,
+        "over-cap ANSI JSON: {}",
+        out_ansi_over.len()
+    );
     assert!(!out_ansi_over.contains('\x1b'));
     Ok(())
 }
@@ -489,9 +546,18 @@ fn defect3_entity_nouns_preserve_numeric_metrics_without_leaking_private_values(
         false,
         true,
     )?;
-    assert!(out_retries.contains("client retries=4"), "lost retries=4:\n{out_retries}");
-    assert!(out_retries.contains("client retries=0"), "lost retries=0:\n{out_retries}");
-    assert!(!out_retries.contains("helvetia_bank"), "leaked tenant:\n{out_retries}");
+    assert!(
+        out_retries.contains("client retries=4"),
+        "lost retries=4:\n{out_retries}"
+    );
+    assert!(
+        out_retries.contains("client retries=0"),
+        "lost retries=0:\n{out_retries}"
+    );
+    assert!(
+        !out_retries.contains("helvetia_bank"),
+        "leaked tenant:\n{out_retries}"
+    );
 
     let mut balance_log = String::new();
     for i in 1..=15usize {
@@ -507,8 +573,14 @@ fn defect3_entity_nouns_preserve_numeric_metrics_without_leaking_private_values(
         false,
         true,
     )?;
-    assert!(out_bal.contains("account balance=-58"), "lost balance=-58:\n{out_bal}");
-    assert!(out_bal.contains("account balance=1000"), "lost balance=1000:\n{out_bal}");
+    assert!(
+        out_bal.contains("account balance=-58"),
+        "lost balance=-58:\n{out_bal}"
+    );
+    assert!(
+        out_bal.contains("account balance=1000"),
+        "lost balance=1000:\n{out_bal}"
+    );
 
     // 3. Triage mode preserves numeric metric substance after entity nouns too.
     let triage_out = triage_transcript(
@@ -541,7 +613,10 @@ fn defect3_entity_nouns_preserve_numeric_metrics_without_leaking_private_values(
         ("INFO client retries=4,status=503,token=999\n", "999"),
         ("INFO client retries=4,status=503,id=987654\n", "987654"),
         ("INFO client retries=4,status=\"503\"\n", "status="),
-        ("INFO client retries=4,status=1234567890123456\n", "1234567890123456"),
+        (
+            "INFO client retries=4,status=1234567890123456\n",
+            "1234567890123456",
+        ),
         ("INFO client retries=4,,status=503\n", "status=503"),
         ("INFO client retries=4,503\n", "503"),
         ("INFO client \"retries=4,status=503\"\n", "retries=4"),
@@ -764,7 +839,10 @@ fn defect7_unified_and_combined_diffs_stay_100_percent_intact_and_measured() -> 
             false,
             true,
         )?;
-        assert_eq!(out_live, patch, "live ref damaged patch `{name}`:\n{out_live}");
+        assert_eq!(
+            out_live, patch,
+            "live ref damaged patch `{name}`:\n{out_live}"
+        );
         intact_live += 1;
 
         let out_off = run_agent(
@@ -807,7 +885,10 @@ fn defect7_unified_and_combined_diffs_stay_100_percent_intact_and_measured() -> 
         "embedded diff damaged inside mixed transcript:\n{mixed_out}"
     );
     assert!(mixed_out.contains("Compiling [x60]"), "{mixed_out}");
-    assert!(mixed_out.contains("[x120 ~] INFO 0001..0120"), "{mixed_out}");
+    assert!(
+        mixed_out.contains("[x120 ~] INFO 0001..0120"),
+        "{mixed_out}"
+    );
     assert!(
         mixed_raw >= mixed_out.len().saturating_mul(10),
         "expected >=10x on mixed log with intact diff: raw={mixed_raw} out={}",
@@ -821,7 +902,8 @@ fn defect7_unified_and_combined_diffs_stay_100_percent_intact_and_measured() -> 
 
     // 3. Measured physical limit: a single >16 KiB diff with no foldable noise cannot stay verbatim
     //    within a 16 KiB Agent budget; it stays bounded <= 16 KiB and provides the live ref handle.
-    let mut huge_diff = String::from("diff --git a/big b/big\n--- a/big\n+++ b/big\n@@ -1,400 +1,400 @@\n");
+    let mut huge_diff =
+        String::from("diff --git a/big b/big\n--- a/big\n+++ b/big\n@@ -1,400 +1,400 @@\n");
     for i in 1..=400usize {
         huge_diff.push_str(&format!(
             " line_{i:04} unique_payload_0123456789abcdef_unchanged_context\n"
@@ -834,8 +916,15 @@ fn defect7_unified_and_combined_diffs_stay_100_percent_intact_and_measured() -> 
         false,
         true,
     )?;
-    assert!(huge_out.len() <= AGENT_BUDGET, "huge diff overflowed budget: {}", huge_out.len());
-    assert!(huge_out.contains(HANDLE_ID), "missing ref handle for drill-down:\n{huge_out}");
+    assert!(
+        huge_out.len() <= AGENT_BUDGET,
+        "huge diff overflowed budget: {}",
+        huge_out.len()
+    );
+    assert!(
+        huge_out.contains(HANDLE_ID),
+        "missing ref handle for drill-down:\n{huge_out}"
+    );
     println!(
         "LIMIT_HUGE_DIFF raw={} out={} (16 KiB budget wall; full diff retained behind live ref)",
         huge_diff.len(),
@@ -866,11 +955,16 @@ fn defect7_unified_and_combined_diffs_stay_100_percent_intact_and_measured() -> 
     )?;
     assert!(post_out.contains("@@@ -1,6 -1,3 +1,4 @@@\n- a\n- b\n- c\n++new\n"));
     assert_eq!(
-        post_out.matches("  INFO 0001 worker=1 status=200 latency=2ms errors=0 ok\n").count(),
+        post_out
+            .matches("  INFO 0001 worker=1 status=200 latency=2ms errors=0 ok\n")
+            .count(),
         3,
         "combined hunk context lines folded:\n{post_out}"
     );
-    assert!(post_out.contains("[x20] INFO post-hunk heartbeat ok"), "{post_out}");
+    assert!(
+        post_out.contains("[x20] INFO post-hunk heartbeat ok"),
+        "{post_out}"
+    );
     Ok(())
 }
 
@@ -887,8 +981,14 @@ fn astra1_incomplete_agent_states_scrub_without_folding_and_preserve_metadata() 
             )?;
             assert!(out.len() <= AGENT_BUDGET, "len={}", out.len());
             assert!(out.contains("capture truncated"), "{out}");
-            assert!(!out.contains("request_path") && !out.contains("/demo"), "leaked:\n{out}");
-            assert!(!out.contains("(full log stored)"), "folded incomplete:\n{out}");
+            assert!(
+                !out.contains("request_path") && !out.contains("/demo"),
+                "leaked:\n{out}"
+            );
+            assert!(
+                !out.contains("(full log stored)"),
+                "folded incomplete:\n{out}"
+            );
         }
     }
 
@@ -900,8 +1000,14 @@ fn astra1_incomplete_agent_states_scrub_without_folding_and_preserve_metadata() 
     };
     let gap_short_map = LineMap::new(vec![(2, 50)], 2)?;
     let gap_short_out = gap_short_tx.report(gap_short_map, None, ReportMode::Agent);
-    assert!(gap_short_out.contains("capture truncated (omitted 50 lines)"), "{gap_short_out}");
-    assert!(!gap_short_out.contains("/demo") && !gap_short_out.contains("request_path"), "{gap_short_out}");
+    assert!(
+        gap_short_out.contains("capture truncated (omitted 50 lines)"),
+        "{gap_short_out}"
+    );
+    assert!(
+        !gap_short_out.contains("/demo") && !gap_short_out.contains("request_path"),
+        "{gap_short_out}"
+    );
 
     let gap_large_raw = format!(
         "=== RUN   TestOther\n    other_test.go:10: before gap\n--- FAIL: TestTarget (0.01s)\nERROR request_path=/demo\n{}",
@@ -915,9 +1021,16 @@ fn astra1_incomplete_agent_states_scrub_without_folding_and_preserve_metadata() 
         outcome: ExitOutcome::ExitCode(1),
         truncated: false,
     }
-    .report(gap_large_map, Some((&mut store, h_gap, 1)), ReportMode::Agent);
+    .report(
+        gap_large_map,
+        Some((&mut store, h_gap, 1)),
+        ReportMode::Agent,
+    );
     assert!(gap_large_out.len() <= AGENT_BUDGET);
-    assert!(gap_large_out.contains("capture truncated (omitted 50 lines)"), "{gap_large_out}");
+    assert!(
+        gap_large_out.contains("capture truncated (omitted 50 lines)"),
+        "{gap_large_out}"
+    );
     assert!(
         gap_large_out.contains("L53 [occurrences=1] --- FAIL: TestTarget (0.01s)"),
         "lost Go fail source line:\n{gap_large_out}"
@@ -926,9 +1039,18 @@ fn astra1_incomplete_agent_states_scrub_without_folding_and_preserve_metadata() 
         gap_large_out.contains("L54 [occurrences=1] ERROR <redacted>"),
         "lost LineMap source line:\n{gap_large_out}"
     );
-    assert!(!gap_large_out.contains("/demo") && !gap_large_out.contains("request_path"), "{gap_large_out}");
-    assert!(!gap_large_out.contains("other_test.go:10"), "crossed gap:\n{gap_large_out}");
-    assert!(!gap_large_out.contains("(full log stored)"), "folded gapped:\n{gap_large_out}");
+    assert!(
+        !gap_large_out.contains("/demo") && !gap_large_out.contains("request_path"),
+        "{gap_large_out}"
+    );
+    assert!(
+        !gap_large_out.contains("other_test.go:10"),
+        "crossed gap:\n{gap_large_out}"
+    );
+    assert!(
+        !gap_large_out.contains("(full log stored)"),
+        "folded gapped:\n{gap_large_out}"
+    );
 
     // 3. Omitted private JSON lines (`omitted_lines > 0`): scrubs, keeps partial note, never folds.
     let partial_tx = RedactedTranscript {
@@ -947,9 +1069,18 @@ fn astra1_incomplete_agent_states_scrub_without_folding_and_preserve_metadata() 
         ReportMode::Agent,
     );
     assert!(part_out.len() <= AGENT_BUDGET);
-    assert!(part_out.contains("partial output: omitted 1 malformed private JSON line"), "{part_out}");
-    assert!(!part_out.contains("/demo") && !part_out.contains("request_path"), "{part_out}");
-    assert!(!part_out.contains("(full log stored)"), "folded partial:\n{part_out}");
+    assert!(
+        part_out.contains("partial output: omitted 1 malformed private JSON line"),
+        "{part_out}"
+    );
+    assert!(
+        !part_out.contains("/demo") && !part_out.contains("request_path"),
+        "{part_out}"
+    );
+    assert!(
+        !part_out.contains("(full log stored)"),
+        "folded partial:\n{part_out}"
+    );
 
     // 4. Store truncation (including partial last line): scrubs, keeps store note, never folds.
     let mut tiny_store = LogStore::with_config(LogStoreConfig {
@@ -962,9 +1093,19 @@ fn astra1_incomplete_agent_states_scrub_without_folding_and_preserve_metadata() 
         outcome: ExitOutcome::ExitCode(1),
         truncated: false,
     }
-    .report(LineMap::default(), Some((&mut tiny_store, h_tiny, 3)), ReportMode::Agent);
-    assert!(tiny_out.contains("store truncated") && tiny_out.contains("last line partial"), "{tiny_out}");
-    assert!(!tiny_out.contains("/demo") && !tiny_out.contains("request_path"), "{tiny_out}");
+    .report(
+        LineMap::default(),
+        Some((&mut tiny_store, h_tiny, 3)),
+        ReportMode::Agent,
+    );
+    assert!(
+        tiny_out.contains("store truncated") && tiny_out.contains("last line partial"),
+        "{tiny_out}"
+    );
+    assert!(
+        !tiny_out.contains("/demo") && !tiny_out.contains("request_path"),
+        "{tiny_out}"
+    );
     assert!(!tiny_out.contains("(full log stored)"), "{tiny_out}");
 
     // 5. Separated truncated capture preserves stdout/stderr boundary while scrubbing.
@@ -983,14 +1124,23 @@ fn astra1_incomplete_agent_states_scrub_without_folding_and_preserve_metadata() 
     )?;
     assert!(sep_out.len() <= AGENT_BUDGET);
     assert!(sep_out.contains("capture truncated"), "{sep_out}");
-    assert!(!sep_out.contains("/demo") && !sep_out.contains("request_path"), "{sep_out}");
+    assert!(
+        !sep_out.contains("/demo") && !sep_out.contains("request_path"),
+        "{sep_out}"
+    );
     assert!(sep_out.contains("--- FAIL: TestB (0.01s)"), "{sep_out}");
-    assert!(!sep_out.contains("a_test.go:7"), "crossed stdout/stderr seam:\n{sep_out}");
+    assert!(
+        !sep_out.contains("a_test.go:7"),
+        "crossed stdout/stderr seam:\n{sep_out}"
+    );
 
     // 6. Truncated scrub expansion (>16 KiB after scrub) stays bounded and scrubbed.
     let mut expanding = String::new();
     for i in 1..=160usize {
-        expanding.push_str(&format!("ERROR row={i:03} {}\n", "ip=a ".repeat(14).trim_end()));
+        expanding.push_str(&format!(
+            "ERROR row={i:03} {}\n",
+            "ip=a ".repeat(14).trim_end()
+        ));
     }
     let exp_out = run_agent(
         TranscriptCapture::Combined(expanding),
@@ -1004,7 +1154,9 @@ fn astra1_incomplete_agent_states_scrub_without_folding_and_preserve_metadata() 
 
     // 7. Truncated single-line JSON with error is NOT passed through unscrubbed.
     let trunc_json = run_agent(
-        TranscriptCapture::Combined("{\"path\":\"/opt/tenants/secret\",\"error\":true}\n".to_owned()),
+        TranscriptCapture::Combined(
+            "{\"path\":\"/opt/tenants/secret\",\"error\":true}\n".to_owned(),
+        ),
         ExitOutcome::Success,
         true,
         true,

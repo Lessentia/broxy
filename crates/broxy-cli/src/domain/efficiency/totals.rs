@@ -230,12 +230,7 @@ impl Day {
         today: u64,
         days: u64,
     ) -> Report {
-        Self::report_with_companions(
-            &[(history, &LogViewHistory::new())],
-            reasons,
-            today,
-            days,
-        )
+        Self::report_with_companions(&[(history, &LogViewHistory::new())], reasons, today, days)
     }
 
     pub fn report_with_companions<'a>(

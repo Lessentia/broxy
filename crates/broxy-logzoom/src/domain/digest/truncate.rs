@@ -132,19 +132,36 @@ fn find_tail_anchor(line: &str, scan_start: usize, min_offset: usize) -> Option<
         return find_anchor_in_slice(line.get(scan_start..)?, min_offset).map(|r| scan_start + r);
     }
     let tail_start = line.ceil_char_boundary(line.len().saturating_sub(MAX_TAIL_SCAN_HALF));
-    if let Some(rel) = line.get(tail_start..).and_then(|s| find_anchor_in_slice(s, 0)) {
+    if let Some(rel) = line
+        .get(tail_start..)
+        .and_then(|s| find_anchor_in_slice(s, 0))
+    {
         return Some(tail_start + rel);
     }
-    let head_end =
-        line.floor_char_boundary(scan_start.saturating_add(MAX_TAIL_SCAN_HALF).min(line.len()));
+    let head_end = line.floor_char_boundary(
+        scan_start
+            .saturating_add(MAX_TAIL_SCAN_HALF)
+            .min(line.len()),
+    );
     find_anchor_in_slice(line.get(scan_start..head_end)?, min_offset).map(|r| scan_start + r)
 }
 
 fn find_anchor_in_slice(slice: &str, min_offset: usize) -> Option<usize> {
     let lower = slice.to_ascii_lowercase();
     const DETAIL_KEYS: &[&str] = &[
-        "detail=", "message=", "msg=", "reason=", "cause=", "caused by", "\"detail\":",
-        "\"message\":", "\"error\":", "\"err\":", "\"reason\":", "\"cause\":", "panicked at ",
+        "detail=",
+        "message=",
+        "msg=",
+        "reason=",
+        "cause=",
+        "caused by",
+        "\"detail\":",
+        "\"message\":",
+        "\"error\":",
+        "\"err\":",
+        "\"reason\":",
+        "\"cause\":",
+        "panicked at ",
         "expected ",
     ];
     for needle in DETAIL_KEYS {
@@ -158,7 +175,9 @@ fn find_anchor_in_slice(slice: &str, min_offset: usize) -> Option<usize> {
 }
 
 fn find_source_location_offset(slice: &str, min_offset: usize) -> Option<usize> {
-    const EXTS: &[&str] = &[".rs:", ".py:", ".go:", ".ts:", ".js:", ".sql:", ".toml:", ".yaml:", ".yml:"];
+    const EXTS: &[&str] = &[
+        ".rs:", ".py:", ".go:", ".ts:", ".js:", ".sql:", ".toml:", ".yaml:", ".yml:",
+    ];
     for ext in EXTS {
         for (idx, _) in slice.match_indices(ext) {
             let after = idx + ext.len();
@@ -172,7 +191,8 @@ fn find_source_location_offset(slice: &str, min_offset: usize) -> Option<usize> 
                     .get(..idx)
                     .and_then(|p| {
                         p.rfind(|c: char| {
-                            c.is_whitespace() || matches!(c, '"' | '\'' | '(' | '[' | '{' | ',' | ';')
+                            c.is_whitespace()
+                                || matches!(c, '"' | '\'' | '(' | '[' | '{' | ',' | ';')
                         })
                     })
                     .map_or(0, |sep| sep + 1);
@@ -220,7 +240,11 @@ fn slice_around_anchor(line: &str, anchor: usize, budget: usize) -> Option<Strin
     if body.is_empty() {
         return None;
     }
-    Some(if truncated { format!("{body}...") } else { body.to_owned() })
+    Some(if truncated {
+        format!("{body}...")
+    } else {
+        body.to_owned()
+    })
 }
 
 fn pick_safe_start(
@@ -304,7 +328,11 @@ fn detected_code_names(prefix: &str) -> Vec<String> {
 fn fit_code_tag(missing: &[&str], max_chars: usize) -> String {
     let room = max_chars.saturating_sub(4);
     let needed: usize = missing.iter().map(|code| code.len() + 2).sum();
-    let budget = if needed > room { room - (room / 3).min(64) } else { room };
+    let budget = if needed > room {
+        room - (room / 3).min(64)
+    } else {
+        room
+    };
     let mut tag = String::new();
     for code in missing {
         if tag.len() + code.len() + 2 > budget {

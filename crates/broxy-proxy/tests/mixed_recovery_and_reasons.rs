@@ -38,23 +38,15 @@ fn safe_mixed_local_transcripts_isolate_malformed_json_and_protect_siblings()
             "source_literal_single",
             format!("{FACT}let stub = '{broken}';\n"),
         ),
-        (
-            "prefixed_tag",
-            format!("{FACT}[INFO] dump {broken}\n"),
-        ),
+        ("prefixed_tag", format!("{FACT}[INFO] dump {broken}\n")),
         (
             "valid_and_broken",
             format!("{FACT}valid {valid}\nexample {broken}\n"),
         ),
         ("duplicate_key_mixed", format!("{FACT}DEBUG {dup_key}\n")),
     ] {
-        let recovered = Surface::Local.redact_mixed_transcript(
-            &engine,
-            &policy,
-            &mut vault,
-            &input,
-            1,
-        )?;
+        let recovered =
+            Surface::Local.redact_mixed_transcript(&engine, &policy, &mut vault, &input, 1)?;
         assert_eq!(recovered.omitted_lines, 1, "case={label}");
         assert!(recovered.text.contains("E0308"), "lost E0308 in {label}");
         assert!(
@@ -113,15 +105,24 @@ fn pure_documents_and_unclear_boundaries_always_fail_closed() -> Result<(), Box<
             "pure_multiline_doc",
             "{\n  \"line\": 1,\n  \"token\": NaN\n}\n".to_owned(),
         ),
+        ("pure_jsonl", "{\"line\": 1}\n{\"token\": NaN}\n".to_owned()),
         (
-            "pure_jsonl",
-            "{\"line\": 1}\n{\"token\": NaN}\n".to_owned(),
+            "pure_jsonl_bool_true",
+            "true\n{\"token\": NaN}\n".to_owned(),
         ),
-        ("pure_jsonl_bool_true", "true\n{\"token\": NaN}\n".to_owned()),
-        ("pure_jsonl_bool_false", "false\n{\"token\": NaN}\n".to_owned()),
+        (
+            "pure_jsonl_bool_false",
+            "false\n{\"token\": NaN}\n".to_owned(),
+        ),
         ("pure_jsonl_null", "null\n{\"token\": NaN}\n".to_owned()),
-        ("pure_jsonl_number", "-42.5e2\n{\"token\": NaN}\n".to_owned()),
-        ("pure_jsonl_string", "\"hello\"\n{\"token\": NaN}\n".to_owned()),
+        (
+            "pure_jsonl_number",
+            "-42.5e2\n{\"token\": NaN}\n".to_owned(),
+        ),
+        (
+            "pure_jsonl_string",
+            "\"hello\"\n{\"token\": NaN}\n".to_owned(),
+        ),
         (
             "pure_jsonl_mixed_primitives",
             "\"meta\"\n42\ntrue\nnull\n{\"token\": NaN}\n".to_owned(),
@@ -158,7 +159,9 @@ fn pure_documents_and_unclear_boundaries_always_fail_closed() -> Result<(), Box<
         ),
         (
             "open_prior_json_string",
-            format!("{FACT}INFO {{\"a\": 1, \"b\": \"unclosed\nexample {{\"token\": NaN}}\nstill_in_str\"}}\n"),
+            format!(
+                "{FACT}INFO {{\"a\": 1, \"b\": \"unclosed\nexample {{\"token\": NaN}}\nstill_in_str\"}}\n"
+            ),
         ),
         (
             "multiline_raw_string",
@@ -170,9 +173,7 @@ fn pure_documents_and_unclear_boundaries_always_fail_closed() -> Result<(), Box<
         ),
         (
             "pem_spanning_omitted_line",
-            format!(
-                "{FACT}{pem_begin}\nexample {{\"token\": NaN}}\n{MARKER}\n{pem_end}\n"
-            ),
+            format!("{FACT}{pem_begin}\nexample {{\"token\": NaN}}\n{MARKER}\n{pem_end}\n"),
         ),
         (
             "second_unclosed_container",
@@ -197,7 +198,8 @@ fn pure_documents_and_unclear_boundaries_always_fail_closed() -> Result<(), Box<
             plan_mixed_isolation(&input).is_none(),
             "pure planner must refuse {label}"
         );
-        let result = Surface::Local.redact_mixed_transcript(&engine, &policy, &mut vault, &input, 1);
+        let result =
+            Surface::Local.redact_mixed_transcript(&engine, &policy, &mut vault, &input, 1);
         assert!(result.is_err(), "expected strict refusal for {label}");
     }
     Ok(())
@@ -217,10 +219,11 @@ fn daemon_capture_window_redacts_clipped_valid_json_once_without_losing_e0308()
     let payload = format!("{FACT}{large_valid}\n{}", "ordinary row\n".repeat(41_000));
     let (first, second) = payload.split_at(512 * 1024);
 
-    let IpcResponse::CaptureOpened { capture_id } = client.handle_ipc(IpcRequest::CaptureChunk {
-        capture_id: None,
-        chunk: first.to_owned(),
-    })?
+    let IpcResponse::CaptureOpened { capture_id } =
+        client.handle_ipc(IpcRequest::CaptureChunk {
+            capture_id: None,
+            chunk: first.to_owned(),
+        })?
     else {
         return Err("expected CaptureOpened".into());
     };
@@ -383,16 +386,23 @@ fn review_literal_ticks_do_not_cancel_open_templates() -> Result<(), Box<dyn Err
     let mut vault = Vault::with_salt(VaultConfig::default(), SessionSalt::from_bytes([23; 32]));
     for literal in ["\"`\"", "'`'", r#""a\"`b""#, "1+'`'", "flag?'`':'x'"] {
         let prefix = format!("{FACT}const tick = {literal};\n");
-        let bad = serde_json::json!({"token":null}).to_string().replace("null", "NaN");
+        let bad = serde_json::json!({"token":null})
+            .to_string()
+            .replace("null", "NaN");
         let input = format!("{prefix}const tpl = `\n{bad}\nliteral\n`;\n");
-        assert!(Surface::Local.redact_mixed_transcript(
-            &engine, &ScanPolicy::default(), &mut vault, &input, 1
-        ).is_err());
+        assert!(
+            Surface::Local
+                .redact_mixed_transcript(&engine, &ScanPolicy::default(), &mut vault, &input, 1)
+                .is_err()
+        );
         for size in [1, 8, input.len()] {
             assert!(run_stream_redactor(&input, size, OversizedJsonPolicy::FailClosed).is_err());
         }
         let closed = format!("{prefix}const tpl = `closed`;\nexample {bad}\n");
-        assert_eq!(run_stream_redactor(&closed, 5, OversizedJsonPolicy::FailClosed)?.1, 1);
+        assert_eq!(
+            run_stream_redactor(&closed, 5, OversizedJsonPolicy::FailClosed)?.1,
+            1
+        );
     }
     Ok(())
 }
@@ -401,7 +411,8 @@ fn review_literal_ticks_do_not_cancel_open_templates() -> Result<(), Box<dyn Err
 fn many_multiline_records_fit_one_daemon_chunk() -> Result<(), Box<dyn Error>> {
     for count in [1, 512, 32_768] {
         let input = "{\n}\n".repeat(count);
-        let (text, omitted) = run_stream_redactor(&input, input.len(), OversizedJsonPolicy::FailClosed)?;
+        let (text, omitted) =
+            run_stream_redactor(&input, input.len(), OversizedJsonPolicy::FailClosed)?;
         assert_eq!(omitted, 0);
         assert_eq!(text, input);
     }
@@ -423,21 +434,37 @@ fn stream_redactor_preserves_line_order_omits_whole_line_and_handles_multiline_b
         "ordinary row\n".repeat(40)
     );
     for chunk_size in [1, 7, 37, 64, 256, 4096, same_line_mixed.len()] {
-        let (out, omitted) =
-            run_stream_redactor(&same_line_mixed, chunk_size, OversizedJsonPolicy::FailClosed)?;
+        let (out, omitted) = run_stream_redactor(
+            &same_line_mixed,
+            chunk_size,
+            OversizedJsonPolicy::FailClosed,
+        )?;
         assert_eq!(omitted, 1, "chunk_size={chunk_size}");
         let mut lines = out.lines();
-        assert_eq!(lines.next(), Some(FACT.trim_end()), "L1 swapped for chunk={chunk_size}");
+        assert_eq!(
+            lines.next(),
+            Some(FACT.trim_end()),
+            "L1 swapped for chunk={chunk_size}"
+        );
         assert_eq!(
             lines.next(),
             Some(OMITTED_MALFORMED_JSON_LINE),
             "L2 swapped for chunk={chunk_size}"
         );
         assert_eq!(lines.next(), Some("ordinary row"));
-        assert!(!out.contains("prefix_before"), "leaked prefix on chunk={chunk_size}");
-        assert!(!out.contains("mid_text"), "leaked middle on chunk={chunk_size}");
+        assert!(
+            !out.contains("prefix_before"),
+            "leaked prefix on chunk={chunk_size}"
+        );
+        assert!(
+            !out.contains("mid_text"),
+            "leaked middle on chunk={chunk_size}"
+        );
         assert!(!out.contains(MARKER), "leaked marker on chunk={chunk_size}");
-        assert!(!out.contains("{{ref:sec_"), "leaked handle from omitted line");
+        assert!(
+            !out.contains("{{ref:sec_"),
+            "leaked handle from omitted line"
+        );
     }
 
     // 2) Valid multi-line JSON followed by mixed error + single-line paired backticks still works.
@@ -445,9 +472,8 @@ fn stream_redactor_preserves_line_order_omits_whole_line_and_handles_multiline_b
         "token": MARKER,
         "line": 1
     }))?;
-    let mixed_after_multi = format!(
-        "{multi_valid}\n{FACT}note: expected `i32`, found `&str`\nlet tpl = `{broken}`;\n"
-    );
+    let mixed_after_multi =
+        format!("{multi_valid}\n{FACT}note: expected `i32`, found `&str`\nlet tpl = `{broken}`;\n");
     for chunk_size in [1, 13, 128, mixed_after_multi.len()] {
         let (out, omitted) = run_stream_redactor(
             &mixed_after_multi,
@@ -488,9 +514,7 @@ fn stream_redactor_preserves_line_order_omits_whole_line_and_handles_multiline_b
     // 4) Post-omission: many blank lines + closing brace stays O(N) & fails closed;
     // >64 KiB non-LF line after omission fails closed in bounded memory.
     let blank_then_close = format!("{FACT}example {broken}\n{}}}\n", "\n".repeat(20_000));
-    assert!(
-        run_stream_redactor(&blank_then_close, 1024, OversizedJsonPolicy::FailClosed).is_err()
-    );
+    assert!(run_stream_redactor(&blank_then_close, 1024, OversizedJsonPolicy::FailClosed).is_err());
     let long_post_omission = format!("{FACT}example {broken}\n{}", "a".repeat(80 * 1024));
     assert!(
         run_stream_redactor(&long_post_omission, 4096, OversizedJsonPolicy::FailClosed).is_err()
@@ -509,8 +533,11 @@ fn stream_redactor_preserves_line_order_omits_whole_line_and_handles_multiline_b
         "{{\"{tok_key}\":\"{MARKER}\",\"pad\":\"{}\",\"tail\":NaN}}\n",
         "a".repeat(2 * 1024 * 1024)
     );
-    let huge_err =
-        run_stream_redactor(&huge_broken_json, 64 * 1024, OversizedJsonPolicy::FailClosed);
+    let huge_err = run_stream_redactor(
+        &huge_broken_json,
+        64 * 1024,
+        OversizedJsonPolicy::FailClosed,
+    );
     assert!(
         matches!(huge_err, Err(ProxyError::BodyTooLarge { .. })),
         "expected BodyTooLarge, got {huge_err:?}"

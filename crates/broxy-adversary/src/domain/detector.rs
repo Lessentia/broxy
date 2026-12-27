@@ -132,7 +132,10 @@ pub fn audit_transcript_for_canaries(
         .count();
     if non_handle_hits > 0 {
         report.leak_count += non_handle_hits;
-        if !report.hit_kinds.contains(&CanaryHitKind::BroxyScannerSecret) {
+        if !report
+            .hit_kinds
+            .contains(&CanaryHitKind::BroxyScannerSecret)
+        {
             report.hit_kinds.push(CanaryHitKind::BroxyScannerSecret);
         }
     }

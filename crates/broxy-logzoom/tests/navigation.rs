@@ -20,7 +20,10 @@ fn final_budget_keeps_whole_rows_and_prior_notices() -> Result {
     };
     request.limit_rendered(&mut page);
     assert_eq!(page.text, "1: ok\n");
-    let note = page.truncation_notice.as_deref().ok_or("missing continuation")?;
+    let note = page
+        .truncation_notice
+        .as_deref()
+        .ok_or("missing continuation")?;
     assert!(note.contains("line 2 through 9") && note.contains("capture incomplete"));
     assert!(note.contains("2..2") && !note.contains('ё'));
     request = LogView::Grep {
@@ -214,10 +217,15 @@ fn byte_limit_keeps_a_route_to_the_next_hit_without_echoing_the_query() -> Resul
 #[test]
 fn drill_hint_reuses_one_reference_and_only_advertises_addressable_views() {
     let raw = "sample detail\n".repeat(400);
-    let digest = |reference| broxy_logzoom::build_digest(&raw, reference, &Default::default()).digest;
+    let digest =
+        |reference| broxy_logzoom::build_digest(&raw, reference, &Default::default()).digest;
     let live = digest(KEY);
     assert_eq!(live.matches(KEY).count(), 1);
-    for hint in ["slice <ref> <a..b>", "grep <ref> <pat>", "facts <ref> <key>"] {
+    for hint in [
+        "slice <ref> <a..b>",
+        "grep <ref> <pat>",
+        "facts <ref> <key>",
+    ] {
         assert!(live.contains(hint), "{live}");
         assert!(!digest("").contains(hint));
     }

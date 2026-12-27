@@ -17,8 +17,8 @@ pub fn iter_handles(text: &str) -> impl Iterator<Item = HandleSpan> + '_ {
         while let Some(offset) = text.get(cursor..)?.find(HANDLE_PREFIX) {
             let start = cursor + offset;
             cursor = start + HANDLE_PREFIX.len();
-            let limit = text
-                .floor_char_boundary(text.len().min(start.saturating_add(MAX_HANDLE_BYTES)));
+            let limit =
+                text.floor_char_boundary(text.len().min(start.saturating_add(MAX_HANDLE_BYTES)));
             if let Some(close) = text.get(cursor..limit)?.find(HANDLE_SUFFIX) {
                 let end = cursor + close + HANDLE_SUFFIX.len();
                 if let Ok(handle) = RefHandle::parse(text.get(start..end)?) {

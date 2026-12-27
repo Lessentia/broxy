@@ -37,7 +37,10 @@ impl SseStreamProcessor {
                     ready |= !text.is_empty();
                 }
             }
-        } else if event.pointer("/delta/text").is_some_and(JsonNode::is_string) {
+        } else if event
+            .pointer("/delta/text")
+            .is_some_and(JsonNode::is_string)
+        {
             if let Some(t) = bounded_scalar_str(event.get("type")) {
                 self.anthropic_type = Some(t);
             }
@@ -132,7 +135,8 @@ impl SseStreamProcessor {
                     continue;
                 }
             };
-            let encoded = serde_json::to_string(&frame).map_err(|_| super::super::tool_guard::malformed())?;
+            let encoded =
+                serde_json::to_string(&frame).map_err(|_| super::super::tool_guard::malformed())?;
             write_event_frame(&[], Some(&encoded), out);
         }
         Ok(())

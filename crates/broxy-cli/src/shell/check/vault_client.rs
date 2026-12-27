@@ -3,9 +3,7 @@
 //! overlap-preserving batching for oversized lines and hunks.
 
 use super::super::endpoint::Endpoint;
-use broxy_proxy::{
-    CheckToken, IpcRequest, IpcResponse, SessionBinding, send_check_token_request,
-};
+use broxy_proxy::{CheckToken, IpcRequest, IpcResponse, SessionBinding, send_check_token_request};
 use broxy_scanner::{CheckFinding, CheckReport, FindingKind, ParsedDiff};
 use std::path::PathBuf;
 
@@ -20,10 +18,7 @@ pub(super) trait VaultQuery {
 /// Authenticated channel for anti-oracle vault leak checks.
 pub(super) enum VaultChannel {
     Session(Endpoint),
-    CheckToken {
-        socket: PathBuf,
-        token: CheckToken,
-    },
+    CheckToken { socket: PathBuf, token: CheckToken },
 }
 
 impl VaultChannel {
@@ -127,7 +122,9 @@ fn from_check_token_env(
 /// so oversized minified lines can never silently bypass vault matching.
 fn query_oversized_line(vault: &dyn VaultQuery, line: &str) -> Result<bool, String> {
     let mut start = 0usize;
-    let step = VAULT_BATCH_BYTES.saturating_sub(OVERSIZED_LINE_OVERLAP).max(1);
+    let step = VAULT_BATCH_BYTES
+        .saturating_sub(OVERSIZED_LINE_OVERLAP)
+        .max(1);
     while start < line.len() {
         let mut end = (start + VAULT_BATCH_BYTES).min(line.len());
         while end > start && !line.is_char_boundary(end) {

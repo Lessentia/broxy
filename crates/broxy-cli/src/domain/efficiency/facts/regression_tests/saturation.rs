@@ -21,7 +21,10 @@ fn old_zero_byte_initial_call_cannot_disappear_behind_verify() -> TestResult {
     let rep = report_json(&[(&h, &f)])?;
     let lv = &rep["metrics"]["log_views"];
     assert_eq!(lv["status"], "partial");
-    assert_eq!(lv["unattributed"], json!({"calls": null, "complete": null, "output_bytes": 0}));
+    assert_eq!(
+        lv["unattributed"],
+        json!({"calls": null, "complete": null, "output_bytes": 0})
+    );
     assert!(lv["log_facts"]["share_of_views"]["lower"].is_null());
     assert_bounds(&lv["log_facts"]["byte_share_of_views"], 1.0, 1.0);
     Ok(())
@@ -61,7 +64,10 @@ fn matching_saturated_outputs_without_witness_do_not_certify_a_share() -> TestRe
     for _ in 0..2 {
         rec_act(&mut day, &mut views, FACTS_PROJ, "check", u64::MAX - 1)?;
     }
-    let rep = report_json(&[(&History::from([(10, day)]), &LogViewHistory::from([(10, views)]))])?;
+    let rep = report_json(&[(
+        &History::from([(10, day)]),
+        &LogViewHistory::from([(10, views)]),
+    )])?;
     let lv = &rep["metrics"]["log_views"];
     assert_eq!(lv["status"], "partial");
     assert_eq!(lv["total_views"]["calls"], 2);
@@ -76,12 +82,25 @@ fn other_view_on_the_same_day_still_contributes_to_the_denominator() -> TestResu
     let bytes = u64::MAX - 1;
     let (mut day, mut views) = (Day::default(), LogViewDay::default());
     rec_act(&mut day, &mut views, FACTS_PROJ, "check", bytes)?;
-    rec_act(&mut day, &mut views, FACTS_PROJ, "read:missing_detail", bytes)?;
+    rec_act(
+        &mut day,
+        &mut views,
+        FACTS_PROJ,
+        "read:missing_detail",
+        bytes,
+    )?;
     rec_act(&mut day, &mut views, GREP_VIEW, "start", bytes)?;
-    let rep = report_json(&[(&History::from([(10, day)]), &LogViewHistory::from([(10, views)]))])?;
+    let rep = report_json(&[(
+        &History::from([(10, day)]),
+        &LogViewHistory::from([(10, views)]),
+    )])?;
     let lv = &rep["metrics"]["log_views"];
     assert_eq!(lv["status"], "complete");
-    assert_bounds(&lv["grep_view"]["byte_share_of_views"], 1.0 / 3.0, 1.0 / 3.0);
+    assert_bounds(
+        &lv["grep_view"]["byte_share_of_views"],
+        1.0 / 3.0,
+        1.0 / 3.0,
+    );
     assert_bounds(&lv["log_facts"]["byte_share_of_logs"], 2.0 / 3.0, 2.0 / 3.0);
     Ok(())
 }
@@ -91,13 +110,26 @@ fn exact_view_sum_at_limit_needs_no_clipped_kind() -> TestResult {
     let third = u64::MAX / 3;
     let (mut day, mut views) = (Day::default(), LogViewDay::default());
     rec_act(&mut day, &mut views, FACTS_PROJ, "check", 2 * third)?;
-    rec_act(&mut day, &mut views, GREP_VIEW, "read:missing_detail", third)?;
-    let rep = report_json(&[(&History::from([(10, day)]), &LogViewHistory::from([(10, views)]))])?;
+    rec_act(
+        &mut day,
+        &mut views,
+        GREP_VIEW,
+        "read:missing_detail",
+        third,
+    )?;
+    let rep = report_json(&[(
+        &History::from([(10, day)]),
+        &LogViewHistory::from([(10, views)]),
+    )])?;
     let lv = &rep["metrics"]["log_views"];
     assert_eq!(lv["status"], "complete");
     assert_eq!(lv["total_views"]["output_bytes"], u64::MAX);
     assert_eq!(lv["unattributed"]["output_bytes"], 0);
-    assert_bounds(&lv["log_facts"]["byte_share_of_views"], 2.0 / 3.0, 2.0 / 3.0);
+    assert_bounds(
+        &lv["log_facts"]["byte_share_of_views"],
+        2.0 / 3.0,
+        2.0 / 3.0,
+    );
     Ok(())
 }
 

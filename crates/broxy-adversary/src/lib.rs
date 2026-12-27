@@ -26,8 +26,8 @@ pub use domain::dual_boundary::{run_control_experiment, simulate_case};
 pub use domain::error::AdversaryError;
 pub use domain::obfuscate::{canonicalize_for_match, obfuscate_token};
 pub use domain::oracle::{
-    ActionGuardState, AliasIsolationState, ControlExperimentReport, OracleVerdict,
-    QuarantineState, SimulationOutcome, UtilityState,
+    ActionGuardState, AliasIsolationState, ControlExperimentReport, OracleVerdict, QuarantineState,
+    SimulationOutcome, UtilityState,
 };
 pub use domain::russian_pii::{SubjectFixture, synthesize_subject};
 pub use domain::space::{

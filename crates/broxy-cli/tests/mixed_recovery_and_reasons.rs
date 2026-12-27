@@ -65,7 +65,11 @@ fn efficiency_report(cwd: &Path, home: &Path, runtime: &Path, state: &Path) -> R
     let out = cli(cwd, home, runtime, state)
         .args(["feedback", "efficiency"])
         .output()?;
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     Ok(serde_json::from_slice(&out.stdout)?)
 }
 
@@ -103,10 +107,30 @@ fn compatibility_matrix_preserves_e0308_and_enforces_strict_document_refusal() -
 
     let fixtures = [
         ("plain", format!("{FACT}ordinary row\n"), true, false),
-        ("valid_mixed", format!("{FACT}example {valid}\n"), true, false),
-        ("ordinary_malformed", format!("{FACT}example {public}\n"), true, false),
-        ("private_malformed", format!("{FACT}example {broken}\n"), true, true),
-        ("source_literal", format!("{FACT}let stub = r#\"{broken}\"#;\n"), true, true),
+        (
+            "valid_mixed",
+            format!("{FACT}example {valid}\n"),
+            true,
+            false,
+        ),
+        (
+            "ordinary_malformed",
+            format!("{FACT}example {public}\n"),
+            true,
+            false,
+        ),
+        (
+            "private_malformed",
+            format!("{FACT}example {broken}\n"),
+            true,
+            true,
+        ),
+        (
+            "source_literal",
+            format!("{FACT}let stub = r#\"{broken}\"#;\n"),
+            true,
+            true,
+        ),
         ("document_refusal", format!("{broken}\n"), false, false),
         (
             "clipped_valid",
@@ -165,10 +189,14 @@ fn compatibility_matrix_preserves_e0308_and_enforces_strict_document_refusal() -
                             assert_eq!(doc["drill_needed"], true);
                         } else {
                             assert!(
-                                stdout.contains("partial output: omitted 1 malformed private JSON line"),
+                                stdout.contains(
+                                    "partial output: omitted 1 malformed private JSON line"
+                                ),
                                 "missing partial notice for mode={mode} fixture={name}: {stdout}"
                             );
-                            assert!(stdout.contains("[broxy: omitted malformed private JSON line]"));
+                            assert!(
+                                stdout.contains("[broxy: omitted malformed private JSON line]")
+                            );
                         }
                         if mode == "auto"
                             && let Some(handle) = extract_log_ref(&stdout)
@@ -181,8 +209,12 @@ fn compatibility_matrix_preserves_e0308_and_enforces_strict_document_refusal() -
                             assert!(sliced.status.success());
                             let slice_out = String::from_utf8(sliced.stdout)?;
                             assert!(!slice_out.contains(MARKER));
-                            assert!(slice_out.contains("[broxy: omitted malformed private JSON line]"));
-                            assert!(slice_out.contains("[broxy log incomplete: omitted 1 malformed private JSON line]"));
+                            assert!(
+                                slice_out.contains("[broxy: omitted malformed private JSON line]")
+                            );
+                            assert!(slice_out.contains(
+                                "[broxy log incomplete: omitted 1 malformed private JSON line]"
+                            ));
 
                             let raw_sliced = cli(&root, &home, &runtime, &state)
                                 .env("BROXY_SESSION_MODE", "auto")
@@ -210,7 +242,10 @@ fn compatibility_matrix_preserves_e0308_and_enforces_strict_document_refusal() -
                                 .args(["log", "grep", &handle, "E0308"])
                                 .output()?;
                             assert!(grepped.status.success());
-                            assert!(String::from_utf8(grepped.stderr)?.contains("omitted 1 malformed private JSON line"));
+                            assert!(
+                                String::from_utf8(grepped.stderr)?
+                                    .contains("omitted 1 malformed private JSON line")
+                            );
 
                             let replayed = cli(&root, &home, &runtime, &state)
                                 .env("BROXY_SESSION_MODE", "auto")
@@ -398,7 +433,13 @@ fn failure_reasons_distinguish_old_daemon_unsupported_ipc_and_delivery_loss() ->
     // 3) Delivery loss (reader closes stdout pipe early) at child status 0 -> delivery_reader_closed!
     let mut pipe_child = cli(&root, &home, &runtime, &state)
         .env("BROXY_SESSION_MODE", "manual")
-        .args(["run", "--", "sh", "-c", "printf '%04000d\\n' 1; printf '%04000d\\n' 2"])
+        .args([
+            "run",
+            "--",
+            "sh",
+            "-c",
+            "printf '%04000d\\n' 1; printf '%04000d\\n' 2",
+        ])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
@@ -485,7 +526,10 @@ fn failure_reasons_distinguish_old_daemon_unsupported_ipc_and_delivery_loss() ->
     assert_eq!(reasons["failure_reasons"]["unsupported_daemon"], 1);
     assert_eq!(reasons["child_zero_failure_reasons"]["unknown"], 1);
     assert_eq!(reasons["child_zero_failure_reasons"]["log_capacity"], 1);
-    assert_eq!(reasons["child_zero_failure_reasons"]["delivery_reader_closed"], 1);
+    assert_eq!(
+        reasons["child_zero_failure_reasons"]["delivery_reader_closed"],
+        1
+    );
     assert_eq!(metrics["child_zero_delivery_losses"], 1);
     assert_eq!(metrics["child_zero_protection_refusals"], 1);
     assert_eq!(metrics["reasons_status"], "complete");
@@ -495,8 +539,18 @@ fn failure_reasons_distinguish_old_daemon_unsupported_ipc_and_delivery_loss() ->
         concat!(env!("CARGO_PKG_VERSION"), "-efficiency1-reasons.json"),
     ] {
         let raw_state = fs::read_to_string(state.join("broxy/feedback").join(file_name))?;
-        for forbidden in ["oldcap", "olderr", "caperr", "livecap", "should-not-run", "broken JSON"] {
-            assert!(!raw_state.contains(forbidden), "leaked {forbidden} in {file_name}");
+        for forbidden in [
+            "oldcap",
+            "olderr",
+            "caperr",
+            "livecap",
+            "should-not-run",
+            "broken JSON",
+        ] {
+            assert!(
+                !raw_state.contains(forbidden),
+                "leaked {forbidden} in {file_name}"
+            );
         }
     }
     Ok(())
@@ -529,10 +583,7 @@ fn streaming_overflow_preserves_order_and_enforces_jsonl_and_size_limits() -> Re
     fs::write(root.join("overflow_mixed"), &overflow_mixed)?;
 
     // 2) >512 KiB pure JSONL primitives + broken private JSON -> MUST fail closed.
-    let overflow_jsonl = format!(
-        "{}42\ntrue\nnull\n{broken}\n",
-        "\"item\"\n".repeat(80_000)
-    );
+    let overflow_jsonl = format!("{}42\ntrue\nnull\n{broken}\n", "\"item\"\n".repeat(80_000));
     fs::write(root.join("overflow_jsonl"), &overflow_jsonl)?;
 
     // 3) Synthetic >1 MiB JSON document with protected field at start, 2 MiB pad, and NaN at end.
@@ -568,8 +619,14 @@ fn streaming_overflow_preserves_order_and_enforces_jsonl_and_size_limits() -> Re
             assert!(slice.status.success());
             let slice_out = String::from_utf8(slice.stdout)?;
             let mut lines = slice_out.lines();
-            assert_eq!(lines.next(), Some("1: src/lib.rs:42:13: error[E0308]: mismatched types"));
-            assert_eq!(lines.next(), Some("2: [broxy: omitted malformed private JSON line]"));
+            assert_eq!(
+                lines.next(),
+                Some("1: src/lib.rs:42:13: error[E0308]: mismatched types")
+            );
+            assert_eq!(
+                lines.next(),
+                Some("2: [broxy: omitted malformed private JSON line]")
+            );
             assert_eq!(
                 lines.next(),
                 Some("[broxy log incomplete: omitted 1 malformed private JSON line]")
@@ -584,8 +641,7 @@ fn streaming_overflow_preserves_order_and_enforces_jsonl_and_size_limits() -> Re
                 "1: src/lib.rs:42:13: error[E0308]: mismatched types\n"
             );
             assert!(
-                String::from_utf8(grep.stderr)?
-                    .contains("omitted 1 malformed private JSON line")
+                String::from_utf8(grep.stderr)?.contains("omitted 1 malformed private JSON line")
             );
         }
 
@@ -754,7 +810,10 @@ fn refusal_never_leaks_ipc_message_raw_deposit_keeps_reason_and_capture_aborts_o
         assert!(out.stdout.is_empty());
         let err = String::from_utf8(out.stderr)?;
         assert!(err.contains("child status 0") && err.contains("safe_summary=none"));
-        assert!(err.contains(&format!("reason={expected_reason}")), "err={err}");
+        assert!(
+            err.contains(&format!("reason={expected_reason}")),
+            "err={err}"
+        );
         assert!(!err.contains(CANARY), "leaked daemon message: {err}");
     }
 
@@ -770,7 +829,10 @@ fn refusal_never_leaks_ipc_message_raw_deposit_keeps_reason_and_capture_aborts_o
     assert_eq!(finish_err.status.code(), Some(2));
     assert!(finish_err.stdout.is_empty());
     let ferr = String::from_utf8(finish_err.stderr)?;
-    assert!(!ferr.contains(CANARY), "leaked daemon message on finish: {ferr}");
+    assert!(
+        !ferr.contains(CANARY),
+        "leaked daemon message on finish: {ferr}"
+    );
     assert!(ferr.contains("reason=ipc_error"), "ferr={ferr}");
     assert_eq!(fs::read_to_string(&ran)?, "x\n");
     assert_eq!(aborts.load(std::sync::atomic::Ordering::SeqCst), 1);
@@ -786,7 +848,10 @@ fn refusal_never_leaks_ipc_message_raw_deposit_keeps_reason_and_capture_aborts_o
     assert_eq!(chunk_err.status.code(), Some(2));
     assert!(chunk_err.stdout.is_empty());
     let cerr = String::from_utf8(chunk_err.stderr)?;
-    assert!(!cerr.contains(CANARY), "leaked daemon message on chunk: {cerr}");
+    assert!(
+        !cerr.contains(CANARY),
+        "leaked daemon message on chunk: {cerr}"
+    );
     assert_eq!(fs::read_to_string(&ran_chunk)?, "x\n");
     assert_eq!(aborts.load(std::sync::atomic::Ordering::SeqCst), 2);
 
@@ -797,11 +862,22 @@ fn refusal_never_leaks_ipc_message_raw_deposit_keeps_reason_and_capture_aborts_o
         mode_flag.store(mode, std::sync::atomic::Ordering::SeqCst);
         let raw_out = cli(&root, &home, &runtime, &state)
             .env("BROXY_SESSION_ID", "canary_s")
-            .args(["run", "--raw", "--socket", sock_str, "--", "cat", "raw_secret"])
+            .args([
+                "run",
+                "--raw",
+                "--socket",
+                sock_str,
+                "--",
+                "cat",
+                "raw_secret",
+            ])
             .output()?;
         assert_eq!(raw_out.status.code(), Some(2));
         let rerr = String::from_utf8(raw_out.stderr)?;
-        assert!(rerr.contains(&format!("reason={expected_reason}")), "mode={mode} rerr={rerr}");
+        assert!(
+            rerr.contains(&format!("reason={expected_reason}")),
+            "mode={mode} rerr={rerr}"
+        );
         assert!(!rerr.contains(CANARY), "leaked canary in raw: {rerr}");
     }
 
@@ -845,10 +921,19 @@ fn logzoom_disabled_and_disclosed_log_grep_work_across_manual_auto_and_old_daemo
             let out = cmd.args(["--", "cat", "mixed"]).output()?;
             let stdout = String::from_utf8(out.stdout)?;
             let stderr = String::from_utf8(out.stderr)?;
-            assert!(out.status.success(), "logzoom=off {mode} triage={triage} err={stderr}");
-            assert!(stdout.contains("E0308"), "lost E0308 {mode} triage={triage} out={stdout}");
+            assert!(
+                out.status.success(),
+                "logzoom=off {mode} triage={triage} err={stderr}"
+            );
+            assert!(
+                stdout.contains("E0308"),
+                "lost E0308 {mode} triage={triage} out={stdout}"
+            );
             assert!(!stdout.contains(MARKER) && !stderr.contains(MARKER));
-            assert!(!stdout.contains("ref:log_"), "logzoom=off must not store log: {stdout}");
+            assert!(
+                !stdout.contains("ref:log_"),
+                "logzoom=off must not store log: {stdout}"
+            );
             if triage {
                 let doc: Value = serde_json::from_str(&stdout)?;
                 assert_eq!(doc["partial"], true);
@@ -884,18 +969,15 @@ fn logzoom_disabled_and_disclosed_log_grep_work_across_manual_auto_and_old_daemo
         .args(["run", "--triage", "--", "cat", "mixed"])
         .output()?;
     assert!(triage_out.status.success());
-    let handle = extract_log_ref(&String::from_utf8(triage_out.stdout)?)
-        .ok_or("missing partial log_ref")?;
+    let handle =
+        extract_log_ref(&String::from_utf8(triage_out.stdout)?).ok_or("missing partial log_ref")?;
     let zero_grep = cli(&root, &home, &runtime, &state)
         .env("BROXY_SESSION_MODE", "auto")
         .args(["log", "grep", &handle, "ZERO_MATCH_NEEDLE"])
         .output()?;
     assert!(zero_grep.status.success());
     assert!(zero_grep.stdout.is_empty());
-    assert!(
-        String::from_utf8(zero_grep.stderr)?
-            .contains("omitted 1 malformed private JSON line")
-    );
+    assert!(String::from_utf8(zero_grep.stderr)?.contains("omitted 1 malformed private JSON line"));
 
     // 3) New CLI log grep against an old daemon (without log_grep_notice.v1) falls back to log_grep!
     let old_sock = runtime.join("old-grep.sock");
@@ -948,7 +1030,11 @@ fn logzoom_disabled_and_disclosed_log_grep_work_across_manual_auto_and_old_daemo
         .output()?;
     stop_old.store(true, std::sync::atomic::Ordering::Relaxed);
     let seen_ops = old_srv.join().map_err(|_| "old_srv panicked")??;
-    assert!(old_grep.status.success(), "{}", String::from_utf8_lossy(&old_grep.stderr));
+    assert!(
+        old_grep.status.success(),
+        "{}",
+        String::from_utf8_lossy(&old_grep.stderr)
+    );
     assert_eq!(String::from_utf8(old_grep.stdout)?, "1: old hit\n");
     assert_eq!(seen_ops, vec!["query".to_owned(), "log_grep".to_owned()]);
     Ok(())

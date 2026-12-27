@@ -92,10 +92,16 @@ pub(super) fn build_notices(
         notes.push("capture incomplete: searched retained lines only".to_owned());
     }
     if !state.gap_lines.is_empty() {
-        notes.push(format!("gap adjacent to line {}", join_lines(&state.gap_lines)));
+        notes.push(format!(
+            "gap adjacent to line {}",
+            join_lines(&state.gap_lines)
+        ));
     }
     if query.from().get() > 1 {
-        notes.push(format!("partial scan: started at line {}", query.from().get()));
+        notes.push(format!(
+            "partial scan: started at line {}",
+            query.from().get()
+        ));
     }
     push_line_issue(
         &mut notes,

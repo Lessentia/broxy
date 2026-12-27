@@ -1,11 +1,17 @@
 use super::{
-    Ends, Header, MAX_HANDLE_BYTES, MAX_PEM_CARRY, PemBody, Phase, RefKind, Rules, ScannerError, Store,
-    StreamScanner, Token, consume, extract_handles_if_present, find_partial_handle_start, header_from,
-    render_protected, retreat,
+    Ends, Header, MAX_HANDLE_BYTES, MAX_PEM_CARRY, PemBody, Phase, RefKind, Rules, ScannerError,
+    Store, StreamScanner, Token, consume, extract_handles_if_present, find_partial_handle_start,
+    header_from, render_protected, retreat,
 };
 
 impl StreamScanner {
-    pub(super) fn token_step(&mut self, kind: Token, eof: bool, rules: &Rules, out: &mut String) -> bool {
+    pub(super) fn token_step(
+        &mut self,
+        kind: Token,
+        eof: bool,
+        rules: &Rules,
+        out: &mut String,
+    ) -> bool {
         let text = &self.pending;
         let limit = if eof {
             text.len()
@@ -27,7 +33,12 @@ impl StreamScanner {
                 .into_iter()
                 .find_map(|head| head.crossing_authority(probe, stop, &handles));
             Some(crossing.map_or(Phase::Text, Phase::Token))
-        } else if let Some(Header::Confirmed { start, body, footer }) = header {
+        } else if let Some(Header::Confirmed {
+            start,
+            body,
+            footer,
+        }) = header
+        {
             let outer = kind.quoted().then(|| kind.after(probe));
             Some(Phase::Pem {
                 footer,
@@ -67,7 +78,12 @@ impl StreamScanner {
         store: &mut Store<'_>,
         out: &mut String,
     ) -> Result<bool, ScannerError> {
-        let Phase::Pem { footer, outer, body } = &mut self.phase else {
+        let Phase::Pem {
+            footer,
+            outer,
+            body,
+        } = &mut self.phase
+        else {
             return Ok(false);
         };
         let text = &self.pending;
@@ -79,7 +95,11 @@ impl StreamScanner {
             .find(footer.as_str())
             .map(|i| search_from + i + footer.len());
         let keep_from = text.floor_char_boundary(text.len().saturating_sub(footer.len() - 1));
-        if end.is_none() && !eof && matches!(body, PemBody::Buffered(_)) && text.len() < MAX_PEM_CARRY {
+        if end.is_none()
+            && !eof
+            && matches!(body, PemBody::Buffered(_))
+            && text.len() < MAX_PEM_CARRY
+        {
             *body = PemBody::Buffered(search_from.max(keep_from));
             return Ok(false);
         }

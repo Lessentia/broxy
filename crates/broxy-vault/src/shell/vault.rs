@@ -6,14 +6,14 @@ use std::fmt;
 mod clock;
 mod leak_check;
 mod scoped;
-pub use clock::{Millis, MonotonicClock};
-pub use leak_check::MIN_VAULT_CHECK_SECRET_LEN;
-use sha2::{Digest, Sha256};
 use crate::domain::error::VaultError;
 use crate::domain::handle::{RefHandle, RefKind};
 use crate::domain::salt::SessionSalt;
 use crate::domain::scoped::SinkPolicy;
 use crate::shell::mlock::{LockStatus, MlockPolicy, MlockedBuffer};
+pub use clock::{Millis, MonotonicClock};
+pub use leak_check::MIN_VAULT_CHECK_SECRET_LEN;
+use sha2::{Digest, Sha256};
 
 /// Configuration limits for a session vault.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,9 +86,16 @@ impl Vault {
     }
 
     /// Burns before requesting new entropy. A failed source leaves the vault sealed.
-    pub fn burn_and_reseed_with(&mut self, fresh_salt: impl FnOnce() -> Result<SessionSalt, VaultError>) -> Result<usize, VaultError> {
+    pub fn burn_and_reseed_with(
+        &mut self,
+        fresh_salt: impl FnOnce() -> Result<SessionSalt, VaultError>,
+    ) -> Result<usize, VaultError> {
         let burned = self.burn();
-        let Some(next) = self.generation.checked_add(1).filter(|&g| g <= MAX_GENERATION) else {
+        let Some(next) = self
+            .generation
+            .checked_add(1)
+            .filter(|&g| g <= MAX_GENERATION)
+        else {
             return Err(VaultError::Sealed);
         };
         self.salt = fresh_salt()?;
@@ -112,7 +119,17 @@ impl Vault {
         let id = self.salt.derive_hex_id(kind, value, disambiguator);
         match (self.namespace, self.generation, kind) {
             (Some(ns), g, RefKind::Log) => format!("{ns:08x}{g:03x}{disambiguator:08x}{id:.4}"),
-            (Some(ns), g, RefKind::Secret | RefKind::Pem | RefKind::Jwt | RefKind::Pii | RefKind::Org | RefKind::Patient | RefKind::Account) => {
+            (
+                Some(ns),
+                g,
+                RefKind::Secret
+                | RefKind::Pem
+                | RefKind::Jwt
+                | RefKind::Pii
+                | RefKind::Org
+                | RefKind::Patient
+                | RefKind::Account,
+            ) => {
                 format!("{ns:08x}{g:03x}{id:.8}")
             }
             (Some(ns), g, _) => format!("{ns:08x}{g:03x}{id:.4}"),
@@ -211,11 +228,19 @@ impl Vault {
     }
 
     /// Consumes a single-use authorization and checks the current vault lifetime.
-    pub fn resolve_clean(&mut self, cap: crate::CleanResolveCap, now_ms: u64) -> Result<&[u8], VaultError> {
+    pub fn resolve_clean(
+        &mut self,
+        cap: crate::CleanResolveCap,
+        now_ms: u64,
+    ) -> Result<&[u8], VaultError> {
         self.resolve_raw(&cap.into_handle(), now_ms)
     }
 
-    pub(super) fn resolve_raw(&mut self, handle: &RefHandle, now_ms: u64) -> Result<&[u8], VaultError> {
+    pub(super) fn resolve_raw(
+        &mut self,
+        handle: &RefHandle,
+        now_ms: u64,
+    ) -> Result<&[u8], VaultError> {
         let key = handle.lookup_key();
         self.live_entry(&key, now_ms)
             .map(|entry| entry.buffer.as_bytes())
@@ -316,7 +341,9 @@ impl Drop for Vault {
 }
 impl fmt::Debug for Vault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Vault").field("stats", &self.stats()).finish()
+        f.debug_struct("Vault")
+            .field("stats", &self.stats())
+            .finish()
     }
 }
 fn fresh_session_salt() -> Result<SessionSalt, VaultError> {

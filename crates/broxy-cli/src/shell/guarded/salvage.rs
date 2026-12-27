@@ -40,14 +40,7 @@ pub(super) fn salvage_delivery_local(
 ) -> Option<SafeSummary> {
     let truncated = transcript.truncated || has_gaps;
     let rendered = transcript.report_partial(map, omitted, None, ReportMode::Triage);
-    validate_delivery_triage(
-        &rendered,
-        termination,
-        truncated,
-        max_lines,
-        omitted,
-        true,
-    )
+    validate_delivery_triage(&rendered, termination, truncated, max_lines, omitted, true)
 }
 
 /// Emits a locally rendered presentation to `stdout` and attaches a closed-world triage

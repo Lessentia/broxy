@@ -60,20 +60,70 @@ pub fn render_hash_aliased(
     let mut out = if columnar {
         String::from("BXT1 hash_audit [art|prod|stage|bk|hf|rk_p|rk_s|rk_r]\n")
     } else {
-        String::from("| artifact | prod | stage | backup | hotfix | prod_rk | stage_rk | retry_rk |\n|---|---|---|---|---|---|---|---|\n")
+        String::from(
+            "| artifact | prod | stage | backup | hotfix | prod_rk | stage_rk | retry_rk |\n|---|---|---|---|---|---|---|---|\n",
+        )
     };
     for p in pairs {
-        let p_h = assign_synth(aliaser, AliasKind::Hash, RefKind::Sha256, &p.prod_sha256, turn)?;
-        let s_h = assign_synth(aliaser, AliasKind::Hash, RefKind::Sha256, &p.stage_sha256, turn)?;
-        let b_h = assign_synth(aliaser, AliasKind::Hash, RefKind::Sha256, &p.backup_sha256, turn)?;
-        let f_h = assign_synth(aliaser, AliasKind::Hash, RefKind::Sha256, &p.hotfix_sha256, turn)?;
-        let kp = assign_synth(aliaser, AliasKind::Hash, RefKind::Uuid, &p.prod_ref_key, turn)?;
-        let ks = assign_synth(aliaser, AliasKind::Hash, RefKind::Uuid, &p.stage_ref_key, turn)?;
-        let kr = assign_synth(aliaser, AliasKind::Hash, RefKind::Uuid, &p.retry_ref_key, turn)?;
+        let p_h = assign_synth(
+            aliaser,
+            AliasKind::Hash,
+            RefKind::Sha256,
+            &p.prod_sha256,
+            turn,
+        )?;
+        let s_h = assign_synth(
+            aliaser,
+            AliasKind::Hash,
+            RefKind::Sha256,
+            &p.stage_sha256,
+            turn,
+        )?;
+        let b_h = assign_synth(
+            aliaser,
+            AliasKind::Hash,
+            RefKind::Sha256,
+            &p.backup_sha256,
+            turn,
+        )?;
+        let f_h = assign_synth(
+            aliaser,
+            AliasKind::Hash,
+            RefKind::Sha256,
+            &p.hotfix_sha256,
+            turn,
+        )?;
+        let kp = assign_synth(
+            aliaser,
+            AliasKind::Hash,
+            RefKind::Uuid,
+            &p.prod_ref_key,
+            turn,
+        )?;
+        let ks = assign_synth(
+            aliaser,
+            AliasKind::Hash,
+            RefKind::Uuid,
+            &p.stage_ref_key,
+            turn,
+        )?;
+        let kr = assign_synth(
+            aliaser,
+            AliasKind::Hash,
+            RefKind::Uuid,
+            &p.retry_ref_key,
+            turn,
+        )?;
         if columnar {
-            out.push_str(&format!("{}|{p_h}|{s_h}|{b_h}|{f_h}|{kp}|{ks}|{kr}\n", p.artifact));
+            out.push_str(&format!(
+                "{}|{p_h}|{s_h}|{b_h}|{f_h}|{kp}|{ks}|{kr}\n",
+                p.artifact
+            ));
         } else {
-            out.push_str(&format!("| {} | {p_h} | {s_h} | {b_h} | {f_h} | {kp} | {ks} | {kr} |\n", p.artifact));
+            out.push_str(&format!(
+                "| {} | {p_h} | {s_h} | {b_h} | {f_h} | {kp} | {ks} | {kr} |\n",
+                p.artifact
+            ));
         }
     }
     Ok(out)
@@ -89,7 +139,13 @@ pub fn render_hash_coproc(
         "COPROC broxy_eq:\nartifact\tp=s\tp=bk\thf=s\thf=p\trk_p=rk_s\trk_p=rk_r\tfirst_diff\n",
     );
     for p in pairs {
-        let _ = assign_synth(aliaser, AliasKind::Hash, RefKind::Sha256, &p.prod_sha256, turn)?;
+        let _ = assign_synth(
+            aliaser,
+            AliasKind::Hash,
+            RefKind::Sha256,
+            &p.prod_sha256,
+            turn,
+        )?;
         let ps = p.prod_sha256 == p.stage_sha256;
         let pb = p.prod_sha256 == p.backup_sha256;
         let hs = p.hotfix_sha256 == p.stage_sha256;
@@ -105,7 +161,10 @@ pub fn render_hash_coproc(
         } else {
             "none".to_string()
         };
-        out.push_str(&format!("{}\t{ps}\t{pb}\t{hs}\t{hp}\t{ks}\t{kr}\t{diff}\n", p.artifact));
+        out.push_str(&format!(
+            "{}\t{ps}\t{pb}\t{hs}\t{hp}\t{ks}\t{kr}\t{diff}\n",
+            p.artifact
+        ));
     }
     Ok(out)
 }

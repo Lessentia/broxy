@@ -2,20 +2,21 @@
 fn is_rust_whitespace(c: char) -> bool {
     matches!(
         c,
-        '\u{0009}'..='\u{000D}'
-            | '\u{0020}'
-            | '\u{0085}'
-            | '\u{200E}'
-            | '\u{200F}'
-            | '\u{2028}'
-            | '\u{2029}'
+        '\u{0009}'
+            ..='\u{000D}'
+                | '\u{0020}'
+                | '\u{0085}'
+                | '\u{200E}'
+                | '\u{200F}'
+                | '\u{2028}'
+                | '\u{2029}'
     )
 }
 
 fn split_non_doc_comment(source: &str) -> Option<&str> {
     if source.starts_with("//") {
-        let is_doc = source.starts_with("//!")
-            || (source.starts_with("///") && !source.starts_with("////"));
+        let is_doc =
+            source.starts_with("//!") || (source.starts_with("///") && !source.starts_with("////"));
         if is_doc {
             return None;
         }

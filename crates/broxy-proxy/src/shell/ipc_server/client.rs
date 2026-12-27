@@ -43,7 +43,10 @@ impl SessionBinding {
             .open(path)
             .map_err(ipc_io)?;
         let meta = file.metadata().map_err(ipc_io)?;
-        if !meta.is_file() || meta.mode() & 0o077 != 0 || meta.uid() != broxy_ops::shell::effective_uid() {
+        if !meta.is_file()
+            || meta.mode() & 0o077 != 0
+            || meta.uid() != broxy_ops::shell::effective_uid()
+        {
             return Err(ProxyError::IpcProtocol(
                 "session file must be a private regular file owned by the current user".into(),
             ));
@@ -91,12 +94,14 @@ enum Operation {
 }
 
 fn require_support(socket: &Path, scoped: bool, operation: Operation) -> Result<(), ProxyError> {
-    let unsupported = || ProxyError::IpcProtocol(match operation {
+    let unsupported = || {
+        ProxyError::IpcProtocol(match operation {
         Operation::LogView => "daemon does not advertise log_view.v1 support; use plain log grep or log slice in this session".into(),
         Operation::LogGrepDisclosed => "daemon does not advertise log_grep_notice.v1 support".into(),
         Operation::ScopedRequest | Operation::CommandIngest | Operation::Present =>
             "daemon does not advertise support for the requested session operation".into(),
-    });
+    })
+    };
     let capabilities = send_ipc_capabilities(socket).map_err(|error| {
         if matches!(error, ProxyError::IpcProtocol(_)) {
             unsupported()
@@ -110,7 +115,8 @@ fn require_support(socket: &Path, scoped: bool, operation: Operation) -> Result<
         || (matches!(operation, Operation::LogGrepDisclosed)
             && !capabilities.supports_log_grep_notice())
         || (matches!(operation, Operation::Present)
-            && (!capabilities.command_ingest_supported || !capabilities.capabilities.iter().any(|c| c == "present.v1")))
+            && (!capabilities.command_ingest_supported
+                || !capabilities.capabilities.iter().any(|c| c == "present.v1")))
         || (matches!(operation, Operation::CommandIngest) && !capabilities.command_ingest_supported)
     {
         return Err(unsupported());
@@ -214,12 +220,22 @@ fn exchange<T: DeserializeOwned>(
 pub fn probe(socket: &Path) -> Result<Option<DaemonCapabilities>, ProxyError> {
     match UnixStream::connect(socket) {
         Ok(stream) => exchange_on(stream, &DaemonQuery::Capabilities).map(Some),
-        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => Ok(None),
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            Ok(None)
+        }
         Err(e) => Err(ipc_io(e)),
     }
 }
 
-fn exchange_on<T: DeserializeOwned>(mut stream: UnixStream, req: &impl Serialize) -> Result<T, ProxyError> {
+fn exchange_on<T: DeserializeOwned>(
+    mut stream: UnixStream,
+    req: &impl Serialize,
+) -> Result<T, ProxyError> {
     let _rt = stream.set_read_timeout(Some(IPC_IO_TIMEOUT));
     let _wt = stream.set_write_timeout(Some(IPC_IO_TIMEOUT));
 
@@ -295,15 +311,17 @@ pub fn read_contour_key_file(
         .open(&path)
         .map_err(ipc_io)?;
     let meta = file.metadata().map_err(ipc_io)?;
-    if !meta.is_file() || meta.mode() & 0o077 != 0 || meta.uid() != broxy_ops::shell::effective_uid() {
+    if !meta.is_file()
+        || meta.mode() & 0o077 != 0
+        || meta.uid() != broxy_ops::shell::effective_uid()
+    {
         return Err(ProxyError::IpcProtocol(
             "contour key file must be a 0600 regular file owned by current user".into(),
         ));
     }
     let mut raw = Zeroizing::new(String::new());
     file.take(64).read_to_string(&mut raw).map_err(ipc_io)?;
-    crate::domain::ipc::ContourToken::parse(&raw)
-        .map_err(|e| ProxyError::IpcProtocol(e.to_owned()))
+    crate::domain::ipc::ContourToken::parse(&raw).map_err(|e| ProxyError::IpcProtocol(e.to_owned()))
 }
 
 /// Sends an owner-authenticated [`crate::domain::ipc::ContourRpcFrame`] to the running daemon.

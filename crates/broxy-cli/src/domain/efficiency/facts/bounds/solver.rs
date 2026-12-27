@@ -50,7 +50,10 @@ impl Solver {
         for &src in sources {
             if src.bytes.max.is_zero() {
                 if !src.flex.max.is_zero() || src.flex.min > 0 {
-                    base_pools.push(CallPool { mask: src.flex_mask, calls: src.flex });
+                    base_pools.push(CallPool {
+                        mask: src.flex_mask,
+                        calls: src.flex,
+                    });
                 }
             } else {
                 pos.push(build_candidates(src, demands, live)?);
@@ -80,8 +83,8 @@ impl Solver {
         let mut cur_min = [0u128; 4];
         for j in 0u8..self.demands.bucket_count {
             let idx = usize::from(j);
-            let rem = get_at(&self.base_rem_min, idx, 0)
-                .saturating_sub(get_at(&state.act_count, idx, 0));
+            let rem =
+                get_at(&self.base_rem_min, idx, 0).saturating_sub(get_at(&state.act_count, idx, 0));
             set_at(&mut cur_min, idx, rem);
         }
         hoffman_fits(&pools, cur_min, state.rem_c_max, self.demands.mask_end)
@@ -119,8 +122,8 @@ impl Solver {
             let m = usize::from(mask);
             let dem = self.demands.for_mask(mask);
             let forced = get_at(&state.forced_b, m, 0) + get_at(&dyn_must, m, 0);
-            let cap = get_at(&state.cap_b, m, Bound::Exact(0))
-                .add(get_at(&dyn_opt, m, Bound::Exact(0)));
+            let cap =
+                get_at(&state.cap_b, m, Bound::Exact(0)).add(get_at(&dyn_opt, m, Bound::Exact(0)));
             dem.bytes.max.covers(forced) && cap.covers(dem.bytes.min)
         })
     }
@@ -139,7 +142,10 @@ impl Solver {
                 return true;
             }
             let assigned = get_at(&state.forced_b, usize::from(1u8 << j), 0);
-            bd.bytes.min.checked_sub(assigned).is_some_and(|rem| rem.is_multiple_of(g))
+            bd.bytes
+                .min
+                .checked_sub(assigned)
+                .is_some_and(|rem| rem.is_multiple_of(g))
         })
     }
 

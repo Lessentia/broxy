@@ -184,7 +184,9 @@ fn scan_unquoted_camel_and_prose(text: &str) -> (bool, bool, bool) {
                         has_camel = true;
                     }
                     let lower_cyr_word = word.chars().count() >= 2
-                        && word.chars().all(|ch| ('а'..='я').contains(&ch) || ch == 'ё')
+                        && word
+                            .chars()
+                            .all(|ch| ('а'..='я').contains(&ch) || ch == 'ё')
                         && !is_bsl_keyword(word);
                     if prev_lower_prose && lower_cyr_word {
                         has_prose_bigram = true;
@@ -196,7 +198,11 @@ fn scan_unquoted_camel_and_prose(text: &str) -> (bool, bool, bool) {
             }
         }
         if !in_comment && matches!(c, '"' | '\'') {
-            quote = if quote == Some(c) { None } else { quote.or(Some(c)) };
+            quote = if quote == Some(c) {
+                None
+            } else {
+                quote.or(Some(c))
+            };
             prev_lower_prose = false;
         }
         if c == '\n' {

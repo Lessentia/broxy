@@ -153,9 +153,18 @@ const FIELD_RULES: &[(&[&str], RuEntityKind)] = &[
         ],
         RuEntityKind::OrgOther,
     ),
-    (&["иннфл", "иннфизлица", "иннсотрудника"], RuEntityKind::InnPerson),
-    (&["инн", "иннюл", "иннорганизации", "иннконтрагента", "inn"], RuEntityKind::InnOrg),
-    (&["кпп", "кппорганизации", "кппконтрагента", "kpp"], RuEntityKind::Kpp),
+    (
+        &["иннфл", "иннфизлица", "иннсотрудника"],
+        RuEntityKind::InnPerson,
+    ),
+    (
+        &["инн", "иннюл", "иннорганизации", "иннконтрагента", "inn"],
+        RuEntityKind::InnOrg,
+    ),
+    (
+        &["кпп", "кппорганизации", "кппконтрагента", "kpp"],
+        RuEntityKind::Kpp,
+    ),
     (&["огрнип", "ogrnip"], RuEntityKind::Ogrnip),
     (&["огрн", "ogrn"], RuEntityKind::Ogrn),
     (&["снилс", "snils"], RuEntityKind::Snils),
@@ -173,7 +182,10 @@ const FIELD_RULES: &[(&[&str], RuEntityKind)] = &[
         ],
         RuEntityKind::PassportRf,
     ),
-    (&["кодподразделения", "passportdept"], RuEntityKind::PassportDeptCode),
+    (
+        &["кодподразделения", "passportdept"],
+        RuEntityKind::PassportDeptCode,
+    ),
     (
         &[
             "расчетныйсчет",
@@ -189,11 +201,20 @@ const FIELD_RULES: &[(&[&str], RuEntityKind)] = &[
         RuEntityKind::BankAccountSettlement,
     ),
     (
-        &["коррсчет", "корреспондентскийсчет", "кс", "korrschet", "correspondentaccount"],
+        &[
+            "коррсчет",
+            "корреспондентскийсчет",
+            "кс",
+            "korrschet",
+            "correspondentaccount",
+        ],
         RuEntityKind::BankAccountCorrespondent,
     ),
     (&["бик", "бикбанка", "bik"], RuEntityKind::Bik),
-    (&["номеркарты", "банковскаякарта", "карта", "cardnumber"], RuEntityKind::BankCardMir),
+    (
+        &["номеркарты", "банковскаякарта", "карта", "cardnumber"],
+        RuEntityKind::BankCardMir,
+    ),
     (
         &[
             "телефон",
@@ -222,7 +243,13 @@ const FIELD_RULES: &[(&[&str], RuEntityKind)] = &[
         RuEntityKind::AddressRf,
     ),
     (
-        &["датарождения", "местоРождения", "месторождения", "birthdate", "dob"],
+        &[
+            "датарождения",
+            "местоРождения",
+            "месторождения",
+            "birthdate",
+            "dob",
+        ],
         RuEntityKind::BirthDate,
     ),
     (
@@ -242,7 +269,10 @@ pub fn classify_field_name(raw_key: &str) -> FieldClassification {
         return FieldClassification::SafePreserved(safe);
     }
     for &(aliases, kind) in FIELD_RULES {
-        if aliases.iter().any(|&alias| matches_normalized(&norm, alias)) {
+        if aliases
+            .iter()
+            .any(|&alias| matches_normalized(&norm, alias))
+        {
             return FieldClassification::Pii(kind);
         }
     }

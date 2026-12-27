@@ -1,6 +1,6 @@
 use super::{
-    Alnum, Auth, FRAME, Github, Key, Letters, Lexeme, MANY, NORMAL_LIMIT, Rule, Run, Slack, Token, Upper,
-    Url, boundary,
+    Alnum, Auth, FRAME, Github, Key, Letters, Lexeme, MANY, NORMAL_LIMIT, Rule, Run, Slack, Token,
+    Upper, Url, boundary,
 };
 use broxy_vault::RefKind;
 use std::ops::Range;
@@ -28,7 +28,10 @@ impl Ends {
             Token::Bearer => &mut self.bearer,
             Token::Uri(part) if part.in_authority() => &mut self.authority,
             Token::Uri(_) => &mut self.host,
-            Token::Record | Token::Double { .. } | Token::Single { .. } | Token::EscapedDouble { .. } => {
+            Token::Record
+            | Token::Double { .. }
+            | Token::Single { .. }
+            | Token::EscapedDouble { .. } => {
                 return token.end(text, start, handles);
             }
         };
@@ -38,7 +41,14 @@ impl Ends {
         previous.end
     }
 
-    fn run(&mut self, segment: usize, letters: Letters, text: &str, start: usize, max: usize) -> usize {
+    fn run(
+        &mut self,
+        segment: usize,
+        letters: Letters,
+        text: &str,
+        start: usize,
+        max: usize,
+    ) -> usize {
         let index = match letters {
             Alnum => 0,
             Upper => 1,
@@ -46,7 +56,10 @@ impl Ends {
             Slack => 3,
             Github => 4,
         };
-        let cached = self.runs.get_mut(segment).and_then(|row| row.get_mut(index));
+        let cached = self
+            .runs
+            .get_mut(segment)
+            .and_then(|row| row.get_mut(index));
         if let Some(range) = cached.as_deref()
             && range.contains(&start)
         {
@@ -94,9 +107,16 @@ pub(super) fn structured(
         }
         Rule::Jwt => (
             RefKind::Jwt,
-            &[("", Url, 8, MANY), (".eyJ", Url, 8, MANY), (".", Url, 8, MANY)],
+            &[
+                ("", Url, 8, MANY),
+                (".eyJ", Url, 8, MANY),
+                (".", Url, 8, MANY),
+            ],
         ),
-        Rule::Sendgrid => (RefKind::Secret, &[("", Url, 16, MANY), (".", Url, 16, MANY)]),
+        Rule::Sendgrid => (
+            RefKind::Secret,
+            &[("", Url, 16, MANY), (".", Url, 16, MANY)],
+        ),
         Key | Auth | Rule::Uri => return None,
     };
     let partial = || Lexeme::value(context, context..text.len(), kind, Token::Bare, false);
@@ -115,11 +135,21 @@ pub(super) fn structured(
     // A trailing dash can participate in a word boundary, or backtrack to the last word byte.
     if pos - context >= NORMAL_LIMIT - FRAME {
         let end = Token::Bare.end(text, pos, handles);
-        return Some(Lexeme::value(context, context..end, kind, Token::Bare, true));
+        return Some(Lexeme::value(
+            context,
+            context..end,
+            kind,
+            Token::Bare,
+            true,
+        ));
     }
     let reached_end = pos == text.len();
     let right_ok = |p: usize| {
-        boundary(text, p) || text.get(p..).and_then(|s| s.chars().next()).is_some_and(super::is_cjk)
+        boundary(text, p)
+            || text
+                .get(p..)
+                .and_then(|s| s.chars().next())
+                .is_some_and(super::is_cjk)
     };
     while pos > minimum_end && !right_ok(pos) {
         pos -= 1;
@@ -127,5 +157,11 @@ pub(super) fn structured(
     if !right_ok(pos) {
         return reached_end.then(partial);
     }
-    Some(Lexeme::value(context, context..pos, kind, Token::Bare, true))
+    Some(Lexeme::value(
+        context,
+        context..pos,
+        kind,
+        Token::Bare,
+        true,
+    ))
 }

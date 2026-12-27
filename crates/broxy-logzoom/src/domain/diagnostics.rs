@@ -90,10 +90,7 @@ fn is_trigger_word(word: &str) -> bool {
         Some(b'r') => matches_any_ci(word, &["refused", "requires", "reset"]),
         Some(b's') => {
             starts_with_ascii_ci(bytes, b"segfault")
-                || matches_any_ci(
-                    word,
-                    &["segmentation", "sh", "sigsegv", "status", "syntax"],
-                )
+                || matches_any_ci(word, &["segmentation", "sh", "sigsegv", "status", "syntax"])
         }
         Some(b't') => matches_any_ci(word, &["timed", "timeout", "timeouts", "traceback"]),
         _ => false,
@@ -119,7 +116,9 @@ fn ends_with_ascii_ci(bytes: &[u8], suffix: &[u8]) -> bool {
 }
 
 fn contains_ascii_ci(bytes: &[u8], needle: &[u8]) -> bool {
-    bytes.windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle))
+    bytes
+        .windows(needle.len())
+        .any(|w| w.eq_ignore_ascii_case(needle))
 }
 
 pub(super) fn is_error_line(line: &str) -> bool {
@@ -132,7 +131,13 @@ fn is_progress_record(line: &str) -> bool {
     }
     // In these records package names are data, even when a crate is named quick-error.
     let mut fields = line.split_whitespace();
-    match (fields.next(), fields.next(), fields.next(), fields.next(), fields.next()) {
+    match (
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+    ) {
         (Some("ok"), Some(_), Some(time), None, None) => {
             time == "(cached)"
                 || time
@@ -174,39 +179,40 @@ fn is_shell_error(text: &str) -> bool {
 }
 
 fn has_error_word(lower: &str) -> bool {
-    lower
-        .split(|c: char| !c.is_alphanumeric())
-        .any(|word| {
-            let matched = match word {
-                "error" | "errors" | "fail" | "failed" | "failure" | "failures"
-                | "killed" | "oom" | "fatal" | "critical" | "traceback" => true,
-                other => {
-                    other.contains("exception")
-                        || other.ends_with("error")
-                        || ["panic", "segfault", "oomkill"]
-                            .iter()
-                            .any(|prefix| other.starts_with(prefix))
-                }
-            };
-            if !matched {
+    lower.split(|c: char| !c.is_alphanumeric()).any(|word| {
+        let matched = match word {
+            "error" | "errors" | "fail" | "failed" | "failure" | "failures" | "killed" | "oom"
+            | "fatal" | "critical" | "traceback" => true,
+            other => {
+                other.contains("exception")
+                    || other.ends_with("error")
+                    || ["panic", "segfault", "oomkill"]
+                        .iter()
+                        .any(|prefix| other.starts_with(prefix))
+            }
+        };
+        if !matched {
+            return false;
+        }
+        lower.substr_range(word).is_some_and(|range| {
+            let after = lower.get(range.end..).unwrap_or("");
+            // A negated component of a snake_case identifier is data. Keep
+            // scanning the rest of the line for an independent diagnostic.
+            if word == "error"
+                && after.starts_with('_')
+                && let Some(prefix) = lower
+                    .get(..range.start)
+                    .and_then(|s| s.strip_suffix("non_"))
+                && !prefix.ends_with(char::is_alphanumeric)
+            {
                 return false;
             }
-            lower.substr_range(word).is_some_and(|range| {
-                let after = lower.get(range.end..).unwrap_or("");
-                // A negated component of a snake_case identifier is data. Keep
-                // scanning the rest of the line for an independent diagnostic.
-                if word == "error" && after.starts_with('_')
-                    && let Some(prefix) = lower.get(..range.start).and_then(|s| s.strip_suffix("non_"))
-                    && !prefix.ends_with(char::is_alphanumeric)
-                {
-                    return false;
-                }
-                let is_header = word == "error"
-                    && after.starts_with([':', '['])
-                    && !zero_after(lower, range.start, word.len());
-                is_header || !zero_count_at(lower, range.start, word.len())
-            })
+            let is_header = word == "error"
+                && after.starts_with([':', '['])
+                && !zero_after(lower, range.start, word.len());
+            is_header || !zero_count_at(lower, range.start, word.len())
         })
+    })
 }
 
 /// The token has already been trimmed and ASCII case-folded.
@@ -234,25 +240,42 @@ pub fn fold_diagnostics(text: &str) -> Option<String> {
     fold_runs(text, diagnostic, |_| false)
 }
 
-pub(super) fn fold_runs(text: &str, eligible: impl Fn(&str) -> bool, omit: impl Fn(&str) -> bool) -> Option<String> {
+pub(super) fn fold_runs(
+    text: &str,
+    eligible: impl Fn(&str) -> bool,
+    omit: impl Fn(&str) -> bool,
+) -> Option<String> {
     let mut lines = text.split_inclusive('\n').peekable();
     let mut out = String::new();
     let mut copied = 0;
     while let Some(line) = lines.next() {
-        if lines.peek() != Some(&line) || !eligible(line) { continue; }
+        if lines.peek() != Some(&line) || !eligible(line) {
+            continue;
+        }
         let mut count = 1;
-        while lines.next_if_eq(&line).is_some() { count += 1; }
-        if count < 3 { continue; }
+        while lines.next_if_eq(&line).is_some() {
+            count += 1;
+        }
+        if count < 3 {
+            continue;
+        }
         let start = text.substr_range(line)?.start;
         out.push_str(&text[copied..start]);
-        if !omit(line) { out.push_str(&format!("[x{count}] {line}")); }
+        if !omit(line) {
+            out.push_str(&format!("[x{count}] {line}"));
+        }
         copied = start + count * line.len();
     }
-    if copied == 0 { return None; }
+    if copied == 0 {
+        return None;
+    }
     out.push_str(&text[copied..]);
     Some(out)
 }
 
 pub(super) fn diagnostic(line: &str) -> bool {
-    matches!(line.split_once(' '), Some(("INFO" | "WARN" | "ERROR" | "DEBUG" | "TRACE" | "FATAL", _)))
+    matches!(
+        line.split_once(' '),
+        Some(("INFO" | "WARN" | "ERROR" | "DEBUG" | "TRACE" | "FATAL", _))
+    )
 }

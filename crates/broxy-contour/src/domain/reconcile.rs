@@ -156,7 +156,9 @@ fn check_vat(
     acc: &mut RollupAcc,
     anomalies: &mut Vec<Anomaly>,
 ) -> Result<(), ContourError> {
-    let expected = entry.vat_rate.expected_inclusive_vat(entry.amount_kopecks)?;
+    let expected = entry
+        .vat_rate
+        .expected_inclusive_vat(entry.amount_kopecks)?;
     let diff = entry.vat_kopecks.checked_sub(expected)?.checked_abs()?;
     if diff > vat_tolerance {
         acc.anomaly_count += 1;

@@ -118,7 +118,10 @@ fn compact_json_validator_enforces_rfc8259_and_depth_bounds() {
         "{\"a\":\"\\uD800\\u0041\"}",
         &format!("{}{}", "[".repeat(129), "]".repeat(129)),
     ] {
-        assert!(!is_compact_json_line(invalid), "expected invalid: {invalid:?}");
+        assert!(
+            !is_compact_json_line(invalid),
+            "expected invalid: {invalid:?}"
+        );
     }
 
     let payload = json_object_of_len(2048);
@@ -230,7 +233,10 @@ proptest! {
 
 #[test]
 fn compact_json_handles_wide_numbers_and_quoted_brackets() {
-    assert!(is_compact_json_line(&format!(r#"[1e9999,"{}","\uD834\uDD1E"]"#, "{".repeat(129))));
+    assert!(is_compact_json_line(&format!(
+        r#"[1e9999,"{}","\uD834\uDD1E"]"#,
+        "{".repeat(129)
+    )));
     assert!(!is_compact_json_line(r#"{"\uD800":0}"#));
     assert!(!is_compact_json_line("[true,]"));
 }
@@ -239,14 +245,25 @@ fn compact_json_handles_wide_numbers_and_quoted_brackets() {
 fn excerpts_respect_byte_budget_and_validate_coordinates() {
     use broxy_logzoom::domain::window::{CAPTURE_BYTES, LineMap, Window};
     let mut window = Window::default();
-    for part in ["a\n".repeat(200_000), "error: x\n".into(), "b\n".repeat(200_000), "last".into()] {
+    for part in [
+        "a\n".repeat(200_000),
+        "error: x\n".into(),
+        "b\n".repeat(200_000),
+        "last".into(),
+    ] {
         window.push(&part);
     }
     let (text, jumps) = window.finish();
     assert!(text.len() <= CAPTURE_BYTES && text.starts_with("a\n") && text.ends_with("last"));
     assert!(text.contains("error: x") && !jumps.is_empty());
     assert!(LineMap::new(jumps, text.lines().count()).is_ok());
-    for invalid in [vec![(0, 2)], vec![(1, 0)], vec![(3, 8)], vec![(2, usize::MAX)], vec![(2,5),(2,6)]] {
+    for invalid in [
+        vec![(0, 2)],
+        vec![(1, 0)],
+        vec![(3, 8)],
+        vec![(2, usize::MAX)],
+        vec![(2, 5), (2, 6)],
+    ] {
         assert!(LineMap::new(invalid, 2).is_err());
     }
 }
@@ -256,7 +273,7 @@ fn escape_sequences_can_cross_every_read_boundary() {
     let text = "ab\x1b[31mcd\x1b]title\x1b\\ef\x1b]gone\x07!";
     for split in 0..=text.len() {
         let mut ansi = broxy_logzoom::domain::ansi::Ansi::default();
-        let (a,b) = text.split_at(split);
+        let (a, b) = text.split_at(split);
         assert_eq!(ansi.push(a) + &ansi.push(b), "abcdef!");
     }
 }

@@ -99,7 +99,11 @@ fn take_confusable_group(s: &str, n: usize) -> Option<(&str, usize, usize)> {
         consumed += ch.len_utf8();
     }
     let rest = s.get(consumed..)?;
-    if rest.chars().next().is_some_and(|next| next.is_alphanumeric() || next == '_') {
+    if rest
+        .chars()
+        .next()
+        .is_some_and(|next| next.is_alphanumeric() || next == '_')
+    {
         return None;
     }
     Some((rest, real_digits, subs))
@@ -159,7 +163,11 @@ fn take_short_sep<'a>(s: &'a str, allowed: &[char]) -> Option<&'a str> {
 }
 
 /// Folds only a bounded O(1) prefix of `trimmed` (never the entire remaining string).
-fn strip_folded_prefix<'a>(trimmed: &'a str, prefixes: &[&str], trim_tail: &[char]) -> Option<&'a str> {
+fn strip_folded_prefix<'a>(
+    trimmed: &'a str,
+    prefixes: &[&str],
+    trim_tail: &[char],
+) -> Option<&'a str> {
     if !matches!(trimmed.chars().next(), Some('н' | 'Н' | 'n' | 'N')) {
         return None;
     }
@@ -169,7 +177,9 @@ fn strip_folded_prefix<'a>(trimmed: &'a str, prefixes: &[&str], trim_tail: &[cha
         if folded.starts_with(prefix) {
             let char_count = prefix.chars().count();
             let byte_len: usize = trimmed.chars().take(char_count).map(char::len_utf8).sum();
-            return trimmed.get(byte_len..).map(|r| r.trim_start_matches(trim_tail));
+            return trimmed
+                .get(byte_len..)
+                .map(|r| r.trim_start_matches(trim_tail));
         }
     }
     None
@@ -183,7 +193,16 @@ fn take_passport_sep(s: &str) -> Option<&str> {
     }
     if let Some(after) = strip_folded_prefix(
         trimmed,
-        &["номер ", "номер:", "ном. ", "ном.", "ном ", "no ", "n° ", "n "],
+        &[
+            "номер ",
+            "номер:",
+            "ном. ",
+            "ном.",
+            "ном ",
+            "no ",
+            "n° ",
+            "n ",
+        ],
         &[' ', ':', '-'],
     ) {
         return Some(after);
@@ -263,7 +282,10 @@ fn take_non_word_sep(s: &str, min_chars: usize, max_chars: usize) -> Option<&str
 
 fn take_birth_num_sep(s: &str) -> Option<&str> {
     if let Some(after) = take_non_word_sep(s, 1, 4)
-        && after.chars().next().is_some_and(|c| classify_digit(c).is_some())
+        && after
+            .chars()
+            .next()
+            .is_some_and(|c| classify_digit(c).is_some())
     {
         return Some(after);
     }
@@ -292,7 +314,10 @@ fn match_confusable_oms(text: &str, start: usize) -> Option<usize> {
 }
 
 fn is_roman_char(ch: char) -> bool {
-    matches!(ch, 'I' | 'V' | 'X' | 'L' | 'C' | 'D' | 'M' | 'i' | 'v' | 'x' | 'l' | 'c' | 'd' | 'm')
+    matches!(
+        ch,
+        'I' | 'V' | 'X' | 'L' | 'C' | 'D' | 'M' | 'i' | 'v' | 'x' | 'l' | 'c' | 'd' | 'm'
+    )
 }
 
 fn is_cyrillic_letter(ch: char) -> bool {

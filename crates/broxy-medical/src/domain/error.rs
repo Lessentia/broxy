@@ -30,7 +30,10 @@ impl fmt::Display for MedicalError {
         match self {
             Self::InvalidDate(raw) => write!(f, "invalid clinical date: {raw}"),
             Self::CalendarOutOfRange { year, month, day } => {
-                write!(f, "calendar date out of range: {year:04}-{month:02}-{day:02}")
+                write!(
+                    f,
+                    "calendar date out of range: {year:04}-{month:02}-{day:02}"
+                )
             }
             Self::DateOverflow => write!(f, "relative day offset overflow"),
             Self::InvalidRelativeMarker(raw) => write!(f, "invalid relative marker: {raw}"),

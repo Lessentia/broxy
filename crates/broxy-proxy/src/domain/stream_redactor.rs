@@ -188,17 +188,29 @@ impl StreamRedactor {
         loop {
             match &mut self.mode {
                 RedactMode::MixedLine { line_buf } => {
-                    if line_buf.is_empty() { break; }
+                    if line_buf.is_empty() {
+                        break;
+                    }
                     let tail = Zeroizing::new(std::mem::take(line_buf));
                     self.process_complete_mixed_line(
-                        (&tail, false), rules, ctx, (store, redact_doc), out,
+                        (&tail, false),
+                        rules,
+                        ctx,
+                        (store, redact_doc),
+                        out,
                     )?;
                 }
                 RedactMode::Strict { pending, .. } => {
-                    if pending.is_empty() { break; }
-                    let tail = Zeroizing::new(
-                        self.push_strict_slice(("", true), rules, ctx, (store, redact_doc), out)?
-                    );
+                    if pending.is_empty() {
+                        break;
+                    }
+                    let tail = Zeroizing::new(self.push_strict_slice(
+                        ("", true),
+                        rules,
+                        ctx,
+                        (store, redact_doc),
+                        out,
+                    )?);
                     self.push_visible(&tail, rules, ctx, (store, redact_doc), out)?;
                 }
             }
@@ -234,7 +246,11 @@ impl StreamRedactor {
         }
         let (engine, policy) = rules;
         let mut put = |kind, bytes: &[u8]| store(ctx, kind, bytes);
-        out.push_str(&self.scan.push_bytes(text.as_bytes(), engine, policy, &mut put)?);
+        out.push_str(
+            &self
+                .scan
+                .push_bytes(text.as_bytes(), engine, policy, &mut put)?,
+        );
         Ok(())
     }
 }

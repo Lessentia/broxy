@@ -95,7 +95,10 @@ fn ru_queue_overflow_returns_http_503_and_recovers() -> Result<(), ProxyError> {
     ));
 
     let ctx = context(daemon.client(), saturated)?;
-    let req = request("application/json", r#"{"messages":[{"role":"user","content":"OK"}]}"#);
+    let req = request(
+        "application/json",
+        r#"{"messages":[{"role":"user","content":"OK"}]}"#,
+    );
     let target = ParsedUpstream::parse("http://127.0.0.1:1")?;
     let mut client = Vec::new();
     forward(req, &mut client, &target, None, &ctx)?;

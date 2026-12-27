@@ -85,7 +85,8 @@ pub(super) fn parse_get_request(path: &str) -> ODataOperation {
             let Some((raw_key, raw_val)) = pair.split_once('=') else {
                 return raw_get(path);
             };
-            let (Some(key), Some(val)) = (percent_decode_once(raw_key), percent_decode_once(raw_val))
+            let (Some(key), Some(val)) =
+                (percent_decode_once(raw_key), percent_decode_once(raw_val))
             else {
                 return raw_get(path);
             };

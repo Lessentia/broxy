@@ -28,7 +28,10 @@ impl fmt::Display for OpsError {
         match self {
             Self::InvalidSha256(raw) => write!(f, "invalid 64-char hex SHA-256: {raw}"),
             Self::UnknownFormat(fmt_name) => {
-                write!(f, "unknown validation format `{fmt_name}` (expected json|yaml|toml|sql)")
+                write!(
+                    f,
+                    "unknown validation format `{fmt_name}` (expected json|yaml|toml|sql)"
+                )
             }
             Self::SnapshotNotFound(id) => write!(f, "rollback snapshot not found: {id}"),
             Self::Io { path, message } => write!(f, "I/O error on `{path}`: {message}"),

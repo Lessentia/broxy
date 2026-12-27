@@ -31,7 +31,11 @@ impl Filter {
         self.redactor.omitted_lines()
     }
 
-    pub(super) fn filter(&mut self, ep: Option<&Endpoint>, chunk: Option<&str>) -> io::Result<String> {
+    pub(super) fn filter(
+        &mut self,
+        ep: Option<&Endpoint>,
+        chunk: Option<&str>,
+    ) -> io::Result<String> {
         let engine = scanner_engine()?;
         let policy = ScanPolicy::default();
         let mut ctx = (&mut self.vault, &self.clock, None::<FailureReason>);
@@ -59,9 +63,13 @@ impl Filter {
         let ipc_reason = ctx.2;
         result.map_err(|err| {
             let (stage, reason) = match (&err, ipc_reason) {
-                (ProxyError::BodyTooLarge { .. }, _) => (Stage::JsonLimit, FailureReason::SizeLimit),
+                (ProxyError::BodyTooLarge { .. }, _) => {
+                    (Stage::JsonLimit, FailureReason::SizeLimit)
+                }
                 (_, Some(reason)) => (Stage::Ipc, reason),
-                (ProxyError::InvalidHttp(_), None) => (Stage::Redaction, FailureReason::MalformedJson),
+                (ProxyError::InvalidHttp(_), None) => {
+                    (Stage::Redaction, FailureReason::MalformedJson)
+                }
                 (ProxyError::ResidualPii | ProxyError::Scanner(_) | ProxyError::Vault(_), None) => {
                     (Stage::Redaction, FailureReason::RedactionError)
                 }
@@ -121,7 +129,11 @@ impl DaemonCapture {
             self.send_buffered(ep)?;
         }
         self.lease.take().ok_or_else(|| {
-            io::Error::other(FilterFailure::new(Stage::Ipc, FailureReason::IpcError, None))
+            io::Error::other(FilterFailure::new(
+                Stage::Ipc,
+                FailureReason::IpcError,
+                None,
+            ))
         })
     }
 
@@ -145,7 +157,11 @@ impl DaemonCapture {
         match (opened_already, reply) {
             (false, IpcResponse::CaptureOpened { capture_id }) => {
                 let target = ep.keepalive_target().ok_or_else(|| {
-                    io::Error::other(FilterFailure::new(Stage::Ipc, FailureReason::IpcError, None))
+                    io::Error::other(FilterFailure::new(
+                        Stage::Ipc,
+                        FailureReason::IpcError,
+                        None,
+                    ))
                 })?;
                 self.lease = Some(CaptureLease::start(target, capture_id));
                 Ok(())
@@ -173,7 +189,9 @@ fn deposit(
     bytes: &[u8],
     ipc_reason: &mut Option<FailureReason>,
 ) -> Result<RefHandle, VaultError> {
-    let text = std::str::from_utf8(bytes).map_err(|_| VaultError::Sealed)?.to_owned();
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| VaultError::Sealed)?
+        .to_owned();
     // Username spans omit their trigger. Supply that context for daemon classification
     // without granting the client authority to deposit arbitrary clean values.
     let prefix = if kind != RefKind::Env {
@@ -184,10 +202,13 @@ fn deposit(
         "/home/"
     };
     let req = match kind.taint() {
-        TaintLevel::Tainted | TaintLevel::ScopedPii => {
-            IpcRequest::Seal { tag: kind.tag().into(), value: text }
-        }
-        TaintLevel::Clean => IpcRequest::Redact { text: format!("{prefix}{text}") },
+        TaintLevel::Tainted | TaintLevel::ScopedPii => IpcRequest::Seal {
+            tag: kind.tag().into(),
+            value: text,
+        },
+        TaintLevel::Clean => IpcRequest::Redact {
+            text: format!("{prefix}{text}"),
+        },
     };
     let wire = ep.text(&req).map_err(|err| {
         *ipc_reason = Some(err.reason);

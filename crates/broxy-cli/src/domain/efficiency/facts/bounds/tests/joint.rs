@@ -22,8 +22,14 @@ fn source_with_one_complete_read_cannot_split_it_between_check_and_drill() -> Te
     let mut swapped = views.clone();
     let a = LogViewKind::LogFactsProjected;
     let b = LogViewKind::GrepView;
-    let forced = swapped.drill_reasons.remove(&a).ok_or("missing facts read")?;
-    let other = swapped.drill_reasons.remove(&b).ok_or("missing grep read")?;
+    let forced = swapped
+        .drill_reasons
+        .remove(&a)
+        .ok_or("missing facts read")?;
+    let other = swapped
+        .drill_reasons
+        .remove(&b)
+        .ok_or("missing grep read")?;
     swapped.drill_reasons.insert(a, other);
     swapped.drill_reasons.insert(b, forced);
     let original: Day = serde_json::from_value(serde_json::to_value(&day)?)?;

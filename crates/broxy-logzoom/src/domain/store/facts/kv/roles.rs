@@ -5,20 +5,70 @@ use super::super::super::super::window::LINE_CLIPPED_MARKER;
 const MAX_FIELD_IDENT_BYTES: usize = 64;
 
 const PRIMARY_ID_FIELDS: &[&str] = &[
-    "id", "key", "event", "proof", "record", "order", "tx", "req", "job", "task", "item", "case",
-    "event_id", "proof_id", "record_id", "order_id", "tx_id", "job_id", "task_id", "item_id",
-    "case_id", "entity_id",
+    "id",
+    "key",
+    "event",
+    "proof",
+    "record",
+    "order",
+    "tx",
+    "req",
+    "job",
+    "task",
+    "item",
+    "case",
+    "event_id",
+    "proof_id",
+    "record_id",
+    "order_id",
+    "tx_id",
+    "job_id",
+    "task_id",
+    "item_id",
+    "case_id",
+    "entity_id",
 ];
 
 const META_ID_FIELDS: &[&str] = &[
-    "trace_id", "correlation_id", "corr_id", "span_id", "run_id", "request_id", "req_id",
-    "operation_id", "session_id", "batch_id",
+    "trace_id",
+    "correlation_id",
+    "corr_id",
+    "span_id",
+    "run_id",
+    "request_id",
+    "req_id",
+    "operation_id",
+    "session_id",
+    "batch_id",
 ];
 
 const PROSE_FIELDS: &[&str] = &[
-    "msg", "message", "note", "notes", "comment", "comments", "detail", "details", "error", "err",
-    "reason", "description", "desc", "text", "body", "summary", "hint", "raw", "line", "log",
-    "sql", "query", "info", "warn", "warning", "debug",
+    "msg",
+    "message",
+    "note",
+    "notes",
+    "comment",
+    "comments",
+    "detail",
+    "details",
+    "error",
+    "err",
+    "reason",
+    "description",
+    "desc",
+    "text",
+    "body",
+    "summary",
+    "hint",
+    "raw",
+    "line",
+    "log",
+    "sql",
+    "query",
+    "info",
+    "warn",
+    "warning",
+    "debug",
 ];
 
 const PROSE_SUFFIXES: &[&str] = &[
@@ -26,10 +76,33 @@ const PROSE_SUFFIXES: &[&str] = &[
 ];
 
 const FOREIGN_REF_FIELDS: &[&str] = &[
-    "parent", "parent_id", "prev", "prev_id", "previous", "previous_id", "next", "next_id", "ref",
-    "ref_id", "refs", "related", "related_id", "replaces", "supersedes", "caused_by", "source_id",
-    "target_id", "from_id", "to_id", "see", "see_also", "link", "linked_id", "duplicate_of",
-    "original_id", "retry_of",
+    "parent",
+    "parent_id",
+    "prev",
+    "prev_id",
+    "previous",
+    "previous_id",
+    "next",
+    "next_id",
+    "ref",
+    "ref_id",
+    "refs",
+    "related",
+    "related_id",
+    "replaces",
+    "supersedes",
+    "caused_by",
+    "source_id",
+    "target_id",
+    "from_id",
+    "to_id",
+    "see",
+    "see_also",
+    "link",
+    "linked_id",
+    "duplicate_of",
+    "original_id",
+    "retry_of",
 ];
 
 const FOREIGN_REF_SUFFIXES: &[&str] = &["_ref", "_refs", "_of"];
@@ -88,7 +161,8 @@ pub(in super::super) fn is_foreign_ref_field(raw_key: &str) -> bool {
 }
 
 fn is_foreign_ref_field_lower(lower: &str) -> bool {
-    FOREIGN_REF_FIELDS.contains(&lower) || FOREIGN_REF_SUFFIXES.iter().any(|sfx| lower.ends_with(sfx))
+    FOREIGN_REF_FIELDS.contains(&lower)
+        || FOREIGN_REF_SUFFIXES.iter().any(|sfx| lower.ends_with(sfx))
 }
 
 pub(in super::super) fn is_continuation_id_field(raw_key: &str) -> bool {

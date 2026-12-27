@@ -25,7 +25,10 @@ pub(in crate::shell::install) struct CreatedDir {
 
 #[cfg(test)]
 impl CreatedDir {
-    pub(in crate::shell::install) fn from_existing(target: &Target, logical: PathBuf) -> Outcome<Self> {
+    pub(in crate::shell::install) fn from_existing(
+        target: &Target,
+        logical: PathBuf,
+    ) -> Outcome<Self> {
         let dest = target.path(&logical)?;
         let meta = fs::symlink_metadata(&dest)?;
         #[cfg(target_os = "linux")]
@@ -73,7 +76,11 @@ pub(in crate::shell::install) fn create_config_dir(
             }
             Ok(_) => (),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let mode = if level == Level::Hardened { 0o755 } else { 0o700 };
+                let mode = if level == Level::Hardened {
+                    0o755
+                } else {
+                    0o700
+                };
                 if let Some(record) = create_bound_dir(dir, &dest, mode)? {
                     created.push(record);
                 }
@@ -141,8 +148,8 @@ pub(in crate::shell::install) fn remove_created_dirs(
 ) -> Outcome {
     for item in created.into_iter().rev() {
         #[cfg(target_os = "linux")]
-        let dest = PathBuf::from(format!("/proc/self/fd/{}", item.parent_fd.as_raw_fd()))
-            .join(&item.name);
+        let dest =
+            PathBuf::from(format!("/proc/self/fd/{}", item.parent_fd.as_raw_fd())).join(&item.name);
         #[cfg(not(target_os = "linux"))]
         let dest = target.path(&item.logical)?;
         let meta = match fs::symlink_metadata(&dest) {
@@ -248,9 +255,11 @@ pub(super) fn preflight_parent_delete(
         .open(bound_dest)?;
     let child_meta = child_fd.metadata()?;
     if (child_meta.dev(), child_meta.ino()) != expected_child_id {
-        return Err(
-            format!("ancestor directory changed during preflight: {}", bound_dest.display()).into(),
-        );
+        return Err(format!(
+            "ancestor directory changed during preflight: {}",
+            bound_dest.display()
+        )
+        .into());
     }
     if parent_meta.dev() != child_meta.dev() || fd_mount_id(path_fd)? != fd_mount_id(&child_fd)? {
         return Err(format!("cannot remove mount point {}", bound_dest.display()).into());

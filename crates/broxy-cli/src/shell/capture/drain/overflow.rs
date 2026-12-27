@@ -5,12 +5,12 @@ use std::io;
 use broxy_logzoom::domain::window::Window;
 use broxy_proxy::{JsonRecovery, OversizedJsonPolicy};
 
+use super::super::super::endpoint::Endpoint;
 use super::super::{
     stream::{DaemonCapture, Filter},
     utf8::LineKind,
     witness::{PrefixWitness, UnprovenReason, WitnessSnapshot},
 };
-use super::super::super::endpoint::Endpoint;
 
 pub(super) enum Overflow {
     Local(Box<(Filter, Window)>),
@@ -34,7 +34,10 @@ impl OverflowState {
                 Window::default(),
             ))),
             None => Overflow::Local(Box::new((
-                Filter::new(OversizedJsonPolicy::FailClosed, JsonRecovery::IsolateMixedLines)?,
+                Filter::new(
+                    OversizedJsonPolicy::FailClosed,
+                    JsonRecovery::IsolateMixedLines,
+                )?,
                 Window::default(),
             ))),
         };
@@ -45,7 +48,12 @@ impl OverflowState {
         })
     }
 
-    pub(super) fn push_event(&mut self, ep: Option<&Endpoint>, kind: LineKind, text: &str) -> io::Result<()> {
+    pub(super) fn push_event(
+        &mut self,
+        ep: Option<&Endpoint>,
+        kind: LineKind,
+        text: &str,
+    ) -> io::Result<()> {
         match kind {
             LineKind::CompleteLines => self.push_complete_lines(ep, text),
             LineKind::OversizedComplete => {
@@ -71,7 +79,8 @@ impl OverflowState {
                 Ok(())
             }
             LineKind::EofIncomplete => {
-                self.witness.mark_unproven(UnprovenReason::IncompleteEofLine);
+                self.witness
+                    .mark_unproven(UnprovenReason::IncompleteEofLine);
                 push_raw_slice(&mut self.sink, ep, text)
             }
         }

@@ -122,10 +122,7 @@ pub(super) fn build_safe_contour_response(
     transcoded_utf8: bool,
 ) -> Vec<u8> {
     let filtered = filter_contour_response_headers(&resp_head.headers, transcoded_utf8);
-    let mut head = format!(
-        "HTTP/1.1 {} OK\r\n",
-        resp_head.status_code
-    );
+    let mut head = format!("HTTP/1.1 {} OK\r\n", resp_head.status_code);
     let mut has_ct = false;
     for (k, v) in filtered {
         if k.eq_ignore_ascii_case("content-type") {

@@ -198,7 +198,10 @@ impl Target {
             Some(existing) if valid_journal_slot(existing) => existing.clone(),
             Some(_) => return Err("invalid pending receipt slot".into()),
             None => {
-                let minted = format!(".broxy-install-receipt.{}.pending", SessionId::mint()?.as_str());
+                let minted = format!(
+                    ".broxy-install-receipt.{}.pending",
+                    SessionId::mint()?.as_str()
+                );
                 r.journal_slot = Some(minted.clone());
                 minted
             }

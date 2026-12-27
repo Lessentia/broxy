@@ -54,7 +54,11 @@ pub(super) fn live_mask_of(rem_max: [Bound; 4], count: u8) -> u8 {
 
 fn fixed_mask_of(fixed: [u128; 4], count: u8) -> u8 {
     (0u8..count).fold(0u8, |m, j| {
-        if get_at(&fixed, usize::from(j), 0) > 0 { m | (1u8 << j) } else { m }
+        if get_at(&fixed, usize::from(j), 0) > 0 {
+            m | (1u8 << j)
+        } else {
+            m
+        }
     })
 }
 
@@ -83,8 +87,17 @@ fn candidate_valid(
         && cross_ok
 }
 
-fn collect_raw(src: AxisSource, demands: &AxisDemands, fixed_mask: u8, live_flex: u8) -> ([u8; 16], usize) {
-    let start = if src.bytes.min == 0 && src.complete.min == 0 { 0u8 } else { 1u8 };
+fn collect_raw(
+    src: AxisSource,
+    demands: &AxisDemands,
+    fixed_mask: u8,
+    live_flex: u8,
+) -> ([u8; 16], usize) {
+    let start = if src.bytes.min == 0 && src.complete.min == 0 {
+        0u8
+    } else {
+        1u8
+    };
     let mut raw = [0u8; 16];
     let mut len = 0usize;
     for mask in start..demands.mask_end {
@@ -102,7 +115,11 @@ pub(super) fn build_candidates(
     live_buckets: u8,
 ) -> Option<PreparedSource> {
     let fixed_mask = fixed_mask_of(src.fixed, demands.bucket_count);
-    let live_flex = if src.flex.max.is_zero() { 0 } else { src.flex_mask & live_buckets };
+    let live_flex = if src.flex.max.is_zero() {
+        0
+    } else {
+        src.flex_mask & live_buckets
+    };
     let (raw, raw_len) = collect_raw(src, demands, fixed_mask, live_flex);
 
     // Theorem 6 dominance: discard `a` if a strict superset `b` has identical activation cost.
@@ -197,13 +214,21 @@ pub(super) fn build_suffix_meta(pos: &[PreparedSource]) -> (u16, [u128; MAX_SOUR
     (same_mask, gcds)
 }
 
-pub(super) fn push_source_pools(ps: &PreparedSource, chosen: u8, pools: &mut Vec<CallPool>) -> bool {
+pub(super) fn push_source_pools(
+    ps: &PreparedSource,
+    chosen: u8,
+    pools: &mut Vec<CallPool>,
+) -> bool {
     let act_cnt = u128::from((chosen & !ps.fixed_mask).count_ones());
     let Some(rf_max) = ps.src.flex.max.checked_sub(act_cnt) else {
         return false;
     };
     let rf_min = ps.src.flex.min.saturating_sub(act_cnt);
-    let need_in = ps.src.complete.min.saturating_sub(fixed_sum(ps.src.fixed, chosen) + act_cnt);
+    let need_in = ps
+        .src
+        .complete
+        .min
+        .saturating_sub(fixed_sum(ps.src.fixed, chosen) + act_cnt);
     if need_in > 0 {
         let in_mask = ps.src.flex_mask & chosen;
         let Some(rem_max) = rf_max.checked_sub(need_in) else {
@@ -212,15 +237,27 @@ pub(super) fn push_source_pools(ps: &PreparedSource, chosen: u8, pools: &mut Vec
         if in_mask == 0 {
             return false;
         }
-        pools.push(CallPool { mask: in_mask, calls: Interval::exact(need_in) });
+        pools.push(CallPool {
+            mask: in_mask,
+            calls: Interval::exact(need_in),
+        });
         if !rem_max.is_zero() {
             pools.push(CallPool {
                 mask: ps.src.flex_mask,
-                calls: Interval { min: rf_min.saturating_sub(need_in), max: rem_max },
+                calls: Interval {
+                    min: rf_min.saturating_sub(need_in),
+                    max: rem_max,
+                },
             });
         }
     } else if !rf_max.is_zero() {
-        pools.push(CallPool { mask: ps.src.flex_mask, calls: Interval { min: rf_min, max: rf_max } });
+        pools.push(CallPool {
+            mask: ps.src.flex_mask,
+            calls: Interval {
+                min: rf_min,
+                max: rf_max,
+            },
+        });
     }
     true
 }

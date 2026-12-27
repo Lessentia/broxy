@@ -5,7 +5,9 @@ use super::clinical_text::{count_residual_direct_ids, scrub_free_text};
 use super::error::MedicalError;
 use super::risk::{QuasiIdInput, QuasiIdRiskReport, assess_quasi_id_risk};
 use super::semd_xml::strip_semd_headers_and_times;
-use super::signals::{SignalPreservationReport, extract_clinical_signals, verify_signal_preservation};
+use super::signals::{
+    SignalPreservationReport, extract_clinical_signals, verify_signal_preservation,
+};
 use super::timeline::{AgeBucket, TimelineAnchor};
 use super::timeline_text::shift_text_dates;
 
@@ -40,27 +42,93 @@ pub struct ScrubStats {
 }
 
 const STRIP_JSON_KEYS: &[&str] = &[
-    "фио", "пациент", "фамилия", "имя", "отчество", "родственник",
-    "полисомс", "омс", "снилс", "паспорт", "адрес", "телефон", "email",
-    "местоработы", "местоучебы", "должность", "профессия", "номеркарты",
-    "номериб", "историяболезни", "врач", "лечащийврач", "исполнитель",
-    "медсестра", "организация", "клиника", "отделение", "палата", "койка",
-    "населенныйпункт", "район", "город",
-    "name", "patientname", "identifier", "telecom", "address", "contact",
-    "managingorganization", "generalpractitioner", "practitioner", "organization",
-    "location", "snils", "oms", "passport", "workplace", "occupation", "ward", "bed",
-    "medicalrecordnumber", "cardnumber", "clinic", "department",
-    "fullurl", "patient", "performer", "author", "requester", "asserter",
-    "recorder", "participant", "custodian", "attester", "beneficiary", "recipient",
-    "encounter", "individual",
+    "фио",
+    "пациент",
+    "фамилия",
+    "имя",
+    "отчество",
+    "родственник",
+    "полисомс",
+    "омс",
+    "снилс",
+    "паспорт",
+    "адрес",
+    "телефон",
+    "email",
+    "местоработы",
+    "местоучебы",
+    "должность",
+    "профессия",
+    "номеркарты",
+    "номериб",
+    "историяболезни",
+    "врач",
+    "лечащийврач",
+    "исполнитель",
+    "медсестра",
+    "организация",
+    "клиника",
+    "отделение",
+    "палата",
+    "койка",
+    "населенныйпункт",
+    "район",
+    "город",
+    "name",
+    "patientname",
+    "identifier",
+    "telecom",
+    "address",
+    "contact",
+    "managingorganization",
+    "generalpractitioner",
+    "practitioner",
+    "organization",
+    "location",
+    "snils",
+    "oms",
+    "passport",
+    "workplace",
+    "occupation",
+    "ward",
+    "bed",
+    "medicalrecordnumber",
+    "cardnumber",
+    "clinic",
+    "department",
+    "fullurl",
+    "patient",
+    "performer",
+    "author",
+    "requester",
+    "asserter",
+    "recorder",
+    "participant",
+    "custodian",
+    "attester",
+    "beneficiary",
+    "recipient",
+    "encounter",
+    "individual",
 ];
 
 const DOB_JSON_KEYS: &[&str] = &["датарождения", "birthdate", "dob", "birth_date"];
 
 const DATE_JSON_KEYS: &[&str] = &[
-    "дата", "датаприема", "датапоступления", "датавыписки", "датаанализа",
-    "датаисследования", "effectivedatetime", "onsetdatetime", "recordeddate",
-    "authoredon", "issued", "date", "admissiondate", "dischargedate",
+    "дата",
+    "датаприема",
+    "датапоступления",
+    "датавыписки",
+    "датаанализа",
+    "датаисследования",
+    "effectivedatetime",
+    "onsetdatetime",
+    "recordeddate",
+    "authoredon",
+    "issued",
+    "date",
+    "admissiondate",
+    "dischargedate",
 ];
 
 /// Normalizes a 1C or FHIR JSON key for case- and separator-insensitive policy matching.
@@ -68,10 +136,13 @@ const DATE_JSON_KEYS: &[&str] = &[
 pub fn normalize_json_key(key: &str) -> String {
     key.chars()
         .filter(|c| *c != '_' && *c != '-' && *c != ' ')
-        .flat_map(|c| match c {
-            'ё' | 'Ё' => 'е',
-            other => other,
-        }.to_lowercase())
+        .flat_map(|c| {
+            match c {
+                'ё' | 'Ё' => 'е',
+                other => other,
+            }
+            .to_lowercase()
+        })
         .collect()
 }
 
@@ -97,7 +168,10 @@ pub fn is_geo_json_key(norm_key: &str) -> bool {
 
 #[must_use]
 pub fn is_occ_json_key(norm_key: &str) -> bool {
-    matches!(norm_key, "местоработы" | "должность" | "профессия" | "occupation" | "workplace")
+    matches!(
+        norm_key,
+        "местоработы" | "должность" | "профессия" | "occupation" | "workplace"
+    )
 }
 
 /// Scrubs a SEMD (HL7 CDA R2) XML snippet by stripping personal/institutional header blocks,

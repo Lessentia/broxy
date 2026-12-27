@@ -29,8 +29,8 @@ use super::{
 use crate::domain::{
     args::Command,
     efficiency::{
-        Call, Day, EnvValue, Event, FailureReason, History, Labels, LogViewHistory,
-        ReasonDay, ReasonHistory, RecoveryDay, RecoveryHistory, RecoveryReport, SignalEnv, Stage, Step,
+        Call, Day, EnvValue, Event, FailureReason, History, Labels, LogViewHistory, ReasonDay,
+        ReasonHistory, RecoveryDay, RecoveryHistory, RecoveryReport, SignalEnv, Stage, Step,
     },
     feedback::Sample,
 };
@@ -318,7 +318,10 @@ pub(super) fn report(terminal: &mut dyn Terminal) -> Outcome {
         let [primary_views, fallback_views] = &log_views;
         Window {
             report: Day::report_with_companions(
-                &[(primary_calls, primary_views), (fallback_calls, fallback_views)],
+                &[
+                    (primary_calls, primary_views),
+                    (fallback_calls, fallback_views),
+                ],
                 reasons.iter().flatten(),
                 now,
                 days,

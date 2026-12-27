@@ -20,11 +20,8 @@ pub use domain::ipc::{
     IpcRequest, IpcResponse, IpcTermination,
 };
 pub use domain::json_walk::{redact_json_body, rehydrate_json_body};
-pub use domain::mixed_json::{OMITTED_MALFORMED_JSON_LINE, plan_mixed_isolation};
-pub use domain::stream_redactor::{
-    JsonRecovery, OversizedJsonPolicy, STREAM_DOCUMENT_LIMIT, StreamRedactor,
-};
 pub use domain::mitm::{UpstreamRoute, WatchHostsPolicy};
+pub use domain::mixed_json::{OMITTED_MALFORMED_JSON_LINE, plan_mixed_isolation};
 pub use domain::pem::{
     canonicalize_roots_pem, parse_single_certificate_pem, verify_roots_pem, verify_trust_bundle_pem,
 };
@@ -37,6 +34,9 @@ pub use domain::ru_guard::{
 };
 pub use domain::session_alias::{MAX_SESSION_ALIASES, SessionTokenAliaser};
 pub use domain::sse::{SseMode, SseStreamProcessor};
+pub use domain::stream_redactor::{
+    JsonRecovery, OversizedJsonPolicy, STREAM_DOCUMENT_LIMIT, StreamRedactor,
+};
 pub use domain::tool_guard::ToolGuardPolicy;
 pub use domain::visual_proto::{
     MAX_VISUAL_ALIASES, MAX_VISUAL_INPUT_BYTES, MAX_VISUAL_OUTPUT_BYTES,

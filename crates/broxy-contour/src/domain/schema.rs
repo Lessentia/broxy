@@ -79,10 +79,7 @@ impl FieldType {
     /// Parses 1C EDMX (`Edm.*`), SQL (`varchar`, `numeric`, ...), or FHIR type names.
     pub fn from_type_name(raw: &str, max_len: Option<u32>) -> Self {
         let lower = raw.trim().to_ascii_lowercase();
-        let base = lower
-            .split('(')
-            .next()
-            .map_or(lower.as_str(), str::trim);
+        let base = lower.split('(').next().map_or(lower.as_str(), str::trim);
         match base {
             "edm.string" | "varchar" | "nvarchar" | "character varying" | "char" | "nchar"
             | "string" => Self::String { max_len },
@@ -93,10 +90,14 @@ impl FieldType {
             | "float" | "double precision" | "real" => Self::Decimal,
             "edm.boolean" | "bool" | "boolean" | "bit" => Self::Boolean,
             "edm.date" | "date" => Self::Date,
-            "edm.datetime" | "edm.datetimeoffset" | "timestamp" | "timestamptz" | "datetime"
-            | "datetime2" | "timestamp without time zone" | "timestamp with time zone" => {
-                Self::DateTime
-            }
+            "edm.datetime"
+            | "edm.datetimeoffset"
+            | "timestamp"
+            | "timestamptz"
+            | "datetime"
+            | "datetime2"
+            | "timestamp without time zone"
+            | "timestamp with time zone" => Self::DateTime,
             "edm.guid" | "uuid" | "uniqueidentifier" => Self::Guid,
             "edm.binary" | "bytea" | "varbinary" | "blob" => Self::Binary,
             "enum" | "code" | "coding" => Self::Enum,

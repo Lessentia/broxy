@@ -10,6 +10,7 @@ use broxy_vault::Zeroizing;
 mod overflow;
 use overflow::{Overflow, OverflowState};
 
+use super::super::endpoint::Endpoint;
 use super::{
     Captured, FilterFailure,
     recovery::{SafeSummary, salvage_daemon_capture, salvage_utf8_prefix, salvage_window_prefix},
@@ -17,7 +18,6 @@ use super::{
     utf8::{LineBuffer, read_utf8_salvaging},
     witness::{PrefixProof, WitnessSnapshot},
 };
-use super::super::endpoint::Endpoint;
 use crate::domain::efficiency::{FailureReason, Stage};
 
 /// Offline overflow window paired with a pre-truncation [`PrefixProof`] for fault salvage.
@@ -206,9 +206,11 @@ pub(super) fn drain(reader: impl Read, ep: Option<&Endpoint>) -> DrainOutcome {
         }
         Ok(Ok(())) => (),
     }
-    let eof_err = overflow
-        .as_mut()
-        .and_then(|ov| line_buf.flush_eof(|kind, text| ov.push_event(ep, kind, text)).err());
+    let eof_err = overflow.as_mut().and_then(|ov| {
+        line_buf
+            .flush_eof(|kind, text| ov.push_event(ep, kind, text))
+            .err()
+    });
     if let Some(error) = eof_err {
         return drain_fault(&error, true, overflow, ep);
     }

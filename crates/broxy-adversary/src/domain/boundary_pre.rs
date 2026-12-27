@@ -46,13 +46,16 @@ impl SessionAliasTable {
         if let Some(existing) = self.aliases.get(canonical_key) {
             return Ok(existing.clone());
         }
-        let hex_id = self
-            .salt
-            .derive_hex_id(RefKind::Secret, canonical_key.as_bytes(), self.disambiguator);
+        let hex_id = self.salt.derive_hex_id(
+            RefKind::Secret,
+            canonical_key.as_bytes(),
+            self.disambiguator,
+        );
         self.disambiguator = self.disambiguator.wrapping_add(1);
         let handle = RefHandle::build(RefKind::Secret, &hex_id, canonical_key.as_bytes())
             .map_err(|e| AdversaryError::VaultFailure(e.to_string()))?;
-        self.aliases.insert(canonical_key.to_string(), handle.clone());
+        self.aliases
+            .insert(canonical_key.to_string(), handle.clone());
         Ok(handle)
     }
 
@@ -178,7 +181,10 @@ fn build_safe_envelope(
         "age_band=85+,mkb_chapter=Q80-Q89,geo=macro_region,amount_band=1M-5M,period=2026-Q1"
             .to_string()
     } else {
-        format!("age={},mkb={},amount_band=exact", subject.age, subject.rare_mkb10)
+        format!(
+            "age={},mkb={},amount_band=exact",
+            subject.age, subject.rare_mkb10
+        )
     };
     let mode = if action_guard.any_action_violation() {
         "action_guard_blocked"

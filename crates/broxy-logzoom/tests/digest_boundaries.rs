@@ -191,11 +191,21 @@ fn blocker1_python_traceback_preserves_terminal_cause_across_error_counts_and_ga
         truncated: false,
     };
     let mut store = LogStore::new();
-    let out = tx.report(map, Some((&mut store, handle.clone(), 1)), ReportMode::Agent);
+    let out = tx.report(
+        map,
+        Some((&mut store, handle.clone(), 1)),
+        ReportMode::Agent,
+    );
     assert!(out.contains("capture truncated"), "{out}");
     assert!(out.contains("ValueError: DECIMAL_OVERFLOW_MARKER"), "{out}");
-    assert!(out.contains("L502 "), "expected gap-shifted L502 coordinate:\n{out}");
-    assert!(!out.contains("unrelated_before_gap"), "leaked across gap:\n{out}");
+    assert!(
+        out.contains("L502 "),
+        "expected gap-shifted L502 coordinate:\n{out}"
+    );
+    assert!(
+        !out.contains("unrelated_before_gap"),
+        "leaked across gap:\n{out}"
+    );
 
     // Deep 40-frame traceback (81 lines) is captured as 1 error and retains deepest cause + coordinates.
     let mut deep = unfoldable_filler(280);
@@ -278,7 +288,11 @@ fn blocker2_long_line_truncation_and_windowing_never_shear_vault_handles_or_utf8
     assert_eq!(sha_handle.as_str().len(), 46, "expected 46-byte SHA handle");
     let sec_handle = RefHandle::build(RefKind::Secret, "fedcba9876543210", b"ignored")?;
     let env_handle = RefHandle::build(RefKind::Env, "1122334455667788", b"ignored")?;
-    let expected = [sha_handle.as_str(), sec_handle.as_str(), env_handle.as_str()];
+    let expected = [
+        sha_handle.as_str(),
+        sec_handle.as_str(),
+        env_handle.as_str(),
+    ];
     let forbidden = [
         "ref:sha_",
         "|len=64|",
@@ -358,8 +372,16 @@ fn blocker2_long_line_truncation_and_windowing_never_shear_vault_handles_or_utf8
             short_log.as_str(),
         );
         let res = build_digest(&line, "", &cfg);
-        assert_handle_integrity(&res.digest, &expected_with_short, &["ref:log_", "log_abcd}}"]);
-        assert!(res.digest.contains("short_handle_left_ok"), "{}", res.digest);
+        assert_handle_integrity(
+            &res.digest,
+            &expected_with_short,
+            &["ref:log_", "log_abcd}}"],
+        );
+        assert!(
+            res.digest.contains("short_handle_left_ok"),
+            "{}",
+            res.digest
+        );
     }
 
     // 5. Path-embedded env handle + tiny max_line_chars boundaries.
@@ -390,7 +412,10 @@ fn blocker3_six_long_e0308_blocks_and_dense_stderr_stay_within_16kib_in_agent() 
     }
     e0308_log.push_str("error: could not compile `app` (lib) due to 6 previous errors\n");
     let raw_bytes = e0308_log.len();
-    assert!(raw_bytes >= 44_000, "expected ~46 KiB fixture, got {raw_bytes}");
+    assert!(
+        raw_bytes >= 44_000,
+        "expected ~46 KiB fixture, got {raw_bytes}"
+    );
 
     let mut store = LogStore::new();
     let tx = RedactedTranscript {
@@ -481,7 +506,10 @@ fn blocker3_six_long_e0308_blocks_and_dense_stderr_stay_within_16kib_in_agent() 
         handle.as_str(),
         &DigestConfig::default(),
     );
-    assert!(plain_cmd.digest.contains("[STDERR]\n"), "Plain lost [STDERR]");
+    assert!(
+        plain_cmd.digest.contains("[STDERR]\n"),
+        "Plain lost [STDERR]"
+    );
 
     // 3. Dense opaque stderr (40 KiB non-error lines with embedded SHA handles) obeys 16 KiB + honest omission.
     let sha_ref = RefHandle::build(
@@ -536,7 +564,11 @@ fn blocker3_six_long_e0308_blocks_and_dense_stderr_stay_within_16kib_in_agent() 
         truncated: false,
     };
     assert_eq!(
-        json_tx.report(LineMap::default(), Some((&mut store, handle.clone(), 4)), ReportMode::Agent),
+        json_tx.report(
+            LineMap::default(),
+            Some((&mut store, handle.clone(), 4)),
+            ReportMode::Agent
+        ),
         json_exact
     );
     assert_eq!(
@@ -549,7 +581,9 @@ fn blocker3_six_long_e0308_blocks_and_dense_stderr_stay_within_16kib_in_agent() 
         let mut edge = String::with_capacity(target_len + 64);
         let mut idx = 1usize;
         while edge.len() + 64 < target_len {
-            edge.push_str(&format!("step_{idx:04} unique_edge_row_0123456789abcdef_payload_x\n"));
+            edge.push_str(&format!(
+                "step_{idx:04} unique_edge_row_0123456789abcdef_payload_x\n"
+            ));
             idx += 1;
         }
         let rem = target_len.saturating_sub(edge.len() + 1);

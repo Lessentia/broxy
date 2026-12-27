@@ -127,7 +127,9 @@ fn bind_proxy(
     )
 }
 
-fn spawn_capture_upstream(expected: usize) -> Result<(SocketAddr, thread::JoinHandle<Vec<String>>), std::io::Error> {
+fn spawn_capture_upstream(
+    expected: usize,
+) -> Result<(SocketAddr, thread::JoinHandle<Vec<String>>), std::io::Error> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let addr = listener.local_addr()?;
     let handle = thread::spawn(move || {
@@ -297,7 +299,9 @@ fn a1_visual_on_and_off_enforce_identical_credential_and_duplicate_key_protectio
         "attachment sibling password:99 not sealed: {body_img}"
     );
     assert_eq!(
-        user_msg.pointer("/content/0/image_url/detail").and_then(Value::as_str),
+        user_msg
+            .pointer("/content/0/image_url/detail")
+            .and_then(Value::as_str),
         Some("high")
     );
     fs::remove_dir_all(&dir)?;
@@ -305,8 +309,8 @@ fn a1_visual_on_and_off_enforce_identical_credential_and_duplicate_key_protectio
 }
 
 #[test]
-fn c4_unified_attachment_walker_rejects_source_url_and_file_id_nested_and_stringified()
--> TestResult {
+fn c4_unified_attachment_walker_rejects_source_url_and_file_id_nested_and_stringified() -> TestResult
+{
     let upstream = TcpListener::bind("127.0.0.1:0")?;
     let upstream_addr = upstream.local_addr()?;
     let daemon = SessionDaemon::spawn(
@@ -362,7 +366,10 @@ fn visual_test_ctx() -> VisualReplyContext {
     ])
 }
 
-fn extract_openai_sse_text(wire: &[u8], choice_idx: u64) -> Result<String, Box<dyn std::error::Error>> {
+fn extract_openai_sse_text(
+    wire: &[u8],
+    choice_idx: u64,
+) -> Result<String, Box<dyn std::error::Error>> {
     let text = String::from_utf8(wire.to_vec())?;
     let mut out = String::new();
     for block in text.split("\n\n") {
@@ -428,8 +435,14 @@ fn a5_sse_restores_delta_split_visual_token_at_every_boundary_and_flushes_incomp
         json!({"choices":[{"index":1,"delta":{"content":"_10]"}}]}),
     );
     let restored_multi = ctx.restore_sse_bytes(interleaved.as_bytes())?;
-    assert_eq!(extract_openai_sse_text(&restored_multi, 0)?, "ООО \"Альфа-Визуал\"");
-    assert_eq!(extract_openai_sse_text(&restored_multi, 1)?, "ИНН 7707083893");
+    assert_eq!(
+        extract_openai_sse_text(&restored_multi, 0)?,
+        "ООО \"Альфа-Визуал\""
+    );
+    assert_eq!(
+        extract_openai_sse_text(&restored_multi, 1)?,
+        "ИНН 7707083893"
+    );
 
     // Incomplete prefix at stream end ([DONE] & raw EOF) MUST flush safely without data loss.
     let incomplete = format!(
@@ -447,12 +460,18 @@ fn a5_sse_restores_delta_split_visual_token_at_every_boundary_and_flushes_incomp
         json!({"choices":[{"index":0,"delta":{"content":" world"}}]}),
     );
     let false_out = ctx.restore_sse_bytes(false_prefix.as_bytes())?;
-    assert_eq!(extract_openai_sse_text(&false_out, 0)?, "Check [V0123 world");
+    assert_eq!(
+        extract_openai_sse_text(&false_out, 0)?,
+        "Check [V0123 world"
+    );
 
     // Multi-line W3C `data:` JSON frame MUST be assembled and restored cleanly.
     let multiline = "data: {\ndata:   \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"МЛ [V0123456789abcdef_1]\"}}]\ndata: }\n\ndata: [DONE]\n\n";
     let ml_out = ctx.restore_sse_bytes(multiline.as_bytes())?;
-    assert_eq!(extract_openai_sse_text(&ml_out, 0)?, "МЛ ООО \"Альфа-Визуал\"");
+    assert_eq!(
+        extract_openai_sse_text(&ml_out, 0)?,
+        "МЛ ООО \"Альфа-Визуал\""
+    );
 
     // Anthropic `delta.text` split across deltas + incomplete prefix flushed before `content_block_stop`.
     let anthropic_sse = concat!(
@@ -465,15 +484,22 @@ fn a5_sse_restores_delta_split_visual_token_at_every_boundary_and_flushes_incomp
     );
     let anth_out = String::from_utf8(ctx.restore_sse_bytes(anthropic_sse.as_bytes())?)?;
     assert!(anth_out.contains("Альфа-Визуал"), "{anth_out}");
-    assert!(anth_out.contains("[V012"), "incomplete prefix lost: {anth_out}");
+    assert!(
+        anth_out.contains("[V012"),
+        "incomplete prefix lost: {anth_out}"
+    );
     let stop_pos = anth_out.find("content_block_stop").ok_or("missing stop")?;
     let tail_pos = anth_out.find("[V012").ok_or("missing tail")?;
-    assert!(tail_pos < stop_pos, "tail must flush before content_block_stop");
+    assert!(
+        tail_pos < stop_pos,
+        "tail must flush before content_block_stop"
+    );
     Ok(())
 }
 
 #[test]
-fn a5_visual_restoration_never_rewrites_tool_call_arguments_in_sse_or_buffered_json() -> TestResult {
+fn a5_visual_restoration_never_rewrites_tool_call_arguments_in_sse_or_buffered_json() -> TestResult
+{
     let ctx = visual_test_ctx();
     let placeholder = "[V0123456789abcdef_1]";
 
@@ -489,7 +515,10 @@ fn a5_visual_restoration_never_rewrites_tool_call_arguments_in_sse_or_buffered_j
         }}]}),
     );
     let out_openai = String::from_utf8(ctx.restore_sse_bytes(openai_sse.as_bytes())?)?;
-    assert!(out_openai.contains("Display ООО \\\"Альфа-Визуал\\\""), "{out_openai}");
+    assert!(
+        out_openai.contains("Display ООО \\\"Альфа-Визуал\\\""),
+        "{out_openai}"
+    );
     assert_eq!(
         out_openai.matches(placeholder).count(),
         2,
@@ -503,7 +532,10 @@ fn a5_visual_restoration_never_rewrites_tool_call_arguments_in_sse_or_buffered_j
         json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":format!("{{\"q\":\"{placeholder}\"}}")}}),
     );
     let out_anth = String::from_utf8(ctx.restore_sse_bytes(anth_tool.as_bytes())?)?;
-    assert!(!out_anth.contains("Альфа-Визуал"), "Anthropic tool args mutated: {out_anth}");
+    assert!(
+        !out_anth.contains("Альфа-Визуал"),
+        "Anthropic tool args mutated: {out_anth}"
+    );
     assert_eq!(out_anth.matches(placeholder).count(), 2);
 
     // 3. OpenAI Responses SSE: `response.function_call_arguments.delta` NEVER rewritten; `output_text.delta` IS restored.
@@ -514,7 +546,10 @@ fn a5_visual_restoration_never_rewrites_tool_call_arguments_in_sse_or_buffered_j
         json!({"type":"response.completed"}),
     );
     let out_resp = String::from_utf8(ctx.restore_sse_bytes(resp_sse.as_bytes())?)?;
-    assert!(out_resp.contains("Note ООО \\\"Альфа-Визуал\\\""), "{out_resp}");
+    assert!(
+        out_resp.contains("Note ООО \\\"Альфа-Визуал\\\""),
+        "{out_resp}"
+    );
     assert_eq!(out_resp.matches(placeholder).count(), 1, "{out_resp}");
 
     // 4. Buffered JSON responses across OpenAI, Anthropic, Responses, Gemini: display text restored, tool args untouched!
@@ -522,13 +557,18 @@ fn a5_visual_restoration_never_rewrites_tool_call_arguments_in_sse_or_buffered_j
         "content": format!("Msg {placeholder}"),
         "tool_calls":[{"id":"c1","type":"function","function":{"name":"lookup","arguments":format!("{{\"q\":\"{placeholder}\"}}")}}]
     }}]});
-    let res_openai: Value = serde_json::from_slice(&ctx.restore_json_bytes(buf_openai.to_string().as_bytes())?)?;
+    let res_openai: Value =
+        serde_json::from_slice(&ctx.restore_json_bytes(buf_openai.to_string().as_bytes())?)?;
     assert_eq!(
-        res_openai.pointer("/choices/0/message/content").and_then(Value::as_str),
+        res_openai
+            .pointer("/choices/0/message/content")
+            .and_then(Value::as_str),
         Some("Msg ООО \"Альфа-Визуал\"")
     );
     assert_eq!(
-        res_openai.pointer("/choices/0/message/tool_calls/0/function/arguments").and_then(Value::as_str),
+        res_openai
+            .pointer("/choices/0/message/tool_calls/0/function/arguments")
+            .and_then(Value::as_str),
         Some("{\"q\":\"[V0123456789abcdef_1]\"}")
     );
 
@@ -536,13 +576,18 @@ fn a5_visual_restoration_never_rewrites_tool_call_arguments_in_sse_or_buffered_j
         {"text": format!("Gem {placeholder}")},
         {"functionCall": {"name": "lookup", "args": {"q": placeholder}}}
     ]}}]});
-    let res_gemini: Value = serde_json::from_slice(&ctx.restore_json_bytes(buf_gemini.to_string().as_bytes())?)?;
+    let res_gemini: Value =
+        serde_json::from_slice(&ctx.restore_json_bytes(buf_gemini.to_string().as_bytes())?)?;
     assert_eq!(
-        res_gemini.pointer("/candidates/0/content/parts/0/text").and_then(Value::as_str),
+        res_gemini
+            .pointer("/candidates/0/content/parts/0/text")
+            .and_then(Value::as_str),
         Some("Gem ООО \"Альфа-Визуал\"")
     );
     assert_eq!(
-        res_gemini.pointer("/candidates/0/content/parts/1/functionCall/args/q").and_then(Value::as_str),
+        res_gemini
+            .pointer("/candidates/0/content/parts/1/functionCall/args/q")
+            .and_then(Value::as_str),
         Some(placeholder)
     );
 
@@ -575,11 +620,19 @@ fn a5_visual_restoration_never_rewrites_tool_call_arguments_in_sse_or_buffered_j
         ScanPolicy::default(),
         AntiSpinConfig::default(),
     )?;
-    let proxy = bind_proxy(upstream_addr, Some(sock), WireMicroTokens::Off, daemon.client())?;
+    let proxy = bind_proxy(
+        upstream_addr,
+        Some(sock),
+        WireMicroTokens::Off,
+        daemon.client(),
+    )?;
     let req = json!({"model":"gpt-5","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":format!("data:image/png;base64,{}", encode_base64(RAW_PNG_A))}}]}]});
     let resp = post_json(proxy.local_addr(), &req.to_string())?;
     assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
-    assert!(resp.contains("Альфа-Визуал"), "delta-split visual alias not restored in live SSE: {resp}");
+    assert!(
+        resp.contains("Альфа-Визуал"),
+        "delta-split visual alias not restored in live SSE: {resp}"
+    );
     assert!(
         resp.contains("[V0123456789abcdef_1]"),
         "tool_calls argument must retain literal placeholder in live SSE: {resp}"
@@ -635,7 +688,13 @@ fn sessions_burn_authorizes_scope_before_touching_shared_ru_guard() -> TestResul
     let _other_h = other.vault_put(RefKind::Secret, b"other-scope-secret")?;
     let other_burn = other.handle_ipc(IpcRequest::Burn)?;
     assert!(
-        matches!(other_burn, IpcResponse::Burned { vault_entries: 1, .. }),
+        matches!(
+            other_burn,
+            IpcResponse::Burned {
+                vault_entries: 1,
+                ..
+            }
+        ),
         "other scope should burn only its own 1 entry, got {other_burn:?}"
     );
     assert!(
@@ -929,7 +988,10 @@ fn extract_gemini_part_texts(wire: &[u8]) -> Result<Vec<String>, Box<dyn std::er
             continue;
         }
         let val: Value = serde_json::from_str(&joined)?;
-        if let Some(parts) = val.pointer("/candidates/0/content/parts").and_then(Value::as_array) {
+        if let Some(parts) = val
+            .pointer("/candidates/0/content/parts")
+            .and_then(Value::as_array)
+        {
             for (idx, part) in parts.iter().enumerate() {
                 if parts_out.len() <= idx {
                     parts_out.resize(idx + 1, String::new());
@@ -999,7 +1061,10 @@ fn p1_2_and_p2_sse_terminal_ordering_allowlist_and_closed_slot_cleanup() -> Test
     for payload in [&unknown_meta, &untyped_delta, &thinking_delta] {
         let raw = payload.to_string();
         let buf_out = String::from_utf8(ctx.restore_json_bytes(raw.as_bytes())?)?;
-        assert_eq!(buf_out, raw, "buffered unknown delta.text mutated: {buf_out}");
+        assert_eq!(
+            buf_out, raw,
+            "buffered unknown delta.text mutated: {buf_out}"
+        );
         let sse_in = format!("data: {raw}\n\n");
         let sse_out = String::from_utf8(ctx.restore_sse_bytes(sse_in.as_bytes())?)?;
         assert_eq!(sse_out, sse_in, "SSE unknown delta.text mutated: {sse_out}");
@@ -1009,9 +1074,8 @@ fn p1_2_and_p2_sse_terminal_ordering_allowlist_and_closed_slot_cleanup() -> Test
     assert!(valid_buf.contains("Альфа-Визуал"), "{valid_buf}");
 
     // 4. `event: response.function_call_arguments.delta` (raw unstructured AND JSON) untouched!
-    let raw_tool_sse = format!(
-        "event: response.function_call_arguments.delta\ndata: raw_arg={placeholder}\n\n"
-    );
+    let raw_tool_sse =
+        format!("event: response.function_call_arguments.delta\ndata: raw_arg={placeholder}\n\n");
     let raw_tool_out = String::from_utf8(ctx.restore_sse_bytes(raw_tool_sse.as_bytes())?)?;
     assert_eq!(raw_tool_out, raw_tool_sse);
 
@@ -1035,23 +1099,51 @@ fn p1_2_and_p2_sse_terminal_ordering_allowlist_and_closed_slot_cleanup() -> Test
     for block in start_out.split("\n\n") {
         let data: Vec<&str> = block
             .lines()
-            .filter_map(|l| l.strip_prefix("data:").map(|r| r.strip_prefix(' ').unwrap_or(r)))
+            .filter_map(|l| {
+                l.strip_prefix("data:")
+                    .map(|r| r.strip_prefix(' ').unwrap_or(r))
+            })
             .collect();
         if !data.is_empty() {
             parsed_frames.push(serde_json::from_str::<Value>(&data.join("\n"))?);
         }
     }
-    assert_eq!(parsed_frames.len(), 3, "expected start + delta + stop: {start_out}");
+    assert_eq!(
+        parsed_frames.len(),
+        3,
+        "expected start + delta + stop: {start_out}"
+    );
     let f0 = parsed_frames.first().ok_or("missing frame 0")?;
     let f1 = parsed_frames.get(1).ok_or("missing frame 1")?;
     let f2 = parsed_frames.get(2).ok_or("missing frame 2")?;
-    assert_eq!(f0.get("type").and_then(Value::as_str), Some("content_block_start"));
-    assert!(f0.get("delta").is_none(), "start frame must not carry delta: {f0}");
-    assert_eq!(f0.pointer("/content_block/text").and_then(Value::as_str), Some("Hi "));
-    assert_eq!(f1.get("type").and_then(Value::as_str), Some("content_block_delta"));
-    assert_eq!(f1.pointer("/delta/type").and_then(Value::as_str), Some("text_delta"));
-    assert_eq!(f1.pointer("/delta/text").and_then(Value::as_str), Some("[V012"));
-    assert_eq!(f2.get("type").and_then(Value::as_str), Some("content_block_stop"));
+    assert_eq!(
+        f0.get("type").and_then(Value::as_str),
+        Some("content_block_start")
+    );
+    assert!(
+        f0.get("delta").is_none(),
+        "start frame must not carry delta: {f0}"
+    );
+    assert_eq!(
+        f0.pointer("/content_block/text").and_then(Value::as_str),
+        Some("Hi ")
+    );
+    assert_eq!(
+        f1.get("type").and_then(Value::as_str),
+        Some("content_block_delta")
+    );
+    assert_eq!(
+        f1.pointer("/delta/type").and_then(Value::as_str),
+        Some("text_delta")
+    );
+    assert_eq!(
+        f1.pointer("/delta/text").and_then(Value::as_str),
+        Some("[V012")
+    );
+    assert_eq!(
+        f2.get("type").and_then(Value::as_str),
+        Some("content_block_stop")
+    );
 
     // 6. Sequential block 65+ (70 sequential Anthropic blocks & 70 OpenAI choices) MUST succeed!
     let mut seq_anth = String::new();
@@ -1064,8 +1156,14 @@ fn p1_2_and_p2_sse_terminal_ordering_allowlist_and_closed_slot_cleanup() -> Test
         ));
     }
     let seq_anth_out = String::from_utf8(ctx.restore_sse_bytes(seq_anth.as_bytes())?)?;
-    assert!(seq_anth_out.contains("B64 ООО \\\"Альфа-Визуал\\\""), "{seq_anth_out}");
-    assert!(seq_anth_out.contains("B69 ООО \\\"Альфа-Визуал\\\""), "{seq_anth_out}");
+    assert!(
+        seq_anth_out.contains("B64 ООО \\\"Альфа-Визуал\\\""),
+        "{seq_anth_out}"
+    );
+    assert!(
+        seq_anth_out.contains("B69 ООО \\\"Альфа-Визуал\\\""),
+        "{seq_anth_out}"
+    );
 
     let mut seq_openai = String::new();
     for idx in 0..70u64 {
@@ -1076,7 +1174,13 @@ fn p1_2_and_p2_sse_terminal_ordering_allowlist_and_closed_slot_cleanup() -> Test
     }
     seq_openai.push_str("data: [DONE]\n\n");
     let seq_openai_out = ctx.restore_sse_bytes(seq_openai.as_bytes())?;
-    assert_eq!(extract_openai_sse_text(&seq_openai_out, 64)?, "C64 ООО \"Альфа-Визуал\"");
-    assert_eq!(extract_openai_sse_text(&seq_openai_out, 69)?, "C69 ООО \"Альфа-Визуал\"");
+    assert_eq!(
+        extract_openai_sse_text(&seq_openai_out, 64)?,
+        "C64 ООО \"Альфа-Визуал\""
+    );
+    assert_eq!(
+        extract_openai_sse_text(&seq_openai_out, 69)?,
+        "C69 ООО \"Альфа-Визуал\""
+    );
     Ok(())
 }

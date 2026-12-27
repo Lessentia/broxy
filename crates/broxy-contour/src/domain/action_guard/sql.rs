@@ -6,15 +6,50 @@ use serde::{Deserialize, Serialize};
 const MAX_SQL_BYTES: usize = 32 * 1024;
 
 const FORBIDDEN_KEYWORDS: &[&str] = &[
-    "INSERT", "UPDATE", "DELETE", "DROP", "ALTER", "TRUNCATE", "CREATE", "GRANT", "REVOKE",
-    "COPY", "MERGE", "CALL", "EXEC", "EXECUTE", "ATTACH", "DETACH", "PRAGMA", "VACUUM", "INTO",
-    "LOCK", "SET", "DO", "LOAD", "REINDEX", "CLUSTER", "EXPLAIN", "PREPARE", "DEALLOCATE",
-    "OUTFILE", "DUMPFILE",
+    "INSERT",
+    "UPDATE",
+    "DELETE",
+    "DROP",
+    "ALTER",
+    "TRUNCATE",
+    "CREATE",
+    "GRANT",
+    "REVOKE",
+    "COPY",
+    "MERGE",
+    "CALL",
+    "EXEC",
+    "EXECUTE",
+    "ATTACH",
+    "DETACH",
+    "PRAGMA",
+    "VACUUM",
+    "INTO",
+    "LOCK",
+    "SET",
+    "DO",
+    "LOAD",
+    "REINDEX",
+    "CLUSTER",
+    "EXPLAIN",
+    "PREPARE",
+    "DEALLOCATE",
+    "OUTFILE",
+    "DUMPFILE",
 ];
 
 const DANGEROUS_FUNCTIONS: &[&str] = &[
-    "PG_READ_FILE", "PG_READ_BINARY_FILE", "PG_LS_DIR", "PG_STAT_FILE", "LO_IMPORT", "LO_EXPORT",
-    "XP_CMDSHELL", "LOAD_FILE", "DBLINK", "DBLINK_EXEC", "PG_SLEEP",
+    "PG_READ_FILE",
+    "PG_READ_BINARY_FILE",
+    "PG_LS_DIR",
+    "PG_STAT_FILE",
+    "LO_IMPORT",
+    "LO_EXPORT",
+    "XP_CMDSHELL",
+    "LOAD_FILE",
+    "DBLINK",
+    "DBLINK_EXEC",
+    "PG_SLEEP",
 ];
 
 /// Policy for SQL query validation.
@@ -73,7 +108,9 @@ pub(super) fn authorize(
     }
 }
 
-fn strip_single_trailing_semicolon(tokens: &[SqlToken]) -> Result<&[SqlToken], Vec<ActionViolation>> {
+fn strip_single_trailing_semicolon(
+    tokens: &[SqlToken],
+) -> Result<&[SqlToken], Vec<ActionViolation>> {
     let trimmed = if matches!(tokens.last(), Some(SqlToken::Semicolon)) {
         tokens.get(..tokens.len().saturating_sub(1)).unwrap_or(&[])
     } else {
@@ -218,7 +255,9 @@ fn extract_outer_limit(
                     found = None;
                 } else if let Some(parsed) = parse_clause_limit(tokens, idx, w) {
                     if found.is_some() {
-                        violations.push(ActionViolation::SqlSyntaxError("duplicate row limit".into()));
+                        violations.push(ActionViolation::SqlSyntaxError(
+                            "duplicate row limit".into(),
+                        ));
                         return None;
                     }
                     found = parsed;

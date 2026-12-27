@@ -1,6 +1,6 @@
 use broxy_scanner::{
-    RehydratePolicy, ScanPolicy, ScanToggle, ScannerEngine, ScannerError, StreamScanner, redact_text,
-    rehydrate_text,
+    RehydratePolicy, ScanPolicy, ScanToggle, ScannerEngine, ScannerError, StreamScanner,
+    redact_text, rehydrate_text,
 };
 use broxy_vault::{RefHandle, RefKind, Vault, VaultConfig, VaultError};
 use proptest::prelude::*;
@@ -31,8 +31,9 @@ fn roots_and_prompts_are_irreversible_across_frames() -> Result<(), Box<dyn Erro
         let input = format!(
             "{pad}\nuser_42@node-1:~/src\n{{\"cwd\":\"{root}/src/main.rs:27\"}}\n/srv/agents/fixture-home/cache\n{pad}"
         );
-        let expected =
-            format!("{pad}\n$USER@$HOST:~/src\n{{\"cwd\":\"$REPO/src/main.rs:27\"}}\n$HOME/cache\n{pad}");
+        let expected = format!(
+            "{pad}\n$USER@$HOST:~/src\n{{\"cwd\":\"$REPO/src/main.rs:27\"}}\n$HOME/cache\n{pad}"
+        );
         let whole = redact_text(&ENGINE, &policy, &mut vault, &input, 1)?;
         assert_eq!(whole, expected);
         assert_eq!(
@@ -131,12 +132,18 @@ fn only_marked_bytes_change_across_frame_offsets() -> Result<(), Box<dyn Error>>
     let mut masked = String::new();
     for marked in cases {
         let (input, expected) = fixture(marked, &mut vault)?;
-        assert_eq!(redact_text(&ENGINE, &policy, &mut vault, &input, 1)?, expected);
+        assert_eq!(
+            redact_text(&ENGINE, &policy, &mut vault, &input, 1)?,
+            expected
+        );
         assert_eq!(
             rehydrate_text(RehydratePolicy::CleanOnly, &mut vault, &expected, 2)?,
             expected
         );
-        assert_eq!(redact_text(&ENGINE, &policy, &mut vault, &expected, 2)?, expected);
+        assert_eq!(
+            redact_text(&ENGINE, &policy, &mut vault, &expected, 2)?,
+            expected
+        );
         // Each row starts at the same frame offset. The scanner receives one
         // continuous stream, including the transition between distinct rows.
         let padding = format!("\n{}", " ".repeat(255 - input.len() % 256));
@@ -216,7 +223,10 @@ proptest! {
 fn oversized_identity_hides_the_tail_and_resumes() -> Result<(), Box<dyn Error>> {
     let mut vault = Vault::new(VaultConfig::default())?;
     let policy = ScanPolicy::default();
-    let input = format!(r#"{{"username":"{}private-tail","ok":true}}"#, "b".repeat(9000));
+    let input = format!(
+        r#"{{"username":"{}private-tail","ok":true}}"#,
+        "b".repeat(9000)
+    );
     let mut store = |kind, bytes: &[u8]| vault.put(kind, bytes, 1);
     let mut stream = StreamScanner::new();
     let mut actual = stream.push_bytes(input.as_bytes(), &ENGINE, &policy, &mut store)?;
@@ -257,7 +267,10 @@ fn worktree_root_is_private_but_the_diagnostic_suffix_survives() -> Result<(), B
     let mut v = Vault::new(VaultConfig::default())?;
     let input = "/srv/agents/unit/.t3-test/worktrees/CanaryName/src/report.rs:44";
     let display = "$REPO/src/report.rs:44";
-    assert_eq!(redact_text(&ENGINE, &ScanPolicy::default(), &mut v, input, 1)?, display);
+    assert_eq!(
+        redact_text(&ENGINE, &ScanPolicy::default(), &mut v, input, 1)?,
+        display
+    );
     assert_eq!(bytewise(input, &mut v)?, display);
     Ok(())
 }

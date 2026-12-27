@@ -67,9 +67,7 @@ fn enter_hunk(line: &str) -> (bool, HunkState) {
 fn step_unified(old_rem: usize, new_rem: usize, line: &str) -> (bool, HunkState) {
     match line.as_bytes().first().copied() {
         Some(b'\\') => (true, HunkState::Unified { old_rem, new_rem }),
-        Some(b' ') | None if old_rem > 0 && new_rem > 0 => {
-            finish_unified(old_rem - 1, new_rem - 1)
-        }
+        Some(b' ') | None if old_rem > 0 && new_rem > 0 => finish_unified(old_rem - 1, new_rem - 1),
         Some(b'-') if old_rem > 0 => finish_unified(old_rem - 1, new_rem),
         Some(b'+') if new_rem > 0 => finish_unified(old_rem, new_rem - 1),
         Some(_) | None => enter_hunk(line),

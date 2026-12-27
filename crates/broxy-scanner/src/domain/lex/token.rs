@@ -4,7 +4,10 @@ use std::ops::Range;
 
 impl Token {
     pub fn quoted(self) -> bool {
-        matches!(self, Self::Double { .. } | Self::Single { .. } | Self::EscapedDouble { .. })
+        matches!(
+            self,
+            Self::Double { .. } | Self::Single { .. } | Self::EscapedDouble { .. }
+        )
     }
 
     pub const fn open_len(self) -> usize {
@@ -22,8 +25,24 @@ impl Token {
                 ch.is_whitespace()
                     || matches!(
                         ch,
-                        '"' | '\'' | ';' | ',' | '}' | ']' | '|'
-                            | '，' | '。' | '；' | '、' | '）' | '」' | '】' | '》' | '！' | '？' | '»' | '”'
+                        '"' | '\''
+                            | ';'
+                            | ','
+                            | '}'
+                            | ']'
+                            | '|'
+                            | '，'
+                            | '。'
+                            | '；'
+                            | '、'
+                            | '）'
+                            | '」'
+                            | '】'
+                            | '》'
+                            | '！'
+                            | '？'
+                            | '»'
+                            | '”'
                     )
             }
             Self::Bearer => {
@@ -44,10 +63,17 @@ impl Token {
         mut needed: u8,
         holes: &[(usize, usize)],
     ) -> u8 {
-        if self == Self::Bearer && holes.iter().any(|&(s, e)| range.start <= s && e <= range.end) {
+        if self == Self::Bearer
+            && holes
+                .iter()
+                .any(|&(s, e)| range.start <= s && e <= range.end)
+        {
             return 0;
         }
-        let mut escaped = matches!(self, Self::Double { escaped: true } | Self::Single { escaped: true });
+        let mut escaped = matches!(
+            self,
+            Self::Double { escaped: true } | Self::Single { escaped: true }
+        );
         for ch in text[range].chars() {
             if needed == 0 {
                 break;
@@ -62,7 +88,13 @@ impl Token {
         needed
     }
 
-    pub fn extent(self, text: &str, at: usize, holes: &[(usize, usize)], ends: &mut Ends) -> (usize, Self) {
+    pub fn extent(
+        self,
+        text: &str,
+        at: usize,
+        holes: &[(usize, usize)],
+        ends: &mut Ends,
+    ) -> (usize, Self) {
         if let Self::Uri(part) = self {
             let (end, next) = part.read(text, at, holes, ends);
             (end, Self::Uri(next))
@@ -74,10 +106,18 @@ impl Token {
     pub fn end(self, text: &str, start: usize, handles: &[(usize, usize)]) -> usize {
         for gap in crate::domain::patterns::gaps(start..text.len(), handles) {
             let mut escape = gap.start == start
-                && matches!(self, Self::Double { escaped: true } | Self::Single { escaped: true });
+                && matches!(
+                    self,
+                    Self::Double { escaped: true } | Self::Single { escaped: true }
+                );
             let mut slashes = match self {
                 Self::EscapedDouble { slashes } if gap.start == start => slashes,
-                Self::Record | Self::Bare | Self::Bearer | Self::Uri(_) | Self::Double { .. } | Self::Single { .. }
+                Self::Record
+                | Self::Bare
+                | Self::Bearer
+                | Self::Uri(_)
+                | Self::Double { .. }
+                | Self::Single { .. }
                 | Self::EscapedDouble { .. } => 0,
             };
             let at = gap.start;
@@ -113,7 +153,9 @@ impl Token {
                 }
                 return None;
             }
-            Self::Record | Self::Bare | Self::Bearer | Self::Uri(_) => return text.find(|c| self.stops(c)),
+            Self::Record | Self::Bare | Self::Bearer | Self::Uri(_) => {
+                return text.find(|c| self.stops(c));
+            }
         };
         for (i, b) in text.bytes().enumerate() {
             if b == b'\n' || !*escape && (b == quote || b == b'\r') {
@@ -133,12 +175,21 @@ impl Token {
                 match self {
                     Self::Double { .. } => Self::Double { escaped: next },
                     Self::Single { .. } => Self::Single { escaped: next },
-                    Self::Record | Self::Bare | Self::Bearer | Self::Uri(_) | Self::EscapedDouble { .. } => self,
+                    Self::Record
+                    | Self::Bare
+                    | Self::Bearer
+                    | Self::Uri(_)
+                    | Self::EscapedDouble { .. } => self,
                 }
             }
             Self::EscapedDouble { slashes } => {
                 let rest = text.trim_end_matches('\\');
-                let total = (text.len() - rest.len()) + if rest.is_empty() { usize::from(slashes) } else { 0 };
+                let total = (text.len() - rest.len())
+                    + if rest.is_empty() {
+                        usize::from(slashes)
+                    } else {
+                        0
+                    };
                 let next = match total {
                     0 => 0,
                     1 => 1,

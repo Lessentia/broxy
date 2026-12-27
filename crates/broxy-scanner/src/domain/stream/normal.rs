@@ -1,8 +1,8 @@
 use super::{
-    Body, DetectedSpan, FRAME, Header, Lexeme, MAX_HANDLE_BYTES, NORMAL_LIMIT, PemBody, Phase, Resume, Rules,
-    ScanPolicy, ScannerEngine, ScannerError, Store, StreamScanner, Token, consume,
-    extract_handles_if_present, find_partial_handle_start, header_from, is_hard_separator, open_header,
-    render, resolve_overlaps, retreat, write_handles,
+    Body, DetectedSpan, FRAME, Header, Lexeme, MAX_HANDLE_BYTES, NORMAL_LIMIT, PemBody, Phase,
+    Resume, Rules, ScanPolicy, ScannerEngine, ScannerError, Store, StreamScanner, Token, consume,
+    extract_handles_if_present, find_partial_handle_start, header_from, is_hard_separator,
+    open_header, render, resolve_overlaps, retreat, write_handles,
 };
 
 impl StreamScanner {
@@ -33,9 +33,18 @@ impl StreamScanner {
             return Ok(true);
         }
         let mut target = text.floor_char_boundary(text.len() - FRAME);
-        match policy.secrets.is_enabled().then(|| open_header(text)).flatten() {
+        match policy
+            .secrets
+            .is_enabled()
+            .then(|| open_header(text))
+            .flatten()
+        {
             Some(Header::Partial { start }) => target = target.min(start),
-            Some(Header::Confirmed { start, body, footer }) => {
+            Some(Header::Confirmed {
+                start,
+                body,
+                footer,
+            }) => {
                 if text.len() < NORMAL_LIMIT {
                     return Ok(false);
                 }
@@ -154,7 +163,9 @@ impl StreamScanner {
         }
         let text = &self.pending[value..];
         let mut end = text.floor_char_boundary(text.len().saturating_sub(MAX_HANDLE_BYTES));
-        if let Some(Header::Confirmed { start, .. } | Header::Partial { start }) = header_from(text, 0) {
+        if let Some(Header::Confirmed { start, .. } | Header::Partial { start }) =
+            header_from(text, 0)
+        {
             end = end.min(start);
         }
         end = rules.keep_intro(text, end);
@@ -185,7 +196,11 @@ impl StreamScanner {
 
 /// Prefer a public separator. At the carry limit a grammar boundary or a saved
 /// structural checkpoint is sufficient to reproduce the next decision.
-fn safe_cut(text: &str, target: usize, ranges: impl Iterator<Item = (usize, usize)> + Clone) -> usize {
+fn safe_cut(
+    text: &str,
+    target: usize,
+    ranges: impl Iterator<Item = (usize, usize)> + Clone,
+) -> usize {
     let mut cut = target;
     loop {
         cut = text[..cut]

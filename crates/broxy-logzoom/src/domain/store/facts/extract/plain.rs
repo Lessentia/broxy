@@ -48,8 +48,7 @@ pub(super) fn compute_line_masks(rows: &[(usize, &str)], key: &str) -> LineMasks
         let lexed = kv::lex::lex_line(visible);
         open_quote = lexed.unclosed_quote;
         if text.starts_with([' ', '\t']) {
-            if foreign_owner
-                && !boundary::line_declares_own_header_or_primary(&lexed, visible, key)
+            if foreign_owner && !boundary::line_declares_own_header_or_primary(&lexed, visible, key)
             {
                 if let Some(slot) = blocked.get_mut(idx) {
                     *slot = true;

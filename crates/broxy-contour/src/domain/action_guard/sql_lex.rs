@@ -88,10 +88,7 @@ fn next_token(rest: &str) -> Result<(SqlToken, usize), String> {
         '[' => Ok((SqlToken::QuotedIdent, 1 + scan_bracket(body)?)),
         '$' => scan_dollar(rest, body),
         c if c.is_ascii_digit() => {
-            let len = rest
-                .bytes()
-                .take_while(u8::is_ascii_digit)
-                .count();
+            let len = rest.bytes().take_while(u8::is_ascii_digit).count();
             let text = rest.get(..len).ok_or("number slice")?;
             Ok((SqlToken::Number(text.to_owned()), len))
         }

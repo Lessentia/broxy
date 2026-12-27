@@ -273,23 +273,40 @@ fn only_final_delivery_can_complete_an_efficiency_sample() -> Result<(), String>
             }
             day.record(event);
         });
-        let report = Day::report_with_reasons(&History::from([(1, day)]), &ReasonHistory::from([(1, reason_day)]), 1, 7);
+        let report = Day::report_with_reasons(
+            &History::from([(1, day)]),
+            &ReasonHistory::from([(1, reason_day)]),
+            1,
+            7,
+        );
         let json = serde_json::to_value(report).map_err(|e| e.to_string())?;
         let (counts, reasons, metrics) = (&json["counts"], &json["reasons"], &json["metrics"]);
         assert_eq!(status, ExitCode::from(code));
         assert_eq!(stdout.flushes, 2);
         assert_eq!(counts["delivery"][expected], 1);
-        assert_eq!(counts["child_zero_and_output_failed"], u64::from(fault.is_some()));
+        assert_eq!(
+            counts["child_zero_and_output_failed"],
+            u64::from(fault.is_some())
+        );
         assert_eq!(counts["late_flush_failed"], u64::from(fault.is_some()));
         assert_eq!(metrics["reasons_status"], "complete");
-        assert_eq!(metrics["child_zero_delivery_losses"], u64::from(fault.is_some()));
+        assert_eq!(
+            metrics["child_zero_delivery_losses"],
+            u64::from(fault.is_some())
+        );
         assert_eq!(metrics["child_zero_protection_refusals"], 0);
         match fault {
             Some(io::ErrorKind::StorageFull) => {
-                assert_eq!(reasons["child_zero_failure_reasons"]["delivery_write_fault"], 1);
+                assert_eq!(
+                    reasons["child_zero_failure_reasons"]["delivery_write_fault"],
+                    1
+                );
             }
             Some(io::ErrorKind::BrokenPipe) => {
-                assert_eq!(reasons["child_zero_failure_reasons"]["delivery_reader_closed"], 1);
+                assert_eq!(
+                    reasons["child_zero_failure_reasons"]["delivery_reader_closed"],
+                    1
+                );
             }
             _ => {
                 assert_eq!(reasons["child_zero_failure_reasons"], serde_json::json!({}));
@@ -318,7 +335,9 @@ fn exit_zero_filter_refusal_and_stderr_fault_record_both_causes_without_double_c
     call.stage = Stage::Redaction;
     call.failure_reason = FailureReason::MalformedJson;
     shell.pending = Some(call);
-    shell.err_line(format_args!("broxy: child status 0, output presentation refused"));
+    shell.err_line(format_args!(
+        "broxy: child status 0, output presentation refused"
+    ));
     let mut day = Day::default();
     let mut reason_day = ReasonDay::default();
     let status = shell.finish_with(ExitCode::from(2), |event| {
@@ -339,8 +358,14 @@ fn exit_zero_filter_refusal_and_stderr_fault_record_both_causes_without_double_c
     assert_eq!(json["counts"]["child_zero_and_output_failed"], 1);
     assert_eq!(json["reasons"]["failed_calls"], 1);
     assert_eq!(json["reasons"]["child_zero_calls"], 1);
-    assert_eq!(json["reasons"]["child_zero_failure_reasons"]["malformed_json"], 1);
-    assert_eq!(json["reasons"]["child_zero_failure_reasons"]["delivery_write_fault"], 1);
+    assert_eq!(
+        json["reasons"]["child_zero_failure_reasons"]["malformed_json"],
+        1
+    );
+    assert_eq!(
+        json["reasons"]["child_zero_failure_reasons"]["delivery_write_fault"],
+        1
+    );
     assert_eq!(json["metrics"]["child_zero_protection_refusals"], 1);
     assert_eq!(json["metrics"]["child_zero_delivery_losses"], 1);
     assert_eq!(json["metrics"]["child_zero_unattributed"], 0);

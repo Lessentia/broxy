@@ -7,11 +7,13 @@ mod entry;
 mod facts;
 mod record;
 mod view;
+pub use entry::{GrepMatch, LogEntry, RawSlice, SliceFormat, parse_numbered_slice};
 pub use facts::{FactKey, FactLimit, FactQuery, FieldName, facts_from_view_page};
 pub use view::{ByteBudget, Context, LineRange, LogView, ViewFormat};
-pub use entry::{GrepMatch, LogEntry, RawSlice, SliceFormat, parse_numbered_slice};
 
-use super::command::{CommandLogInput, Evidence, ExitOutcome, Extent, Presentation, RedactedTranscript};
+use super::command::{
+    CommandLogInput, Evidence, ExitOutcome, Extent, Presentation, RedactedTranscript,
+};
 use super::digest::{DigestConfig, DigestResult};
 use super::error::LogZoomError;
 
@@ -55,7 +57,10 @@ impl LogStore {
     /// Creates an empty log store with explicit TTL and byte-budget limits.
     #[must_use]
     pub fn with_config(config: LogStoreConfig) -> Self {
-        Self { config, ..Self::default() }
+        Self {
+            config,
+            ..Self::default()
+        }
     }
 
     /// Strips ANSI once, stores one owned indexed entry bounded strictly by `max_total_bytes`
@@ -85,8 +90,12 @@ impl LogStore {
 
     /// Stores a command with the caller's observation of capture truncation.
     pub fn ingest_captured_command_at(
-        &mut self, handle: RefHandle, input: &CommandLogInput, truncated: bool,
-        config: &DigestConfig, now_ms: u64,
+        &mut self,
+        handle: RefHandle,
+        input: &CommandLogInput,
+        truncated: bool,
+        config: &DigestConfig,
+        now_ms: u64,
     ) -> DigestResult {
         let evidence = input.evidence().with_capture_truncation(truncated);
         self.record(handle, evidence, now_ms, |e, h| e.digest(h, config))
@@ -94,16 +103,25 @@ impl LogStore {
 
     /// Stores the indexed capture at time zero and selects its final presentation.
     pub fn ingest_transcript(
-        &mut self, handle: RefHandle, transcript: &RedactedTranscript, cfg: &DigestConfig,
+        &mut self,
+        handle: RefHandle,
+        transcript: &RedactedTranscript,
+        cfg: &DigestConfig,
     ) -> Presentation {
         self.ingest_transcript_at(handle, transcript, cfg, 0)
     }
 
     /// Uses the supplied clock for retention. The presentation reports the resulting drill-down bounds.
     pub fn ingest_transcript_at(
-        &mut self, handle: RefHandle, transcript: &RedactedTranscript, cfg: &DigestConfig, now_ms: u64,
+        &mut self,
+        handle: RefHandle,
+        transcript: &RedactedTranscript,
+        cfg: &DigestConfig,
+        now_ms: u64,
     ) -> Presentation {
-        self.record(handle, transcript.evidence(), now_ms, |e, h| transcript.present(e, e.digest(h, cfg)))
+        self.record(handle, transcript.evidence(), now_ms, |e, h| {
+            transcript.present(e, e.digest(h, cfg))
+        })
     }
 
     /// Reuse retained evidence and its original line coordinates, including incomplete captures.
@@ -178,7 +196,8 @@ impl LogStore {
         end_line: usize,
         now_ms: u64,
     ) -> Result<String, LogZoomError> {
-        self.lookup(handle_or_key, now_ms)?.slice(start_line, end_line)
+        self.lookup(handle_or_key, now_ms)?
+            .slice(start_line, end_line)
     }
 
     /// Convenience slice at `now_ms = 0` for standalone tests.
@@ -234,7 +253,8 @@ impl LogStore {
         max_matches: usize,
         now_ms: u64,
     ) -> Result<Vec<GrepMatch>, LogZoomError> {
-        self.lookup(handle_or_key, now_ms)?.grep(pattern, max_matches)
+        self.lookup(handle_or_key, now_ms)?
+            .grep(pattern, max_matches)
     }
 
     /// Convenience grep at `now_ms = 0` for standalone tests.
@@ -250,7 +270,10 @@ impl LogStore {
     /// Evicts all logs whose TTL has elapsed at `now_ms`.
     pub fn evict_expired(&mut self, now_ms: u64) -> usize {
         let before = self.entries.len();
-        for (_, entry) in self.entries.extract_if(|_, entry| entry.expires_at_ms <= now_ms) {
+        for (_, entry) in self
+            .entries
+            .extract_if(|_, entry| entry.expires_at_ms <= now_ms)
+        {
             self.total_bytes = self.total_bytes.saturating_sub(entry.byte_len());
         }
         let count = before - self.entries.len();
@@ -293,8 +316,11 @@ impl LogStore {
 
     fn evict_for_budget(&mut self, incoming_bytes: usize) {
         while self.entries.len() >= self.config.max_entries
-            || self.total_bytes.saturating_add(incoming_bytes) > self.config.max_total_bytes {
-            let Some(oldest) = self.order.pop_front() else { break };
+            || self.total_bytes.saturating_add(incoming_bytes) > self.config.max_total_bytes
+        {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
             if let Some(removed) = self.entries.remove(&oldest) {
                 self.total_bytes = self.total_bytes.saturating_sub(removed.byte_len());
             }

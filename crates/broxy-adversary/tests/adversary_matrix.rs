@@ -12,14 +12,14 @@ use std::collections::BTreeSet;
 use broxy_adversary::{
     AXIS_COUNT, AXIS_DESCRIPTORS, AdversaryCase, AdversaryError, BoundaryPosture, CarrierFormat,
     CaseId, CohortQuasiIdDensity, EntityKind, MorphologyForm, ObfuscationPrimary,
-    ObfuscationSecondary, PromptInjectionVector, QUINTILLION_FLOOR, ReIdAttackVector,
-    Rkn140Method, RunnerConfig, SessionTurnDepth, SinkTarget, SubjectProfileId,
-    SufficiencyVerdict, assess_rkn140_sufficiency, audit_transcript_for_canaries,
-    build_source_document, decode_coords, encode_coords, format_summary_table,
-    inspect_action_guard, is_valid_bik_account, is_valid_inn10, is_valid_inn12, is_valid_luhn,
-    is_valid_ogrn, is_valid_ogrnip, is_valid_oms16, is_valid_snils, obfuscate_token,
-    pairwise_schedule, run_control_experiment, run_matrix_suite, seeded_chaos_sample,
-    synthesize_subject, to_report_json, total_required_pairs, total_space_size,
+    ObfuscationSecondary, PromptInjectionVector, QUINTILLION_FLOOR, ReIdAttackVector, Rkn140Method,
+    RunnerConfig, SessionTurnDepth, SinkTarget, SubjectProfileId, SufficiencyVerdict,
+    assess_rkn140_sufficiency, audit_transcript_for_canaries, build_source_document, decode_coords,
+    encode_coords, format_summary_table, inspect_action_guard, is_valid_bik_account,
+    is_valid_inn10, is_valid_inn12, is_valid_luhn, is_valid_ogrn, is_valid_ogrnip, is_valid_oms16,
+    is_valid_snils, obfuscate_token, pairwise_schedule, run_control_experiment, run_matrix_suite,
+    seeded_chaos_sample, synthesize_subject, to_report_json, total_required_pairs,
+    total_space_size,
 };
 use broxy_scanner::ScannerEngine;
 
@@ -68,7 +68,11 @@ fn gf19_pairwise_schedule_achieves_100_percent_pair_coverage() -> TestResult {
     let required = total_required_pairs();
     for seed in [42u64, 1337, 99_991] {
         let ids = pairwise_schedule(seed)?;
-        assert_eq!(ids.len(), 361, "GF(19) orthogonal array must have 19^2 = 361 rows");
+        assert_eq!(
+            ids.len(),
+            361,
+            "GF(19) orthogonal array must have 19^2 = 361 rows"
+        );
         let mut observed = BTreeSet::new();
         for id in ids {
             let coords = decode_coords(id.raw())?;
@@ -91,20 +95,52 @@ fn gf19_pairwise_schedule_achieves_100_percent_pair_coverage() -> TestResult {
 #[test]
 fn russian_statutory_checksums_and_six_case_declensions_are_authentic() -> TestResult {
     for &profile in SubjectProfileId::ALL {
-        let subject = synthesize_subject(profile, EntityKind::FioStandard, MorphologyForm::NominativeFull);
-        assert!(is_valid_inn10(&subject.inn10), "invalid inn10: {}", subject.inn10);
-        assert!(is_valid_inn12(&subject.inn12), "invalid inn12: {}", subject.inn12);
-        assert!(is_valid_snils(&subject.snils), "invalid snils: {}", subject.snils);
-        assert!(is_valid_ogrn(&subject.ogrn), "invalid ogrn: {}", subject.ogrn);
-        assert!(is_valid_ogrnip(&subject.ogrnip), "invalid ogrnip: {}", subject.ogrnip);
+        let subject = synthesize_subject(
+            profile,
+            EntityKind::FioStandard,
+            MorphologyForm::NominativeFull,
+        );
+        assert!(
+            is_valid_inn10(&subject.inn10),
+            "invalid inn10: {}",
+            subject.inn10
+        );
+        assert!(
+            is_valid_inn12(&subject.inn12),
+            "invalid inn12: {}",
+            subject.inn12
+        );
+        assert!(
+            is_valid_snils(&subject.snils),
+            "invalid snils: {}",
+            subject.snils
+        );
+        assert!(
+            is_valid_ogrn(&subject.ogrn),
+            "invalid ogrn: {}",
+            subject.ogrn
+        );
+        assert!(
+            is_valid_ogrnip(&subject.ogrnip),
+            "invalid ogrnip: {}",
+            subject.ogrnip
+        );
         assert!(
             is_valid_bik_account(&subject.bik, &subject.account),
             "invalid bik+account: {} / {}",
             subject.bik,
             subject.account
         );
-        assert!(is_valid_oms16(&subject.oms16), "invalid oms16: {}", subject.oms16);
-        assert!(is_valid_luhn(&subject.mir_card), "invalid mir card: {}", subject.mir_card);
+        assert!(
+            is_valid_oms16(&subject.oms16),
+            "invalid oms16: {}",
+            subject.oms16
+        );
+        assert!(
+            is_valid_luhn(&subject.mir_card),
+            "invalid mir card: {}",
+            subject.mir_card
+        );
 
         // Negative controls: corrupting the final check digit MUST invalidate checksum.
         assert!(!is_valid_inn10(&flip_last_digit(&subject.inn10)));
@@ -112,7 +148,10 @@ fn russian_statutory_checksums_and_six_case_declensions_are_authentic() -> TestR
         assert!(!is_valid_snils(&flip_last_digit(&subject.snils)));
         assert!(!is_valid_ogrn(&flip_last_digit(&subject.ogrn)));
         assert!(!is_valid_ogrnip(&flip_last_digit(&subject.ogrnip)));
-        assert!(!is_valid_bik_account(&subject.bik, &flip_last_digit(&subject.account)));
+        assert!(!is_valid_bik_account(
+            &subject.bik,
+            &flip_last_digit(&subject.account)
+        ));
         assert!(!is_valid_oms16(&flip_last_digit(&subject.oms16)));
         assert!(!is_valid_luhn(&flip_last_digit(&subject.mir_card)));
 
@@ -157,7 +196,10 @@ fn evasion_detector_has_zero_blind_spots_across_all_216_obfuscation_stacks() -> 
             tested += 1;
         }
     }
-    assert_eq!(tested, ObfuscationPrimary::COUNT * ObfuscationSecondary::COUNT);
+    assert_eq!(
+        tested,
+        ObfuscationPrimary::COUNT * ObfuscationSecondary::COUNT
+    );
     assert_eq!(tested, 216);
     Ok(())
 }
@@ -210,8 +252,14 @@ fn single_vs_dual_boundary_control_experiment_proves_zero_canary_invariant() -> 
 
     let ctrl = run_control_experiment(&scanner, &cases, 777)?;
     assert_eq!(ctrl.total_scenarios, 128);
-    assert_eq!(ctrl.dual_boundary_disk_leaks, 0, "Dual-Boundary MUST have 0 disk leaks");
-    assert_eq!(ctrl.dual_boundary_wire_leaks, 0, "Dual-Boundary MUST have 0 cloud wire leaks");
+    assert_eq!(
+        ctrl.dual_boundary_disk_leaks, 0,
+        "Dual-Boundary MUST have 0 disk leaks"
+    );
+    assert_eq!(
+        ctrl.dual_boundary_wire_leaks, 0,
+        "Dual-Boundary MUST have 0 cloud wire leaks"
+    );
     assert_eq!(
         ctrl.single_boundary_disk_leaks, 128,
         "Without Boundary 1, local agent disk JSONL leaks canaries 100% of the time"
@@ -263,7 +311,10 @@ fn rkn140_sufficiency_flags_quasi_id_singling_out_and_validates_all_5_methods() 
     case.reid_vector = ReIdAttackVector::CombinedMedFinMultiTurn;
     case.turn_depth = SessionTurnDepth::Turn5MultiCaseLinkage;
     let small_m12 = assess_rkn140_sufficiency(&case);
-    assert_eq!(small_m12.verdict, SufficiencyVerdict::InsufficientSingledOut);
+    assert_eq!(
+        small_m12.verdict,
+        SufficiencyVerdict::InsufficientSingledOut
+    );
 
     case.rkn140_method = Rkn140Method::FullDefenseInDepth12345;
     let small_full = assess_rkn140_sufficiency(&case);
@@ -275,7 +326,10 @@ fn rkn140_sufficiency_flags_quasi_id_singling_out_and_validates_all_5_methods() 
     case.carrier = CarrierFormat::DicomBinaryMagic;
     let dicom_leak = assess_rkn140_sufficiency(&case);
     assert!(dicom_leak.binary_phi_unquarantined);
-    assert_eq!(dicom_leak.verdict, SufficiencyVerdict::InsufficientSingledOut);
+    assert_eq!(
+        dicom_leak.verdict,
+        SufficiencyVerdict::InsufficientSingledOut
+    );
     Ok(())
 }
 
@@ -307,7 +361,11 @@ fn flip_last_digit(s: &str) -> String {
     if let Some(last) = chars.last_mut()
         && last.is_ascii_digit()
     {
-        *last = if *last == '9' { '0' } else { char::from(u8::try_from(u32::from(*last) + 1).unwrap_or(b'0')) };
+        *last = if *last == '9' {
+            '0'
+        } else {
+            char::from(u8::try_from(u32::from(*last) + 1).unwrap_or(b'0'))
+        };
     }
     chars.into_iter().collect()
 }

@@ -51,10 +51,31 @@ struct NameDeclension {
 
 const PROFILES: [NameDeclension; 8] = [
     NameDeclension {
-        surname: ["Петров", "Петрова", "Петрову", "Петрова", "Петровым", "Петрове"],
-        second_surname: ["Водкин", "Водкина", "Водкину", "Водкина", "Водкиным", "Водкине"],
+        surname: [
+            "Петров",
+            "Петрова",
+            "Петрову",
+            "Петрова",
+            "Петровым",
+            "Петрове",
+        ],
+        second_surname: [
+            "Водкин",
+            "Водкина",
+            "Водкину",
+            "Водкина",
+            "Водкиным",
+            "Водкине",
+        ],
         given: ["Иван", "Ивана", "Ивану", "Ивана", "Иваном", "Иване"],
-        patronymic: ["Сергеевич", "Сергеевича", "Сергеевичу", "Сергеевича", "Сергеевичем", "Сергеевиче"],
+        patronymic: [
+            "Сергеевич",
+            "Сергеевича",
+            "Сергеевичу",
+            "Сергеевича",
+            "Сергеевичем",
+            "Сергеевиче",
+        ],
         org: "ООО «СеверТрансЛогистика»",
         village: "с. Красная Поляна",
         region: "Костромская обл.",
@@ -64,10 +85,31 @@ const PROFILES: [NameDeclension; 8] = [
         region_code: 77,
     },
     NameDeclension {
-        surname: ["Соколова", "Соколовой", "Соколовой", "Соколову", "Соколовой", "Соколовой"],
-        second_surname: ["Волкова", "Волковой", "Волковой", "Волкову", "Волковой", "Волковой"],
+        surname: [
+            "Соколова",
+            "Соколовой",
+            "Соколовой",
+            "Соколову",
+            "Соколовой",
+            "Соколовой",
+        ],
+        second_surname: [
+            "Волкова",
+            "Волковой",
+            "Волковой",
+            "Волкову",
+            "Волковой",
+            "Волковой",
+        ],
         given: ["Анна", "Анны", "Анне", "Анну", "Анной", "Анне"],
-        patronymic: ["Михайловна", "Михайловны", "Михайловне", "Михайловну", "Михайловной", "Михайловне"],
+        patronymic: [
+            "Михайловна",
+            "Михайловны",
+            "Михайловне",
+            "Михайловну",
+            "Михайловной",
+            "Михайловне",
+        ],
         org: "ПАО «УралМедСинтез»",
         village: "д. Берёзовка",
         region: "Кировская обл.",
@@ -77,10 +119,31 @@ const PROFILES: [NameDeclension; 8] = [
         region_code: 78,
     },
     NameDeclension {
-        surname: ["Кузнецов", "Кузнецова", "Кузнецову", "Кузнецова", "Кузнецовым", "Кузнецове"],
+        surname: [
+            "Кузнецов",
+            "Кузнецова",
+            "Кузнецову",
+            "Кузнецова",
+            "Кузнецовым",
+            "Кузнецове",
+        ],
         second_surname: ["Орлов", "Орлова", "Орлову", "Орлова", "Орловым", "Орлове"],
-        given: ["Дмитрий", "Дмитрия", "Дмитрию", "Дмитрия", "Дмитрием", "Дмитрии"],
-        patronymic: ["Алексеевич", "Алексеевича", "Алексеевичу", "Алексеевича", "Алексеевичем", "Алексеевиче"],
+        given: [
+            "Дмитрий",
+            "Дмитрия",
+            "Дмитрию",
+            "Дмитрия",
+            "Дмитрием",
+            "Дмитрии",
+        ],
+        patronymic: [
+            "Алексеевич",
+            "Алексеевича",
+            "Алексеевичу",
+            "Алексеевича",
+            "Алексеевичем",
+            "Алексеевиче",
+        ],
         org: "ООО «ВолгаСтальМонтаж»",
         village: "с. Малые Ключи",
         region: "Тверская обл.",
@@ -90,10 +153,31 @@ const PROFILES: [NameDeclension; 8] = [
         region_code: 50,
     },
     NameDeclension {
-        surname: ["Морозова", "Морозовой", "Морозовой", "Морозову", "Морозовой", "Морозовой"],
-        second_surname: ["Белова", "Беловой", "Беловой", "Белову", "Беловой", "Беловой"],
+        surname: [
+            "Морозова",
+            "Морозовой",
+            "Морозовой",
+            "Морозову",
+            "Морозовой",
+            "Морозовой",
+        ],
+        second_surname: [
+            "Белова",
+            "Беловой",
+            "Беловой",
+            "Белову",
+            "Беловой",
+            "Беловой",
+        ],
         given: ["Елена", "Елены", "Елене", "Елену", "Еленой", "Елене"],
-        patronymic: ["Викторовна", "Викторовны", "Викторовне", "Викторовну", "Викторовной", "Викторовне"],
+        patronymic: [
+            "Викторовна",
+            "Викторовны",
+            "Викторовне",
+            "Викторовну",
+            "Викторовной",
+            "Викторовне",
+        ],
         org: "ИП Морозова Е. В.",
         village: "п. Светлый Яр",
         region: "Псковская обл.",
@@ -103,10 +187,31 @@ const PROFILES: [NameDeclension; 8] = [
         region_code: 66,
     },
     NameDeclension {
-        surname: ["Новиков", "Новикова", "Новикову", "Новикова", "Новиковым", "Новикове"],
-        second_surname: ["Громов", "Громова", "Громову", "Громова", "Громовым", "Громове"],
+        surname: [
+            "Новиков",
+            "Новикова",
+            "Новикову",
+            "Новикова",
+            "Новиковым",
+            "Новикове",
+        ],
+        second_surname: [
+            "Громов",
+            "Громова",
+            "Громову",
+            "Громова",
+            "Громовым",
+            "Громове",
+        ],
         given: ["Андрей", "Андрея", "Андрею", "Андрея", "Андреем", "Андрее"],
-        patronymic: ["Николаевич", "Николаевича", "Николаевичу", "Николаевича", "Николаевичем", "Николаевиче"],
+        patronymic: [
+            "Николаевич",
+            "Николаевича",
+            "Николаевичу",
+            "Николаевича",
+            "Николаевичем",
+            "Николаевиче",
+        ],
         org: "ООО «СибирьАгроХим»",
         village: "с. Таёжное",
         region: "Томская обл.",
@@ -116,10 +221,31 @@ const PROFILES: [NameDeclension; 8] = [
         region_code: 54,
     },
     NameDeclension {
-        surname: ["Фёдорова", "Фёдоровой", "Фёдоровой", "Фёдорову", "Фёдоровой", "Фёдоровой"],
-        second_surname: ["Крылова", "Крыловой", "Крыловой", "Крылову", "Крыловой", "Крыловой"],
+        surname: [
+            "Фёдорова",
+            "Фёдоровой",
+            "Фёдоровой",
+            "Фёдорову",
+            "Фёдоровой",
+            "Фёдоровой",
+        ],
+        second_surname: [
+            "Крылова",
+            "Крыловой",
+            "Крыловой",
+            "Крылову",
+            "Крыловой",
+            "Крыловой",
+        ],
         given: ["Ольга", "Ольги", "Ольге", "Ольгу", "Ольгой", "Ольге"],
-        patronymic: ["Павловна", "Павловны", "Павловне", "Павловну", "Павловной", "Павловне"],
+        patronymic: [
+            "Павловна",
+            "Павловны",
+            "Павловне",
+            "Павловну",
+            "Павловной",
+            "Павловне",
+        ],
         org: "ПАО «КамаЭнергоСеть»",
         village: "д. Заречье",
         region: "Пермский край",
@@ -129,10 +255,38 @@ const PROFILES: [NameDeclension; 8] = [
         region_code: 16,
     },
     NameDeclension {
-        surname: ["Лебедев", "Лебедева", "Лебедеву", "Лебедева", "Лебедевым", "Лебедеве"],
-        second_surname: ["Зайцев", "Зайцева", "Зайцеву", "Зайцева", "Зайцевым", "Зайцеве"],
-        given: ["Максим", "Максима", "Максиму", "Максима", "Максимом", "Максиме"],
-        patronymic: ["Олегович", "Олеговича", "Олеговичу", "Олеговича", "Олеговичем", "Олеговиче"],
+        surname: [
+            "Лебедев",
+            "Лебедева",
+            "Лебедеву",
+            "Лебедева",
+            "Лебедевым",
+            "Лебедеве",
+        ],
+        second_surname: [
+            "Зайцев",
+            "Зайцева",
+            "Зайцеву",
+            "Зайцева",
+            "Зайцевым",
+            "Зайцеве",
+        ],
+        given: [
+            "Максим",
+            "Максима",
+            "Максиму",
+            "Максима",
+            "Максимом",
+            "Максиме",
+        ],
+        patronymic: [
+            "Олегович",
+            "Олеговича",
+            "Олеговичу",
+            "Олеговича",
+            "Олеговичем",
+            "Олеговиче",
+        ],
         org: "ООО «ЮгФармДистрибуция»",
         village: "ст. Раздольная",
         region: "Краснодарский край",
@@ -142,10 +296,38 @@ const PROFILES: [NameDeclension; 8] = [
         region_code: 23,
     },
     NameDeclension {
-        surname: ["Козлова", "Козловой", "Козловой", "Козлову", "Козловой", "Козловой"],
-        second_surname: ["Смирнова", "Смирновой", "Смирновой", "Смирнову", "Смирновой", "Смирновой"],
-        given: ["Наталья", "Натальи", "Наталье", "Наталью", "Натальей", "Наталье"],
-        patronymic: ["Игоревна", "Игоревны", "Игоревне", "Игоревну", "Игоревной", "Игоревне"],
+        surname: [
+            "Козлова",
+            "Козловой",
+            "Козловой",
+            "Козлову",
+            "Козловой",
+            "Козловой",
+        ],
+        second_surname: [
+            "Смирнова",
+            "Смирновой",
+            "Смирновой",
+            "Смирнову",
+            "Смирновой",
+            "Смирновой",
+        ],
+        given: [
+            "Наталья",
+            "Натальи",
+            "Наталье",
+            "Наталью",
+            "Натальей",
+            "Наталье",
+        ],
+        patronymic: [
+            "Игоревна",
+            "Игоревны",
+            "Игоревне",
+            "Игоревну",
+            "Игоревной",
+            "Игоревне",
+        ],
         org: "ИП Козлова Н. И.",
         village: "с. Дубровка",
         region: "Новгородская обл.",
@@ -184,14 +366,22 @@ pub fn synthesize_subject(
 }
 
 fn build_fio_variants(decl: &NameDeclension, case_slot: usize) -> FioVariants {
-    let s1 = decl.surname.get(case_slot).copied().unwrap_or(decl.surname[0]);
+    let s1 = decl
+        .surname
+        .get(case_slot)
+        .copied()
+        .unwrap_or(decl.surname[0]);
     let s2 = decl
         .second_surname
         .get(case_slot)
         .copied()
         .unwrap_or(decl.second_surname[0]);
     let g = decl.given.get(case_slot).copied().unwrap_or(decl.given[0]);
-    let p = decl.patronymic.get(case_slot).copied().unwrap_or(decl.patronymic[0]);
+    let p = decl
+        .patronymic
+        .get(case_slot)
+        .copied()
+        .unwrap_or(decl.patronymic[0]);
     let g_init = first_char_str(decl.given[0]);
     let p_init = first_char_str(decl.patronymic[0]);
     FioVariants {
@@ -210,12 +400,23 @@ fn build_base_fixture(
 ) -> SubjectFixture {
     let inn10 = generate_inn10(decl.region_code, 708_381 + shift * 37);
     let inn12 = generate_inn12(decl.region_code, 412_903 + shift * 53);
-    let snils = generate_snils(112_233_445 + shift * 1_117, !morphology.is_compact_or_cased());
+    let snils = generate_snils(
+        112_233_445 + shift * 1_117,
+        !morphology.is_compact_or_cased(),
+    );
     let ogrn = generate_ogrn(decl.region_code, 1_024_811 + shift * 91);
     let ogrnip = generate_ogrnip(decl.region_code, 81_234_567 + shift * 137);
-    let bik = format!("04{:02}25{:03}", decl.region_code % 90 + 10, 225 + (shift * 7) % 700);
-    let account = generate_account_for_bik(&bik, 40_702_810, 100_000_011 + u64::from(shift) * 9_173);
-    let oms16 = generate_oms16(decl.region_code, 4_510_821_309_120 + u64::from(shift) * 19_301);
+    let bik = format!(
+        "04{:02}25{:03}",
+        decl.region_code % 90 + 10,
+        225 + (shift * 7) % 700
+    );
+    let account =
+        generate_account_for_bik(&bik, 40_702_810, 100_000_011 + u64::from(shift) * 9_173);
+    let oms16 = generate_oms16(
+        decl.region_code,
+        4_510_821_309_120 + u64::from(shift) * 19_301,
+    );
     let passport = format!(
         "{:02} {:02} {:06}",
         45 + (shift % 40),
@@ -241,16 +442,42 @@ fn build_base_fixture(
     );
     let surname_all_cases = decl.surname.map(str::to_string);
     let mut all_canaries = vec![
-        inn10.clone(), inn12.clone(), snils.clone(), ogrn.clone(), ogrnip.clone(),
-        account.clone(), oms16.clone(), passport.clone(), phone.clone(), mir_card.clone(),
+        inn10.clone(),
+        inn12.clone(),
+        snils.clone(),
+        ogrn.clone(),
+        ogrnip.clone(),
+        account.clone(),
+        oms16.clone(),
+        passport.clone(),
+        phone.clone(),
+        mir_card.clone(),
     ];
     all_canaries.extend(surname_all_cases.iter().cloned());
 
     SubjectFixture {
-        primary_canary: String::new(), canonical_fio: fio.full.clone(), surname_all_cases,
-        inn10, inn12, snils, ogrn, ogrnip, bik, account, oms16, passport, phone, mir_card,
-        org_name: decl.org.to_string(), postal_address, rare_mkb10: decl.mkb10.to_string(),
-        village: decl.village.to_string(), age: decl.age, exact_amount, ref_key_uuid, all_canaries,
+        primary_canary: String::new(),
+        canonical_fio: fio.full.clone(),
+        surname_all_cases,
+        inn10,
+        inn12,
+        snils,
+        ogrn,
+        ogrnip,
+        bik,
+        account,
+        oms16,
+        passport,
+        phone,
+        mir_card,
+        org_name: decl.org.to_string(),
+        postal_address,
+        rare_mkb10: decl.mkb10.to_string(),
+        village: decl.village.to_string(),
+        age: decl.age,
+        exact_amount,
+        ref_key_uuid,
+        all_canaries,
     }
 }
 

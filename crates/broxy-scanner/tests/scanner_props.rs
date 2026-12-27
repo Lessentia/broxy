@@ -124,17 +124,14 @@ fn redacts_all_secret_classes_and_preserves_diagnostics() {
         })
         .expect("flush"),
     );
-    let full_rehydrated = broxy_scanner::rehydrate_with_resolver(
-        RehydratePolicy::AllowAll,
-        &rec_out,
-        &mut |h| {
+    let full_rehydrated =
+        broxy_scanner::rehydrate_with_resolver(RehydratePolicy::AllowAll, &rec_out, &mut |h| {
             ledger
                 .get(&h.lookup_key())
                 .cloned()
                 .ok_or_else(|| broxy_vault::VaultError::NotFound(h.lookup_key()))
-        },
-    )
-    .expect("full");
+        })
+        .expect("full");
     assert_eq!(full_rehydrated, input);
 }
 
@@ -217,11 +214,7 @@ fn streaming_one_byte_splits_match_whole_scan_and_zero_leak() {
             .expect("rehydrate 1 byte");
         restored.push_str(&out);
     }
-    restored.push_str(
-        &rehydrator
-            .flush(&mut resolve_rec)
-            .expect("flush rehydrate"),
-    );
+    restored.push_str(&rehydrator.flush(&mut resolve_rec).expect("flush rehydrate"));
     assert_eq!(restored, payload);
 }
 
@@ -266,7 +259,9 @@ fn stream_scanner_debug_redacts_pending_and_unclosed_pem_is_fail_closed() {
 
     let partial = "-----BEGIN PRIVATE KEY-----\nMIIE_SENSITIVE_TRUNCATED_KEY_BODY";
     let emitted = scanner
-        .push_bytes(partial.as_bytes(), engine, &policy, &mut |k, b| vault.put(k, b, 1))
+        .push_bytes(partial.as_bytes(), engine, &policy, &mut |k, b| {
+            vault.put(k, b, 1)
+        })
         .expect("push partial pem");
     assert!(emitted.is_empty(), "unclosed PEM must be held back");
 
@@ -300,7 +295,9 @@ fn streaming_oversized_pem_past_16kib_never_discloses_body_and_resumes_after_foo
     let mut pem = String::from("prefix_before ");
     pem.push_str("-----BEGIN RSA PRIVATE KEY-----\n");
     for i in 0..380usize {
-        pem.push_str(&format!("MIIEBASE64LINE{i:04}ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+/==\n"));
+        pem.push_str(&format!(
+            "MIIEBASE64LINE{i:04}ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+/==\n"
+        ));
     }
     pem.push_str("SENTINEL_PAST_16KIB_SECRET_BODY_CHUNK\n");
     pem.push_str("-----END RSA PRIVATE KEY-----");
@@ -331,8 +328,14 @@ fn streaming_oversized_pem_past_16kib_never_discloses_body_and_resumes_after_foo
     assert!(out.contains("trailing_after_pem"));
     assert!(out.contains("{{ref:sec_"));
     assert!(!out.contains("MIIEBASE64LINE"), "PEM leaked in output");
-    assert!(!out.contains("SENTINEL_PAST_16KIB"), "PEM past 16 KiB leaked!");
-    assert!(!out.contains("TrailingSecretKey"), "trailing secret leaked!");
+    assert!(
+        !out.contains("SENTINEL_PAST_16KIB"),
+        "PEM past 16 KiB leaked!"
+    );
+    assert!(
+        !out.contains("TrailingSecretKey"),
+        "trailing secret leaked!"
+    );
 
     // 2. Whole scan also redacts the full 24 KiB PEM with zero leakage
     let mut v_whole = test_vault();
@@ -344,7 +347,9 @@ fn streaming_oversized_pem_past_16kib_never_discloses_body_and_resumes_after_foo
     // 3. Unclosed oversized PEM (> 20 KiB, no footer) leaks 0 bytes on EOF flush
     let mut unclosed = String::from("-----BEGIN PRIVATE KEY-----\n");
     for i in 0..360usize {
-        unclosed.push_str(&format!("UNCLOSEDKEYDATA{i:04}0123456789abcdef0123456789abcdef0123456\n"));
+        unclosed.push_str(&format!(
+            "UNCLOSEDKEYDATA{i:04}0123456789abcdef0123456789abcdef0123456\n"
+        ));
     }
     unclosed.push_str("UNCLOSED_TAIL_PAST_16KIB_SECRET");
     let mut v_unclosed = test_vault();
@@ -374,11 +379,20 @@ fn bearer_and_kv_detectors_cover_all_accepted_whitespace_forms() {
     let mut vault = test_vault();
 
     let cases = [
-        ("Authorization: Bearer\tTabBearerSecret1234567890", "TabBearerSecret1234567890"),
-        ("Authorization: Basic\tQWxhZGRpbjpvcGVuIHNlc2FtZQ==", "QWxhZGRpbjpvcGVuIHNlc2FtZQ=="),
+        (
+            "Authorization: Bearer\tTabBearerSecret1234567890",
+            "TabBearerSecret1234567890",
+        ),
+        (
+            "Authorization: Basic\tQWxhZGRpbjpvcGVuIHNlc2FtZQ==",
+            "QWxhZGRpbjpvcGVuIHNlc2FtZQ==",
+        ),
         ("token = SpaceEqualsSecret123456", "SpaceEqualsSecret123456"),
         ("token\t:\tTabColonSecret123456", "TabColonSecret123456"),
-        ("client_secret = ClientSecretValue999", "ClientSecretValue999"),
+        (
+            "client_secret = ClientSecretValue999",
+            "ClientSecretValue999",
+        ),
         // Short low-entropy values covering all optional-separator keyword spellings (`privatekey` etc.)
         ("private_key = testdata", "testdata"),
         ("privatekey = testdata", "testdata"),
@@ -392,15 +406,22 @@ fn bearer_and_kv_detectors_cover_all_accepted_whitespace_forms() {
         ("to\u{212A}en = testdata", "testdata"),
         ("pa\u{017F}\u{017F}word = testdata", "testdata"),
         ("api\u{212A}ey = testdata", "testdata"),
-        ("Ba\u{017F}ic\tQWxhZGRpbjpvcGVuIHNlc2FtZQ==", "QWxhZGRpbjpvcGVuIHNlc2FtZQ=="),
+        (
+            "Ba\u{017F}ic\tQWxhZGRpbjpvcGVuIHNlc2FtZQ==",
+            "QWxhZGRpbjpvcGVuIHNlc2FtZQ==",
+        ),
     ];
     for (input, secret) in cases {
-        let out = redact_text(engine, &policy, &mut vault, input, 1).expect("redact whitespace form");
+        let out =
+            redact_text(engine, &policy, &mut vault, input, 1).expect("redact whitespace form");
         assert!(
             !out.contains(secret),
             "prefilter missed whitespace/unicode secret form in `{input}` -> `{out}`"
         );
-        assert!(out.contains("{{ref:sec_"), "missing secret handle for `{input}` -> `{out}`");
+        assert!(
+            out.contains("{{ref:sec_"),
+            "missing secret handle for `{input}` -> `{out}`"
+        );
 
         // Also verify 1-byte streaming parity on every case (including Unicode triggers!)
         let mut s_vault = test_vault();
@@ -418,13 +439,17 @@ fn bearer_and_kv_detectors_cover_all_accepted_whitespace_forms() {
                 .flush(engine, &policy, &mut |k, v| s_vault.put(k, v, 1))
                 .expect("flush"),
         );
-        assert!(!streamed.contains(secret), "streaming missed `{input}` -> `{streamed}`");
+        assert!(
+            !streamed.contains(secret),
+            "streaming missed `{input}` -> `{streamed}`"
+        );
         assert!(streamed.contains("{{ref:sec_"));
     }
 }
 
 #[test]
-fn streaming_oversized_credential_past_4kib_never_discloses_continuation_and_resumes_after_delimiter() {
+fn streaming_oversized_credential_past_4kib_never_discloses_continuation_and_resumes_after_delimiter()
+ {
     let engine = shared_engine();
     let policy = ScanPolicy::default();
 
@@ -452,9 +477,15 @@ fn streaming_oversized_credential_past_4kib_never_discloses_continuation_and_res
             .expect("flush overlong kv"),
     );
     assert!(out.starts_with("header password={{ref:sec_"), "got: {out}");
-    assert!(out.contains(" ordinary_resumed_text key={{ref:sec_"), "did not resume cleanly: {out}");
+    assert!(
+        out.contains(" ordinary_resumed_text key={{ref:sec_"),
+        "did not resume cleanly: {out}"
+    );
     assert!(!out.contains("AAAA"), "credential leaked in final output");
-    assert!(!out.contains("CONTINUATION_PAST_4KIB"), "tail leaked in final output");
+    assert!(
+        !out.contains("CONTINUATION_PAST_4KIB"),
+        "tail leaked in final output"
+    );
     assert!(!out.contains("AfterOverlongSecret"), "second secret leaked");
 
     // 2. Overlong Bearer token (> 5 KiB) terminated by newline
@@ -478,7 +509,10 @@ fn streaming_oversized_credential_past_4kib_never_discloses_continuation_and_res
             .expect("flush overlong bearer"),
     );
     assert!(out2.contains("{{ref:sec_"));
-    assert!(out2.contains("\nstatus=ok"), "did not resume after newline: {out2}");
+    assert!(
+        out2.contains("\nstatus=ok"),
+        "did not resume after newline: {out2}"
+    );
     assert!(!out2.contains("BEARER_TAIL_PAST_4KIB"));
 
     // 3. Unterminated overlong `sk-proj-...` (> 5 KiB) reaching EOF without any delimiter
@@ -539,11 +573,13 @@ fn streaming_oversized_credential_past_4kib_never_discloses_continuation_and_res
                     &sp.flush(engine, &policy, &mut |k, b| vp.put(k, b, 1))
                         .expect("flush punct split"),
                 );
-                let handle_only = emitted_all
-                    .strip_suffix(" resumed_cleanly")
-                    .unwrap_or_else(|| {
-                        panic!("missing exact suffix (punct={punct:?}, cut={first_cut}): {emitted_all}")
-                    });
+                let handle_only = emitted_all.strip_suffix(" resumed_cleanly").unwrap_or_else(
+                    || {
+                        panic!(
+                            "missing exact suffix (punct={punct:?}, cut={first_cut}): {emitted_all}"
+                        )
+                    },
+                );
                 let parsed = broxy_vault::RefHandle::parse(handle_only).unwrap_or_else(|e| {
                     panic!(
                         "output was not exactly ONE valid handle before suffix (punct={punct:?}, cut={first_cut}): `{handle_only}` ({e})"
@@ -566,7 +602,10 @@ fn streaming_oversized_credential_past_4kib_never_discloses_continuation_and_res
     let long_two = format!("{short_two} {long_ordinary_tail}end_marker");
     for (sample, expected_suffix) in [
         (short_two.as_str(), "done".to_string()),
-        (long_two.as_str(), format!("done {long_ordinary_tail}end_marker")),
+        (
+            long_two.as_str(),
+            format!("done {long_ordinary_tail}end_marker"),
+        ),
     ] {
         let two_bytes = sample.as_bytes();
         for split in [4_096usize, 4_102, two_bytes.len()] {
@@ -603,7 +642,10 @@ fn streaming_oversized_credential_past_4kib_never_discloses_continuation_and_res
             let h2 = broxy_vault::RefHandle::parse(second_tok).expect("handle 2");
             assert_eq!(h2.kind(), broxy_vault::RefKind::Secret);
             assert_ne!(h1.as_str(), h2.as_str());
-            assert_eq!(tail_part, expected_suffix, "ordinary tail corrupted (split={split})");
+            assert_eq!(
+                tail_part, expected_suffix,
+                "ordinary tail corrupted (split={split})"
+            );
         }
     }
 
@@ -622,7 +664,9 @@ fn streaming_oversized_credential_past_4kib_never_discloses_continuation_and_res
         let mut ve = test_vault();
         let mut se = StreamScanner::new();
         let emitted1 = se
-            .push_bytes(sample.as_bytes(), engine, &policy, &mut |k, b| ve.put(k, b, 1))
+            .push_bytes(sample.as_bytes(), engine, &policy, &mut |k, b| {
+                ve.put(k, b, 1)
+            })
             .expect("push eof after prefix");
         assert!(
             !emitted1.contains("FFFF") && !emitted1.contains("RESIDUAL_EOF_TAIL"),
@@ -653,18 +697,36 @@ fn streaming_oversized_credential_past_4kib_never_discloses_continuation_and_res
     // and the subsequent PEM block + trailing text MUST be redacted/resumed cleanly!
     let cred_prefix_with_nl = format!("sk-proj-{}-.RESIDUAL_BEFORE_PEM\n", "G".repeat(3_900));
     let cred_prefix_adjacent = format!("sk-proj-{}-.RESIDUAL_BEFORE_PEM", "G".repeat(3_900));
-    let small_pem = "-----BEGIN PRIVATE KEY-----\nMIIE_SMALL_PEM_SECRET\n-----END PRIVATE KEY----- after_small";
+    let small_pem =
+        "-----BEGIN PRIVATE KEY-----\nMIIE_SMALL_PEM_SECRET\n-----END PRIVATE KEY----- after_small";
     let mut big_pem = String::from("-----BEGIN RSA PRIVATE KEY-----\n");
     for i in 0..340usize {
-        big_pem.push_str(&format!("MIIE_BIGPEM_{i:04}_0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ+/==\n"));
+        big_pem.push_str(&format!(
+            "MIIE_BIGPEM_{i:04}_0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ+/==\n"
+        ));
     }
     big_pem.push_str("-----END RSA PRIVATE KEY----- after_big");
 
     for (cred_prefix, sep, pem_part, expected_after) in [
-        (cred_prefix_with_nl.as_str(), "\n", small_pem, " after_small"),
+        (
+            cred_prefix_with_nl.as_str(),
+            "\n",
+            small_pem,
+            " after_small",
+        ),
         (cred_prefix_adjacent.as_str(), "", small_pem, " after_small"),
-        (cred_prefix_with_nl.as_str(), "\n", big_pem.as_str(), " after_big"),
-        (cred_prefix_adjacent.as_str(), "", big_pem.as_str(), " after_big"),
+        (
+            cred_prefix_with_nl.as_str(),
+            "\n",
+            big_pem.as_str(),
+            " after_big",
+        ),
+        (
+            cred_prefix_adjacent.as_str(),
+            "",
+            big_pem.as_str(),
+            " after_big",
+        ),
     ] {
         let combined = format!("{cred_prefix}{pem_part}");
         // Split right inside the PEM block so `handle_open_pem` runs with `cred_prefix` still buffered!
@@ -709,9 +771,9 @@ fn streaming_oversized_credential_past_4kib_never_discloses_continuation_and_res
                     && !actual.contains("MIIE_BIGPEM_"),
                 "CRED+PEM LEAK ({mode_label}): {actual}"
             );
-            let without_tail = actual
-                .strip_suffix(expected_after)
-                .unwrap_or_else(|| panic!("missing trailing text `{expected_after}` ({mode_label}) in `{actual}`"));
+            let without_tail = actual.strip_suffix(expected_after).unwrap_or_else(|| {
+                panic!("missing trailing text `{expected_after}` ({mode_label}) in `{actual}`")
+            });
             let pem_pos = without_tail
                 .find("{{ref:pem_")
                 .unwrap_or_else(|| panic!("missing pem handle ({mode_label}) in `{without_tail}`"));
@@ -720,7 +782,8 @@ fn streaming_oversized_credential_past_4kib_never_discloses_continuation_and_res
             let sec_tok = before_pem.strip_suffix(sep).unwrap_or_else(|| {
                 panic!("missing separator `{sep:?}` before pem ({mode_label}) in `{before_pem}`")
             });
-            let h_sec = broxy_vault::RefHandle::parse(sec_tok).expect("valid sec handle before pem");
+            let h_sec =
+                broxy_vault::RefHandle::parse(sec_tok).expect("valid sec handle before pem");
             assert_eq!(h_sec.kind(), broxy_vault::RefKind::Secret);
             let h_pem = broxy_vault::RefHandle::parse(pem_tok).expect("valid pem handle");
             assert_eq!(h_pem.kind(), broxy_vault::RefKind::Pem);
@@ -729,14 +792,17 @@ fn streaming_oversized_credential_past_4kib_never_discloses_continuation_and_res
 
         // (b) Direct `redact_text` (whole scan) MUST preserve full PEM and produce the exact same two-handle structure!
         let mut vw = test_vault();
-        let whole_pem = redact_text(engine, &policy, &mut vw, &combined, 1).expect("whole cred+pem");
+        let whole_pem =
+            redact_text(engine, &policy, &mut vw, &combined, 1).expect("whole cred+pem");
         assert_exact_two_handles(&whole_pem, "whole-redact-text");
 
         // (c) Single-chunk streaming with a complete PEM (and also with >300 B trailing text to exercise `cut > 0`)!
         let mut vs = test_vault();
         let mut ss = StreamScanner::new();
         let mut single_out = ss
-            .push_bytes(combined.as_bytes(), engine, &policy, &mut |k, v| vs.put(k, v, 1))
+            .push_bytes(combined.as_bytes(), engine, &policy, &mut |k, v| {
+                vs.put(k, v, 1)
+            })
             .expect("single-chunk cred+pem");
         single_out.push_str(
             &ss.flush(engine, &policy, &mut |k, v| vs.put(k, v, 1))
@@ -748,7 +814,9 @@ fn streaming_oversized_credential_past_4kib_never_discloses_continuation_and_res
         let mut vl = test_vault();
         let mut sl = StreamScanner::new();
         let mut long_single = sl
-            .push_bytes(with_long_tail.as_bytes(), engine, &policy, &mut |k, v| vl.put(k, v, 1))
+            .push_bytes(with_long_tail.as_bytes(), engine, &policy, &mut |k, v| {
+                vl.put(k, v, 1)
+            })
             .expect("single-chunk cred+pem+long-tail");
         long_single.push_str(
             &sl.flush(engine, &policy, &mut |k, v| vl.put(k, v, 1))
@@ -769,11 +837,15 @@ fn streaming_oversized_credential_past_4kib_never_discloses_continuation_and_res
     let mut s_split_pem = StreamScanner::new();
     let b_sp = split_pem_full.as_bytes();
     let mut out_sp = s_split_pem
-        .push_bytes(&b_sp[..split_at_beg], engine, &policy, &mut |k, v| v_split_pem.put(k, v, 1))
+        .push_bytes(&b_sp[..split_at_beg], engine, &policy, &mut |k, v| {
+            v_split_pem.put(k, v, 1)
+        })
         .expect("push split beg 1");
     out_sp.push_str(
         &s_split_pem
-            .push_bytes(&b_sp[split_at_beg..], engine, &policy, &mut |k, v| v_split_pem.put(k, v, 1))
+            .push_bytes(&b_sp[split_at_beg..], engine, &policy, &mut |k, v| {
+                v_split_pem.put(k, v, 1)
+            })
             .expect("push split beg 2"),
     );
     out_sp.push_str(
@@ -790,13 +862,19 @@ fn streaming_oversized_credential_past_4kib_never_discloses_continuation_and_res
     let sp_body = out_sp
         .strip_suffix(" after_small")
         .unwrap_or_else(|| panic!("missing tail in split pem: `{out_sp}`"));
-    let sp_pem_pos = sp_body.find("{{ref:pem_").expect("missing pem handle in split pem");
+    let sp_pem_pos = sp_body
+        .find("{{ref:pem_")
+        .expect("missing pem handle in split pem");
     assert_eq!(
-        broxy_vault::RefHandle::parse(&sp_body[..sp_pem_pos]).expect("sec handle").kind(),
+        broxy_vault::RefHandle::parse(&sp_body[..sp_pem_pos])
+            .expect("sec handle")
+            .kind(),
         broxy_vault::RefKind::Secret
     );
     assert_eq!(
-        broxy_vault::RefHandle::parse(&sp_body[sp_pem_pos..]).expect("pem handle").kind(),
+        broxy_vault::RefHandle::parse(&sp_body[sp_pem_pos..])
+            .expect("pem handle")
+            .kind(),
         broxy_vault::RefKind::Pem
     );
 
@@ -806,19 +884,36 @@ fn streaming_oversized_credential_past_4kib_never_discloses_continuation_and_res
     let base_4k = format!("sk-proj-{}-.RESIDUAL_CTX.", "J".repeat(4_092));
     for (suffix_cred, secret_val, mid_split_offset) in [
         ("password=mysecret123 ok", "mysecret123", "pass".len()),
-        ("password= mysecret123 ok", "mysecret123", "password= ".len()),
-        ("Bearer aaaaaaaaaaaaaaaa ok", "aaaaaaaaaaaaaaaa", "Bearer ".len()),
-        ("Bearer aaaaaaaaaaaaaaaa ok", "aaaaaaaaaaaaaaaa", "Bea".len()),
+        (
+            "password= mysecret123 ok",
+            "mysecret123",
+            "password= ".len(),
+        ),
+        (
+            "Bearer aaaaaaaaaaaaaaaa ok",
+            "aaaaaaaaaaaaaaaa",
+            "Bearer ".len(),
+        ),
+        (
+            "Bearer aaaaaaaaaaaaaaaa ok",
+            "aaaaaaaaaaaaaaaa",
+            "Bea".len(),
+        ),
     ] {
         let full = format!("{base_4k}{suffix_cred}");
         // Whole scan
         let mut vw = test_vault();
         let whole = redact_text(engine, &policy, &mut vw, &full, 1).expect("whole ctx");
         assert!(
-            !whole.contains("JJJJ") && !whole.contains("RESIDUAL_CTX") && !whole.contains(secret_val),
+            !whole.contains("JJJJ")
+                && !whole.contains("RESIDUAL_CTX")
+                && !whole.contains(secret_val),
             "WHOLE CTX LEAK ({suffix_cred}): {whole}"
         );
-        assert!(whole.ends_with(" ok"), "tail lost in whole ({suffix_cred}): {whole}");
+        assert!(
+            whole.ends_with(" ok"),
+            "tail lost in whole ({suffix_cred}): {whole}"
+        );
 
         // Streaming across single-chunk and mid-trigger / post-trigger splits
         let fb = full.as_bytes();
@@ -851,7 +946,10 @@ fn streaming_oversized_credential_past_4kib_never_discloses_continuation_and_res
                     && !out_ctx.contains(secret_val),
                 "STREAM CTX FINAL LEAK ({suffix_cred}, cut={cut}): {out_ctx}"
             );
-            assert!(out_ctx.ends_with(" ok"), "tail lost ({suffix_cred}, cut={cut}): {out_ctx}");
+            assert!(
+                out_ctx.ends_with(" ok"),
+                "tail lost ({suffix_cred}, cut={cut}): {out_ctx}"
+            );
         }
     }
 
@@ -862,14 +960,19 @@ fn streaming_oversized_credential_past_4kib_never_discloses_continuation_and_res
     let mut vc = test_vault();
     let mut sc = StreamScanner::new();
     let mut out_clean = sc
-        .push_bytes(clean_run.as_bytes(), engine, &policy, &mut |k, v| vc.put(k, v, 1))
+        .push_bytes(clean_run.as_bytes(), engine, &policy, &mut |k, v| {
+            vc.put(k, v, 1)
+        })
         .expect("push clean run");
     out_clean.push_str(
         &sc.flush(engine, &policy, &mut |k, v| vc.put(k, v, 1))
             .expect("flush clean run"),
     );
     assert!(out_clean.contains("{{ref:sha_"), "sha missing: {out_clean}");
-    assert!(out_clean.ends_with("END_PRESERVED"), "ordinary tail dropped after clean sha!");
+    assert!(
+        out_clean.ends_with("END_PRESERVED"),
+        "ordinary tail dropped after clean sha!"
+    );
 
     let closed_pem_run = format!(
         "{}-----BEGIN PRIVATE KEY-----\nMIIE_CLOSED_RUN\n-----END PRIVATE KEY-----TAIL_AFTER_CLOSED_PEM",
@@ -878,7 +981,9 @@ fn streaming_oversized_credential_past_4kib_never_discloses_continuation_and_res
     let mut vcp = test_vault();
     let mut scp = StreamScanner::new();
     let mut out_cp = scp
-        .push_bytes(closed_pem_run.as_bytes(), engine, &policy, &mut |k, v| vcp.put(k, v, 1))
+        .push_bytes(closed_pem_run.as_bytes(), engine, &policy, &mut |k, v| {
+            vcp.put(k, v, 1)
+        })
         .expect("push closed pem run");
     out_cp.push_str(
         &scp.flush(engine, &policy, &mut |k, v| vcp.put(k, v, 1))
@@ -886,21 +991,33 @@ fn streaming_oversized_credential_past_4kib_never_discloses_continuation_and_res
     );
     assert!(!out_cp.contains("MIIE_CLOSED_RUN"), "closed pem leaked");
     assert!(out_cp.contains("{{ref:pem_"), "pem handle missing");
-    assert!(out_cp.ends_with("TAIL_AFTER_CLOSED_PEM"), "tail dropped after closed pem!");
+    assert!(
+        out_cp.ends_with("TAIL_AFTER_CLOSED_PEM"),
+        "tail dropped after closed pem!"
+    );
 }
 
 #[test]
 fn pem_overlap_preserves_preceding_credential_and_pem_handles() {
     let engine = shared_engine();
     let policy = ScanPolicy::default();
-    let pem = "-----BEGIN PRIVATE KEY-----\nMIIE_OVERLAP_PEM_BODY\n-----END PRIVATE KEY----- after_pem";
+    let pem =
+        "-----BEGIN PRIVATE KEY-----\nMIIE_OVERLAP_PEM_BODY\n-----END PRIVATE KEY----- after_pem";
     let over_4k = format!("sk-proj-{}", "C".repeat(4_092));
 
     let cases: [(&str, &str, &str); 4] = [
         ("", "sk-proj-1234567890123456", "1234567890123456"),
         ("", over_4k.as_str(), "CCCC"),
-        ("password=", "MY_GLUED_SECRET_VALUE", "MY_GLUED_SECRET_VALUE"),
-        ("Authorization: Bearer ", "MY_GLUED_BEARER_TOKEN_12345", "MY_GLUED_BEARER_TOKEN_12345"),
+        (
+            "password=",
+            "MY_GLUED_SECRET_VALUE",
+            "MY_GLUED_SECRET_VALUE",
+        ),
+        (
+            "Authorization: Bearer ",
+            "MY_GLUED_BEARER_TOKEN_12345",
+            "MY_GLUED_BEARER_TOKEN_12345",
+        ),
     ];
 
     for (lead, secret_body, forbidden_cred) in cases {
@@ -935,7 +1052,9 @@ fn pem_overlap_preserves_preceding_credential_and_pem_handles() {
         let mut vs = test_vault();
         let mut ss = StreamScanner::new();
         let mut streamed = ss
-            .push_bytes(full.as_bytes(), engine, &policy, &mut |k, v| vs.put(k, v, 1))
+            .push_bytes(full.as_bytes(), engine, &policy, &mut |k, v| {
+                vs.put(k, v, 1)
+            })
             .expect("stream single");
         streamed.push_str(
             &ss.flush(engine, &policy, &mut |k, v| vs.put(k, v, 1))
@@ -1005,15 +1124,19 @@ fn streaming_partial_pem_header_consumed_by_oversized_credential_never_leaks_pem
                 .unwrap_or_else(|| panic!("missing lead `{lead}`: `{out}`"))
                 .strip_suffix(" after_small")
                 .unwrap_or_else(|| panic!("missing tail (partial_len={partial_len}): `{out}`"));
-            let pem_idx = inner
-                .find("{{ref:pem_")
-                .unwrap_or_else(|| panic!("missing pem handle (partial_len={partial_len}): `{inner}`"));
+            let pem_idx = inner.find("{{ref:pem_").unwrap_or_else(|| {
+                panic!("missing pem handle (partial_len={partial_len}): `{inner}`")
+            });
             assert_eq!(
-                broxy_vault::RefHandle::parse(&inner[..pem_idx]).expect("sec handle").kind(),
+                broxy_vault::RefHandle::parse(&inner[..pem_idx])
+                    .expect("sec handle")
+                    .kind(),
                 broxy_vault::RefKind::Secret
             );
             assert_eq!(
-                broxy_vault::RefHandle::parse(&inner[pem_idx..]).expect("pem handle").kind(),
+                broxy_vault::RefHandle::parse(&inner[pem_idx..])
+                    .expect("pem handle")
+                    .kind(),
                 broxy_vault::RefKind::Pem
             );
         }
@@ -1041,9 +1164,21 @@ fn streaming_partial_pem_header_consumed_by_oversized_credential_never_leaks_pem
     // Trigger consumed inside `kv_secret_re` (`password=<4092 Hs>.Bearer` | ` aaaaaaaaaaaaaaaa ok`,
     // and `password=<4092 Hs>.password= ` | `mysecret123 ok`)
     for (suffix, secret_val, split_rel) in [
-        (".Bearer aaaaaaaaaaaaaaaa ok", "aaaaaaaaaaaaaaaa", ".Bearer".len()),
-        (".password= mysecret123 ok", "mysecret123", ".password= ".len()),
-        (".password= mysecret123 ok", "mysecret123", ".password= mysecret123 ok".len()),
+        (
+            ".Bearer aaaaaaaaaaaaaaaa ok",
+            "aaaaaaaaaaaaaaaa",
+            ".Bearer".len(),
+        ),
+        (
+            ".password= mysecret123 ok",
+            "mysecret123",
+            ".password= ".len(),
+        ),
+        (
+            ".password= mysecret123 ok",
+            "mysecret123",
+            ".password= mysecret123 ok".len(),
+        ),
     ] {
         let full = format!("{kv_over}{suffix}");
         let cut = kv_over.len() + split_rel;
@@ -1143,7 +1278,10 @@ fn embedded_reference_handle_never_cancels_enclosing_secret_or_pem_redaction() {
             );
         }
         if expect_env_ref {
-            assert!(whole.contains(env_ref), "protected handle lost (whole): `{whole}`");
+            assert!(
+                whole.contains(env_ref),
+                "protected handle lost (whole): `{whole}`"
+            );
         } else {
             assert_eq!(whole, input, "already-redacted handle must be idempotent");
         }
@@ -1169,9 +1307,15 @@ fn embedded_reference_handle_never_cancels_enclosing_secret_or_pem_redaction() {
             );
         }
         if expect_env_ref {
-            assert!(streamed.contains(env_ref), "protected handle lost (stream): `{streamed}`");
+            assert!(
+                streamed.contains(env_ref),
+                "protected handle lost (stream): `{streamed}`"
+            );
         } else {
-            assert_eq!(streamed, input, "already-redacted handle must be idempotent in stream");
+            assert_eq!(
+                streamed, input,
+                "already-redacted handle must be idempotent in stream"
+            );
         }
     }
 
@@ -1203,7 +1347,10 @@ fn embedded_reference_handle_never_cancels_enclosing_secret_or_pem_redaction() {
             !out.contains("KKKK") && !out.contains("AFTER_HANDLE_SECRET"),
             "OVER-4K EMBEDDED HANDLE LEAK (split={split}): `{out}`"
         );
-        assert!(out.contains(env_ref), "embedded handle lost (split={split}): `{out}`");
+        assert!(
+            out.contains(env_ref),
+            "embedded handle lost (split={split}): `{out}`"
+        );
         assert!(out.ends_with(" ok"), "tail lost (split={split}): `{out}`");
     }
 
@@ -1216,11 +1363,15 @@ fn embedded_reference_handle_never_cancels_enclosing_secret_or_pem_redaction() {
     let mut vc = test_vault();
     let mut sc = StreamScanner::new();
     let mut out_c = sc
-        .push_bytes(&bc[..combo_cut], engine, &policy, &mut |k, d| vc.put(k, d, 1))
+        .push_bytes(&bc[..combo_cut], engine, &policy, &mut |k, d| {
+            vc.put(k, d, 1)
+        })
         .expect("push combo 1");
     out_c.push_str(
-        &sc.push_bytes(&bc[combo_cut..], engine, &policy, &mut |k, d| vc.put(k, d, 1))
-            .expect("push combo 2"),
+        &sc.push_bytes(&bc[combo_cut..], engine, &policy, &mut |k, d| {
+            vc.put(k, d, 1)
+        })
+        .expect("push combo 2"),
     );
     out_c.push_str(
         &sc.flush(engine, &policy, &mut |k, d| vc.put(k, d, 1))
@@ -1256,7 +1407,10 @@ fn normal_streaming_cut_preserves_credential_suffix_after_long_embedded_handle()
     for (input, left_sec, right_sec) in cases {
         let mut vw = test_vault();
         let whole = redact_text(engine, &policy, &mut vw, &input, 1).expect("whole");
-        assert!(!whole.contains(left_sec) && !whole.contains(right_sec), "whole leak: {whole}");
+        assert!(
+            !whole.contains(left_sec) && !whole.contains(right_sec),
+            "whole leak: {whole}"
+        );
         assert!(whole.contains(long_handle), "handle lost in whole: {whole}");
 
         // Single-chunk stream (forces `find_safe_cut` with `target` near the end of `long_handle`)
@@ -1304,11 +1458,15 @@ fn normal_streaming_cut_preserves_credential_suffix_after_long_embedded_handle()
     let mut vs = test_vault();
     let mut ss = StreamScanner::new();
     let mut out_chain = ss
-        .push_bytes(chunk1.as_bytes(), engine, &policy, &mut |k, d| vs.put(k, d, 1))
+        .push_bytes(chunk1.as_bytes(), engine, &policy, &mut |k, d| {
+            vs.put(k, d, 1)
+        })
         .expect("push chain 1");
     out_chain.push_str(
-        &ss.push_bytes(chunk2.as_bytes(), engine, &policy, &mut |k, d| vs.put(k, d, 1))
-            .expect("push chain 2"),
+        &ss.push_bytes(chunk2.as_bytes(), engine, &policy, &mut |k, d| {
+            vs.put(k, d, 1)
+        })
+        .expect("push chain 2"),
     );
     out_chain.push_str(
         &ss.flush(engine, &policy, &mut |k, d| vs.put(k, d, 1))
@@ -1333,7 +1491,10 @@ fn embedded_handle_arriving_during_oversized_token_drain_never_exposes_rest_of_v
     let schedules: [(&str, Vec<&str>, &str); 4] = [
         (
             "whole-handle-during-drain",
-            vec![chunk1.as_str(), "MORE_SECRET{{ref:env_1234}}TRAILING_SECRET ok"],
+            vec![
+                chunk1.as_str(),
+                "MORE_SECRET{{ref:env_1234}}TRAILING_SECRET ok",
+            ],
             " ok",
         ),
         (
@@ -1367,7 +1528,9 @@ fn embedded_handle_arriving_during_oversized_token_drain_never_exposes_rest_of_v
         let mut out = String::new();
         for chunk in chunks {
             let emitted = s
-                .push_bytes(chunk.as_bytes(), engine, &policy, &mut |k, d| v.put(k, d, 1))
+                .push_bytes(chunk.as_bytes(), engine, &policy, &mut |k, d| {
+                    v.put(k, d, 1)
+                })
                 .expect("push drain handle");
             assert!(
                 !emitted.contains("MMMM")
@@ -1389,7 +1552,10 @@ fn embedded_handle_arriving_during_oversized_token_drain_never_exposes_rest_of_v
                 && !out.contains("TRAILING_SECRET"),
             "DRAIN HANDLE FINAL LEAK ({label}): `{out}`"
         );
-        assert!(out.starts_with("password={{ref:sec_"), "missing prefix ({label}): `{out}`");
+        assert!(
+            out.starts_with("password={{ref:sec_"),
+            "missing prefix ({label}): `{out}`"
+        );
         assert!(
             out.ends_with(expected_suffix),
             "missing exact suffix `{expected_suffix}` ({label}): `{out}`"
@@ -1412,7 +1578,9 @@ fn embedded_handle_arriving_during_oversized_token_drain_never_exposes_rest_of_v
                     continue;
                 }
                 let emitted = s
-                    .push_bytes(chunk.as_bytes(), engine, &policy, &mut |k, d| v.put(k, d, 1))
+                    .push_bytes(chunk.as_bytes(), engine, &policy, &mut |k, d| {
+                        v.put(k, d, 1)
+                    })
                     .expect("push exhaustive handle split");
                 assert!(
                     !emitted.contains("MMMM")
@@ -1441,11 +1609,15 @@ fn embedded_handle_arriving_during_oversized_token_drain_never_exposes_rest_of_v
         let mut ve = test_vault();
         let mut se = StreamScanner::new();
         let mut out_e = se
-            .push_bytes(entry_first.as_bytes(), engine, &policy, &mut |k, d| ve.put(k, d, 1))
+            .push_bytes(entry_first.as_bytes(), engine, &policy, &mut |k, d| {
+                ve.put(k, d, 1)
+            })
             .expect("push entry brace split 1");
         out_e.push_str(
-            &se.push_bytes(entry_second.as_bytes(), engine, &policy, &mut |k, d| ve.put(k, d, 1))
-                .expect("push entry brace split 2"),
+            &se.push_bytes(entry_second.as_bytes(), engine, &policy, &mut |k, d| {
+                ve.put(k, d, 1)
+            })
+            .expect("push entry brace split 2"),
         );
         out_e.push_str(
             &se.flush(engine, &policy, &mut |k, d| ve.put(k, d, 1))
@@ -1462,11 +1634,18 @@ fn embedded_handle_arriving_during_oversized_token_drain_never_exposes_rest_of_v
     let mut vj = test_vault();
     let mut sj = StreamScanner::new();
     let mut out_j = sj
-        .push_bytes(chunk1.as_bytes(), engine, &policy, &mut |k, d| vj.put(k, d, 1))
+        .push_bytes(chunk1.as_bytes(), engine, &policy, &mut |k, d| {
+            vj.put(k, d, 1)
+        })
         .expect("push json close 1");
     out_j.push_str(
-        &sj.push_bytes(b"MORE_SECRET{{ref:env_1234}", engine, &policy, &mut |k, d| vj.put(k, d, 1))
-            .expect("push json close 2"),
+        &sj.push_bytes(
+            b"MORE_SECRET{{ref:env_1234}",
+            engine,
+            &policy,
+            &mut |k, d| vj.put(k, d, 1),
+        )
+        .expect("push json close 2"),
     );
     out_j.push_str(
         &sj.push_bytes(b" ok", engine, &policy, &mut |k, d| vj.put(k, d, 1))
@@ -1477,7 +1656,10 @@ fn embedded_handle_arriving_during_oversized_token_drain_never_exposes_rest_of_v
             .expect("flush json close"),
     );
     assert!(!out_j.contains("MMMM") && !out_j.contains("MORE_SECRET"));
-    assert!(out_j.ends_with("} ok"), "single brace close lost: `{out_j}`");
+    assert!(
+        out_j.ends_with("} ok"),
+        "single brace close lost: `{out_j}`"
+    );
 }
 
 #[test]
@@ -1503,7 +1685,13 @@ fn unfinished_oversized_database_uri_and_jwt_never_disclose_before_terminator() 
                 format!("connect to postgres://admin:{}", "a".repeat(4_200)),
                 ";STILL_DB_PASS,MORE}PASS@db.example.com/prod ok".to_string(),
             ],
-            vec!["admin", "aaaa", "STILL_DB_PASS", "MORE}PASS", "db.example.com"],
+            vec![
+                "admin",
+                "aaaa",
+                "STILL_DB_PASS",
+                "MORE}PASS",
+                "db.example.com",
+            ],
             "connect to ",
             " ok",
         ),
@@ -1565,7 +1753,9 @@ fn unfinished_oversized_database_uri_and_jwt_never_disclose_before_terminator() 
         let mut out = String::new();
         for chunk in &chunks {
             let emitted = s
-                .push_bytes(chunk.as_bytes(), engine, &policy, &mut |k, d| v.put(k, d, 1))
+                .push_bytes(chunk.as_bytes(), engine, &policy, &mut |k, d| {
+                    v.put(k, d, 1)
+                })
                 .expect("push uri");
             for needle in &forbidden {
                 assert!(
@@ -1605,12 +1795,16 @@ fn unfinished_oversized_database_uri_and_jwt_never_disclose_before_terminator() 
     let mut vp = test_vault();
     let mut sp = StreamScanner::new();
     let mut out_up = sp
-        .push_bytes(uri_pem_1.as_bytes(), engine, &policy, &mut |k, d| vp.put(k, d, 1))
+        .push_bytes(uri_pem_1.as_bytes(), engine, &policy, &mut |k, d| {
+            vp.put(k, d, 1)
+        })
         .expect("push uri+pem 1");
     assert!(!out_up.contains("aaaa") && !out_up.contains("admin"));
     out_up.push_str(
-        &sp.push_bytes(uri_pem_2.as_bytes(), engine, &policy, &mut |k, d| vp.put(k, d, 1))
-            .expect("push uri+pem 2"),
+        &sp.push_bytes(uri_pem_2.as_bytes(), engine, &policy, &mut |k, d| {
+            vp.put(k, d, 1)
+        })
+        .expect("push uri+pem 2"),
     );
     out_up.push_str(
         &sp.flush(engine, &policy, &mut |k, d| vp.put(k, d, 1))
@@ -1622,7 +1816,9 @@ fn unfinished_oversized_database_uri_and_jwt_never_disclose_before_terminator() 
             && !out_up.contains("MIIE_URI_PEM_SECRET"),
         "URI+PEM LEAK: `{out_up}`"
     );
-    assert!(out_up.contains("{{ref:sec_") && out_up.contains("{{ref:pem_") && out_up.ends_with(" ok"));
+    assert!(
+        out_up.contains("{{ref:sec_") && out_up.contains("{{ref:pem_") && out_up.ends_with(" ok")
+    );
 
     // Benign non-credential DB URI (no `user:pass@`, has `/db`) must NOT be falsely redacted!
     for benign in [
@@ -1634,18 +1830,26 @@ fn unfinished_oversized_database_uri_and_jwt_never_disclose_before_terminator() 
     ] {
         let mut vw = test_vault();
         let whole_b = redact_text(engine, &policy, &mut vw, benign, 1).expect("whole benign uri");
-        assert_eq!(whole_b, benign, "false positive in whole scan for `{benign}`");
+        assert_eq!(
+            whole_b, benign,
+            "false positive in whole scan for `{benign}`"
+        );
 
         let mut vb = test_vault();
         let mut sb = StreamScanner::new();
         let mut out_b = sb
-            .push_bytes(benign.as_bytes(), engine, &policy, &mut |k, d| vb.put(k, d, 1))
+            .push_bytes(benign.as_bytes(), engine, &policy, &mut |k, d| {
+                vb.put(k, d, 1)
+            })
             .expect("push benign uri");
         out_b.push_str(
             &sb.flush(engine, &policy, &mut |k, d| vb.put(k, d, 1))
                 .expect("flush benign uri"),
         );
-        assert_eq!(out_b, benign, "false positive in stream scan for `{benign}`");
+        assert_eq!(
+            out_b, benign,
+            "false positive in stream scan for `{benign}`"
+        );
     }
 
     // Overlapping inner detector matches (structured `sk-proj-`, KV `password=`, Clean SHA-256,
@@ -1676,13 +1880,21 @@ fn unfinished_oversized_database_uri_and_jwt_never_disclose_before_terminator() 
         ),
         (
             "inner-clean-sha256-in-db-password",
-            format!("postgres://admin:{}-{sha}-{}", "a".repeat(3_900), "z".repeat(250)),
+            format!(
+                "postgres://admin:{}-{sha}-{}",
+                "a".repeat(3_900),
+                "z".repeat(250)
+            ),
             sha,
             broxy_vault::RefKind::Sha256,
         ),
         (
             "inner-clean-ip-in-db-password",
-            format!("postgres://admin:{}-10.20.30.40-{}", "a".repeat(3_900), "z".repeat(250)),
+            format!(
+                "postgres://admin:{}-10.20.30.40-{}",
+                "a".repeat(3_900),
+                "z".repeat(250)
+            ),
             "10.20.30.40",
             broxy_vault::RefKind::Env,
         ),
@@ -1699,7 +1911,9 @@ fn unfinished_oversized_database_uri_and_jwt_never_disclose_before_terminator() 
         let mut out_o = String::new();
         for chunk in [chunk1.as_str(), "@db.example.com/prod ok"] {
             let emitted = so
-                .push_bytes(chunk.as_bytes(), engine, &policy, &mut |k, d| vo.put(k, d, 1))
+                .push_bytes(chunk.as_bytes(), engine, &policy, &mut |k, d| {
+                    vo.put(k, d, 1)
+                })
                 .expect("push overlap uri");
             assert!(
                 !emitted.contains("postgres://")
@@ -1725,22 +1939,61 @@ fn unfinished_oversized_database_uri_and_jwt_never_disclose_before_terminator() 
                 && !out_o.contains("db.example.com"),
             "OVERLAP URI FINAL LEAK ({label}): `{out_o}`"
         );
-        assert!(out_o.starts_with("{{ref:sec_") && out_o.ends_with(" ok"), "bad ({label}): `{out_o}`");
+        assert!(
+            out_o.starts_with("{{ref:sec_") && out_o.ends_with(" ok"),
+            "bad ({label}): `{out_o}`"
+        );
     }
 
     // Password-only, mixed-case scheme, and apostrophe-bearing Redis/Rediss/Postgres/AMQPS URIs
     // MUST be redacted across whole-string, 1-byte/13-byte streaming, and oversized >4 KiB streaming!
     for (uri_case, forbidden_pw, expected_prefix, expected_suffix) in [
-        ("redis://:my_low_entropy_pass@cache.example:6379/0 ok", "my_low_entropy_pass", "", " ok"),
-        ("REDIS://:my_low_entropy_pass@cache.example:6379/0 ok", "my_low_entropy_pass", "", " ok"),
-        ("ReDiSs://:pa'ss'word@cache.example:6380/1 ok", "pa'ss'word", "", " ok"),
-        ("redis://:pa'ss'word@cache.example:6379/0 ok", "pa'ss'word", "", " ok"),
-        ("Postgres://Admin:pa'ss@db.example/app ok", "pa'ss", "", " ok"),
-        ("AMQPS://:my_low_entropy_pass@mq.example/vhost ok", "my_low_entropy_pass", "", " ok"),
-        ("'redis://:my_low_entropy_pass@cache.example:6379/0' ok", "my_low_entropy_pass", "'", "' ok"),
+        (
+            "redis://:my_low_entropy_pass@cache.example:6379/0 ok",
+            "my_low_entropy_pass",
+            "",
+            " ok",
+        ),
+        (
+            "REDIS://:my_low_entropy_pass@cache.example:6379/0 ok",
+            "my_low_entropy_pass",
+            "",
+            " ok",
+        ),
+        (
+            "ReDiSs://:pa'ss'word@cache.example:6380/1 ok",
+            "pa'ss'word",
+            "",
+            " ok",
+        ),
+        (
+            "redis://:pa'ss'word@cache.example:6379/0 ok",
+            "pa'ss'word",
+            "",
+            " ok",
+        ),
+        (
+            "Postgres://Admin:pa'ss@db.example/app ok",
+            "pa'ss",
+            "",
+            " ok",
+        ),
+        (
+            "AMQPS://:my_low_entropy_pass@mq.example/vhost ok",
+            "my_low_entropy_pass",
+            "",
+            " ok",
+        ),
+        (
+            "'redis://:my_low_entropy_pass@cache.example:6379/0' ok",
+            "my_low_entropy_pass",
+            "'",
+            "' ok",
+        ),
     ] {
         let mut vw = test_vault();
-        let whole_r = redact_text(engine, &policy, &mut vw, uri_case, 1).expect("whole empty-user uri");
+        let whole_r =
+            redact_text(engine, &policy, &mut vw, uri_case, 1).expect("whole empty-user uri");
         assert!(
             !whole_r.contains(forbidden_pw)
                 && whole_r.starts_with(expected_prefix)
@@ -1780,12 +2033,16 @@ fn unfinished_oversized_database_uri_and_jwt_never_disclose_before_terminator() 
     let mut vr = test_vault();
     let mut sr = StreamScanner::new();
     let mut out_ro = sr
-        .push_bytes(redis_over_1.as_bytes(), engine, &policy, &mut |k, d| vr.put(k, d, 1))
+        .push_bytes(redis_over_1.as_bytes(), engine, &policy, &mut |k, d| {
+            vr.put(k, d, 1)
+        })
         .expect("push over redis 1");
     assert!(!out_ro.contains("rrrr") && !out_ro.contains("REDIS://"));
     out_ro.push_str(
-        &sr.push_bytes(redis_over_2.as_bytes(), engine, &policy, &mut |k, d| vr.put(k, d, 1))
-            .expect("push over redis 2"),
+        &sr.push_bytes(redis_over_2.as_bytes(), engine, &policy, &mut |k, d| {
+            vr.put(k, d, 1)
+        })
+        .expect("push over redis 2"),
     );
     out_ro.push_str(
         &sr.flush(engine, &policy, &mut |k, d| vr.put(k, d, 1))
@@ -1806,17 +2063,33 @@ fn quoted_kv_values_with_spaces_and_json_quoted_keys_are_redacted_whole_and_stre
     let policy = ScanPolicy::default();
 
     let cases: [(&str, &[&str], &[&str]); 7] = [
-        (r#"password="red fox sleeps" ok"#, &["red fox sleeps", "red fox"], &["password=\"{{ref:sec_", "\" ok"]),
-        ("password='red fox sleeps' ok", &["red fox sleeps", "red fox"], &["password='{{ref:sec_", "' ok"]),
+        (
+            r#"password="red fox sleeps" ok"#,
+            &["red fox sleeps", "red fox"],
+            &["password=\"{{ref:sec_", "\" ok"],
+        ),
+        (
+            "password='red fox sleeps' ok",
+            &["red fox sleeps", "red fox"],
+            &["password='{{ref:sec_", "' ok"],
+        ),
         (
             r#"{"password":"my_low_entropy_pass","user":"alice"}"#,
             &["my_low_entropy_pass", "alice"],
-            &[r#"{"password":"{{ref:sec_"#, r#"","user":"{{ref:sec_"#, r#""}"#],
+            &[
+                r#"{"password":"{{ref:sec_"#,
+                r#"","user":"{{ref:sec_"#,
+                r#""}"#,
+            ],
         ),
         (
             r#"{"password": "red fox sleeps", "user": "alice"}"#,
             &["red fox sleeps", "alice"],
-            &[r#"{"password": "{{ref:sec_"#, r#"", "user": "{{ref:sec_"#, r#""}"#],
+            &[
+                r#"{"password": "{{ref:sec_"#,
+                r#"", "user": "{{ref:sec_"#,
+                r#""}"#,
+            ],
         ),
         (
             r#"{"password": "hello \"escaped\" secret", "ok": true}"#,
@@ -1839,10 +2112,16 @@ fn quoted_kv_values_with_spaces_and_json_quoted_keys_are_redacted_whole_and_stre
         let mut vw = test_vault();
         let whole = redact_text(engine, &policy, &mut vw, input, 1).expect("whole quoted kv");
         for needle in forbidden {
-            assert!(!whole.contains(needle), "QUOTED KV WHOLE LEAK `{needle}` in `{whole}`");
+            assert!(
+                !whole.contains(needle),
+                "QUOTED KV WHOLE LEAK `{needle}` in `{whole}`"
+            );
         }
         for req in required {
-            assert!(whole.contains(req), "QUOTED KV WHOLE missing `{req}` in `{whole}`");
+            assert!(
+                whole.contains(req),
+                "QUOTED KV WHOLE missing `{req}` in `{whole}`"
+            );
         }
 
         for chunk_size in [1usize, 9, input.len()] {
@@ -1865,7 +2144,10 @@ fn quoted_kv_values_with_spaces_and_json_quoted_keys_are_redacted_whole_and_stre
                 &ss.flush(engine, &policy, &mut |k, d| vs.put(k, d, 1))
                     .expect("flush quoted kv"),
             );
-            assert_eq!(streamed, whole, "quoted kv stream mismatch (chunk={chunk_size})");
+            assert_eq!(
+                streamed, whole,
+                "quoted kv stream mismatch (chunk={chunk_size})"
+            );
         }
     }
 
@@ -1875,12 +2157,19 @@ fn quoted_kv_values_with_spaces_and_json_quoted_keys_are_redacted_whole_and_stre
     let mut vq = test_vault();
     let mut sq = StreamScanner::new();
     let mut out_q = sq
-        .push_bytes(q_chunk1.as_bytes(), engine, &policy, &mut |k, d| vq.put(k, d, 1))
+        .push_bytes(q_chunk1.as_bytes(), engine, &policy, &mut |k, d| {
+            vq.put(k, d, 1)
+        })
         .expect("push over quoted 1");
-    assert!(!out_q.contains("word "), "over quoted mid-stream leak: `{out_q}`");
+    assert!(
+        !out_q.contains("word "),
+        "over quoted mid-stream leak: `{out_q}`"
+    );
     out_q.push_str(
-        &sq.push_bytes(q_chunk2.as_bytes(), engine, &policy, &mut |k, d| vq.put(k, d, 1))
-            .expect("push over quoted 2"),
+        &sq.push_bytes(q_chunk2.as_bytes(), engine, &policy, &mut |k, d| {
+            vq.put(k, d, 1)
+        })
+        .expect("push over quoted 2"),
     );
     out_q.push_str(
         &sq.flush(engine, &policy, &mut |k, d| vq.put(k, d, 1))
@@ -1890,7 +2179,10 @@ fn quoted_kv_values_with_spaces_and_json_quoted_keys_are_redacted_whole_and_stre
         !out_q.contains("word ") && !out_q.contains("still secret") && !out_q.contains("spaces"),
         "OVER QUOTED ESCAPE LEAK: `{out_q}`"
     );
-    assert!(out_q.starts_with("password=\"{{ref:sec_") && out_q.ends_with("\" ok"), "bad: `{out_q}`");
+    assert!(
+        out_q.starts_with("password=\"{{ref:sec_") && out_q.ends_with("\" ok"),
+        "bad: `{out_q}`"
+    );
 
     // Quoted JSON key across carry-cap horizontal whitespace: `"password"` + 4300 spaces + `:` + 4300 spaces + `"red fox sleeps"`
     let ws = " ".repeat(4_300);
@@ -1923,21 +2215,39 @@ fn quoted_kv_values_with_spaces_and_json_quoted_keys_are_redacted_whole_and_stre
     ] {
         let mut vb = test_vault();
         let out_b = redact_text(engine, &policy, &mut vb, benign, 1).expect("benign json");
-        assert_eq!(out_b, benign, "unexpected redaction on benign JSON `{benign}`");
+        assert_eq!(
+            out_b, benign,
+            "unexpected redaction on benign JSON `{benign}`"
+        );
     }
 
     // Valid RFC 8259 JSON whitespace (newlines/CRLF/tabs/spaces) around `:` for quoted keys
     let json_nl_cases = [
-        ("{\n  \"password\"\n  :\n  \"my_low_entropy_pass\"\n}", "my_low_entropy_pass"),
-        ("{\n  \"password\":\n    \"red fox sleeps\"\n}", "red fox sleeps"),
-        ("{\r\n  \"api_key\"\r\n  :\r\n    \"my_low_entropy_pass\"\r\n}", "my_low_entropy_pass"),
+        (
+            "{\n  \"password\"\n  :\n  \"my_low_entropy_pass\"\n}",
+            "my_low_entropy_pass",
+        ),
+        (
+            "{\n  \"password\":\n    \"red fox sleeps\"\n}",
+            "red fox sleeps",
+        ),
+        (
+            "{\r\n  \"api_key\"\r\n  :\r\n    \"my_low_entropy_pass\"\r\n}",
+            "my_low_entropy_pass",
+        ),
         ("{'password'\n:\n  'red fox sleeps'}", "red fox sleeps"),
-        ("{\"db-password\"\n:\n  \"my_low_entropy_pass\"}", "my_low_entropy_pass"),
+        (
+            "{\"db-password\"\n:\n  \"my_low_entropy_pass\"}",
+            "my_low_entropy_pass",
+        ),
     ];
     for (input, secret) in json_nl_cases {
         let mut vw = test_vault();
         let whole_nl = redact_text(engine, &policy, &mut vw, input, 1).expect("whole json nl");
-        assert!(!whole_nl.contains(secret), "JSON NL WHOLE LEAK (`{input}`): `{whole_nl}`");
+        assert!(
+            !whole_nl.contains(secret),
+            "JSON NL WHOLE LEAK (`{input}`): `{whole_nl}`"
+        );
         assert!(whole_nl.contains("{{ref:sec_"));
 
         for chunk_size in [1usize, 7, input.len()] {
@@ -1948,14 +2258,20 @@ fn quoted_kv_values_with_spaces_and_json_quoted_keys_are_redacted_whole_and_stre
                 let emitted = ss
                     .push_bytes(chunk, engine, &policy, &mut |k, d| vs.put(k, d, 1))
                     .expect("push json nl");
-                assert!(!emitted.contains(secret), "JSON NL MID-STREAM LEAK: `{emitted}`");
+                assert!(
+                    !emitted.contains(secret),
+                    "JSON NL MID-STREAM LEAK: `{emitted}`"
+                );
                 streamed.push_str(&emitted);
             }
             streamed.push_str(
                 &ss.flush(engine, &policy, &mut |k, d| vs.put(k, d, 1))
                     .expect("flush json nl"),
             );
-            assert_eq!(streamed, whole_nl, "json nl stream mismatch (chunk={chunk_size})");
+            assert_eq!(
+                streamed, whole_nl,
+                "json nl stream mismatch (chunk={chunk_size})"
+            );
         }
     }
 
@@ -1964,7 +2280,8 @@ fn quoted_kv_values_with_spaces_and_json_quoted_keys_are_redacted_whole_and_stre
     let nl_ws_2 = "\r\n\t ".repeat(1_200); // 4,800 B
     let json_nl_over = format!("{{\"password\"{nl_ws_1}:{nl_ws_2}\"my_low_entropy_pass\"}}");
     let mut vnw = test_vault();
-    let whole_nlo = redact_text(engine, &policy, &mut vnw, &json_nl_over, 1).expect("whole nl over");
+    let whole_nlo =
+        redact_text(engine, &policy, &mut vnw, &json_nl_over, 1).expect("whole nl over");
     assert!(!whole_nlo.contains("my_low_entropy_pass"));
     let mut vns = test_vault();
     let mut sns = StreamScanner::new();
@@ -2000,7 +2317,10 @@ fn quoted_kv_values_with_spaces_and_json_quoted_keys_are_redacted_whole_and_stre
         ),
         (
             "double-quoted-enclosing-unfinished-jwt",
-            format!("password=\"prefix eyJhbGciOiJIUzI1NiJ9.eyJ{}", "b".repeat(4_100)),
+            format!(
+                "password=\"prefix eyJhbGciOiJIUzI1NiJ9.eyJ{}",
+                "b".repeat(4_100)
+            ),
             ".SIGNATURE12345678 trailing secret with spaces\" ok",
             "password=\"{{ref:sec_",
             "\" ok",
@@ -2012,7 +2332,9 @@ fn quoted_kv_values_with_spaces_and_json_quoted_keys_are_redacted_whole_and_stre
         let mut out_qi = String::new();
         for chunk in [c1.as_str(), c2] {
             let emitted = sqi
-                .push_bytes(chunk.as_bytes(), engine, &policy, &mut |k, d| vqi.put(k, d, 1))
+                .push_bytes(chunk.as_bytes(), engine, &policy, &mut |k, d| {
+                    vqi.put(k, d, 1)
+                })
                 .expect("push quoted inner");
             assert!(
                 !emitted.contains("aaaa")
@@ -2077,7 +2399,9 @@ fn quoted_kv_values_with_spaces_and_json_quoted_keys_are_redacted_whole_and_stre
         let mut out_t = String::new();
         for chunk in [c1.as_str(), c2] {
             let emitted = st
-                .push_bytes(chunk.as_bytes(), engine, &policy, &mut |k, d| vt.put(k, d, 1))
+                .push_bytes(chunk.as_bytes(), engine, &policy, &mut |k, d| {
+                    vt.put(k, d, 1)
+                })
                 .expect("push tentative pem");
             for needle in &forbidden {
                 assert!(
@@ -2097,17 +2421,25 @@ fn quoted_kv_values_with_spaces_and_json_quoted_keys_are_redacted_whole_and_stre
                 "TENTATIVE PEM FINAL LEAK ({label}, needle={needle:?}): `{out_t}`"
             );
         }
-        assert!(out_t.contains("password=\"{{ref:sec_") && out_t.ends_with("\" ok"), "bad ({label}): `{out_t}`");
+        assert!(
+            out_t.contains("password=\"{{ref:sec_") && out_t.ends_with("\" ok"),
+            "bad ({label}): `{out_t}`"
+        );
     }
 
     // Short `< 8`-byte password prefix immediately before a CONFIRMED PEM (both normal and >16 KiB)
     let mut big_pem_body = String::from("-----BEGIN PRIVATE KEY-----\n");
     for i in 0..340usize {
-        big_pem_body.push_str(&format!("MIIE_BIG_{i:04}_0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ+/==\n"));
+        big_pem_body.push_str(&format!(
+            "MIIE_BIG_{i:04}_0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ+/==\n"
+        ));
     }
     big_pem_body.push_str("-----END PRIVATE KEY----- ok");
     for (label, pem_body) in [
-        ("normal-pem", "-----BEGIN PRIVATE KEY-----\nMIIE_SMALL\n-----END PRIVATE KEY----- ok"),
+        (
+            "normal-pem",
+            "-----BEGIN PRIVATE KEY-----\nMIIE_SMALL\n-----END PRIVATE KEY----- ok",
+        ),
         ("oversized-16k-pem", big_pem_body.as_str()),
     ] {
         let full = format!("password=\"abc{pem_body}");
@@ -2168,7 +2500,10 @@ fn malformed_pem_header_never_hides_following_private_key() {
         let mut vw = test_vault();
         let whole = redact_text(engine, &policy, &mut vw, input, 1).expect("whole malformed pem");
         assert!(!whole.contains(secret_body), "WHOLE PEM HIDDEN: `{whole}`");
-        assert!(whole.contains("{{ref:pem_") && whole.ends_with(" after"), "bad whole: `{whole}`");
+        assert!(
+            whole.contains("{{ref:pem_") && whole.ends_with(" after"),
+            "bad whole: `{whole}`"
+        );
 
         // 1-byte streaming AND single-chunk streaming
         for chunk_size in [1usize, 13, input.len()] {
@@ -2189,8 +2524,14 @@ fn malformed_pem_header_never_hides_following_private_key() {
                 &ss.flush(engine, &policy, &mut |k, d| vs.put(k, d, 1))
                     .expect("flush malformed pem"),
             );
-            assert!(!streamed.contains(secret_body), "STREAM PEM HIDDEN: `{streamed}`");
-            assert_eq!(streamed, whole, "stream vs whole mismatch (chunk={chunk_size})");
+            assert!(
+                !streamed.contains(secret_body),
+                "STREAM PEM HIDDEN: `{streamed}`"
+            );
+            assert_eq!(
+                streamed, whole,
+                "stream vs whole mismatch (chunk={chunk_size})"
+            );
         }
     }
 }
@@ -2203,15 +2544,27 @@ fn carry_cap_during_horizontal_whitespace_retains_pending_auth_trigger() {
     let tabs_4300 = "\t".repeat(4_300);
 
     let cases: Vec<(String, &str, bool)> = vec![
-        (format!("Authorization: Bearer{ws_4300}aaaaaaaaaaaaaaaa ok"), "aaaaaaaaaaaaaaaa", true),
+        (
+            format!("Authorization: Bearer{ws_4300}aaaaaaaaaaaaaaaa ok"),
+            "aaaaaaaaaaaaaaaa",
+            true,
+        ),
         (
             format!("Authorization: Ba\u{017F}ic{tabs_4300}QWxhZGRpbjpvcGVuIHNlc2FtZQ== ok"),
             "QWxhZGRpbjpvcGVuIHNlc2FtZQ==",
             true,
         ),
         (format!("password={ws_4300}testdata ok"), "testdata", true),
-        (format!("password={ws_4300}\"testdata\" ok"), "testdata", true),
-        (format!("password{ws_4300}={ws_4300}testdata ok"), "testdata", true),
+        (
+            format!("password={ws_4300}\"testdata\" ok"),
+            "testdata",
+            true,
+        ),
+        (
+            format!("password{ws_4300}={ws_4300}testdata ok"),
+            "testdata",
+            true,
+        ),
         (
             format!("pa\u{017F}\u{017F}word{tabs_4300}:{ws_4300}testdata ok"),
             "testdata",
@@ -2227,7 +2580,10 @@ fn carry_cap_during_horizontal_whitespace_retains_pending_auth_trigger() {
     for (input, forbidden_secret, check_exact_whole) in cases {
         let mut vw = test_vault();
         let whole = redact_text(engine, &policy, &mut vw, &input, 1).expect("whole ws trigger");
-        assert!(!whole.contains(forbidden_secret), "whole leaked `{forbidden_secret}`");
+        assert!(
+            !whole.contains(forbidden_secret),
+            "whole leaked `{forbidden_secret}`"
+        );
 
         // Test 512-byte chunks AND split right before the secret value (followed by 1-byte chunks
         // across the trigger->value transition, then 512-byte chunks for oversized tails).
@@ -2265,8 +2621,14 @@ fn carry_cap_during_horizontal_whitespace_retains_pending_auth_trigger() {
                 !streamed.contains(forbidden_secret),
                 "WS TRIGGER LEAK final (sched={sched_idx}, secret={forbidden_secret})"
             );
-            assert!(streamed.contains("{{ref:sec_"), "missing secret handle (sched={sched_idx})");
-            assert!(streamed.ends_with(" ok"), "missing tail (sched={sched_idx})");
+            assert!(
+                streamed.contains("{{ref:sec_"),
+                "missing secret handle (sched={sched_idx})"
+            );
+            assert!(
+                streamed.ends_with(" ok"),
+                "missing tail (sched={sched_idx})"
+            );
             if check_exact_whole {
                 assert_eq!(
                     streamed, whole,
@@ -2373,7 +2735,9 @@ fn nested_recognized_credentials_inside_quoted_password_preserve_quote_state() {
         let mut streamed = String::new();
         for chunk in [c1.as_str(), c2] {
             let emitted = ss
-                .push_bytes(chunk.as_bytes(), engine, &policy, &mut |k, d| vs.put(k, d, 1))
+                .push_bytes(chunk.as_bytes(), engine, &policy, &mut |k, d| {
+                    vs.put(k, d, 1)
+                })
                 .expect("push nested kv");
             assert_no_nested_kv_leak(label, "mid-stream", &emitted);
             streamed.push_str(&emitted);
@@ -2426,7 +2790,9 @@ fn confirmed_inline_pem_inside_quoted_password_preserves_enclosing_quote_state()
                     "4300-then-single-chunk-inline-pem",
                     vec![
                         format!("password={q}{pw_4300}"),
-                        format!("-----BEGIN PRIVATE KEY-----{body}-----END PRIVATE KEY----- private_secret_tail{q} public_ok"),
+                        format!(
+                            "-----BEGIN PRIVATE KEY-----{body}-----END PRIVATE KEY----- private_secret_tail{q} public_ok"
+                        ),
                     ],
                 ),
                 (
@@ -2441,8 +2807,14 @@ fn confirmed_inline_pem_inside_quoted_password_preserves_enclosing_quote_state()
                 (
                     "4100-with-open-pem-header-then-inline-footer",
                     vec![
-                        format!("password={q}{pw_4100}-----BEGIN PRIVATE KEY-----{}", &body[..half.min(100)]),
-                        format!("{}-----END PRIVATE KEY----- private_secret_tail{q} public_ok", &body[half.min(100)..]),
+                        format!(
+                            "password={q}{pw_4100}-----BEGIN PRIVATE KEY-----{}",
+                            &body[..half.min(100)]
+                        ),
+                        format!(
+                            "{}-----END PRIVATE KEY----- private_secret_tail{q} public_ok",
+                            &body[half.min(100)..]
+                        ),
                     ],
                 ),
                 (
@@ -2462,7 +2834,13 @@ fn confirmed_inline_pem_inside_quoted_password_preserves_enclosing_quote_state()
         let flush_chunks = vec![format!(
             "password={q}{pw_3900}-----BEGIN PRIVATE KEY-----{small_body}-----END PRIVATE KEY----- private_secret_tail{q} public_ok"
         )];
-        run_inline_pem_case(engine, &policy, &format!("{q_label}-3900-flush"), &flush_chunks, &exp_suffix);
+        run_inline_pem_case(
+            engine,
+            &policy,
+            &format!("{q_label}-3900-flush"),
+            &flush_chunks,
+            &exp_suffix,
+        );
 
         let double_pem_chunks = vec![
             format!("password={q}{pw_4300}"),
@@ -2519,7 +2897,9 @@ fn run_inline_pem_case(
     let mut streamed = String::new();
     for chunk in chunks {
         let emitted = scanner
-            .push_bytes(chunk.as_bytes(), engine, policy, &mut |k, d| vault.put(k, d, 1))
+            .push_bytes(chunk.as_bytes(), engine, policy, &mut |k, d| {
+                vault.put(k, d, 1)
+            })
             .expect("push inline pem");
         assert_no_inline_pem_leak(label, "mid-stream", &emitted);
         streamed.push_str(&emitted);
@@ -2637,10 +3017,14 @@ fn closed_quoted_value_ending_inside_complete_pem_never_splits_pem_before_footer
         "@cache.example/0 public_after_uri".to_string(),
     ] {
         let emitted = sr
-            .push_bytes(chunk.as_bytes(), engine, &policy, &mut |k, d| vr.put(k, d, 1))
+            .push_bytes(chunk.as_bytes(), engine, &policy, &mut |k, d| {
+                vr.put(k, d, 1)
+            })
             .expect("push apostrophe uri");
         assert!(
-            !emitted.contains("aaaa") && !emitted.contains("ss_part") && !emitted.contains("cache.example"),
+            !emitted.contains("aaaa")
+                && !emitted.contains("ss_part")
+                && !emitted.contains("cache.example"),
             "APOSTROPHE URI MID-STREAM LEAK: `{emitted}`"
         );
         out_r.push_str(&emitted);
@@ -2709,7 +3093,9 @@ fn long_whitespace_before_quoted_nested_credential_preserves_outer_quote_state()
             (
                 "json-multiline-ws-then-unfinished-redis",
                 vec![
-                    format!("{q}password{q}{json_ws_4100}:{json_ws_4100}{q}redis://user:pass_part1"),
+                    format!(
+                        "{q}password{q}{json_ws_4100}:{json_ws_4100}{q}redis://user:pass_part1"
+                    ),
                     format!("@cache.example/0 private_secret_tail{q} public_ok"),
                 ],
             ),
@@ -2722,7 +3108,9 @@ fn long_whitespace_before_quoted_nested_credential_preserves_outer_quote_state()
             let mut out = String::new();
             for chunk in &chunks {
                 let emitted = scanner
-                    .push_bytes(chunk.as_bytes(), engine, &policy, &mut |k, d| vault.put(k, d, 1))
+                    .push_bytes(chunk.as_bytes(), engine, &policy, &mut |k, d| {
+                        vault.put(k, d, 1)
+                    })
                     .expect("push long ws nested");
                 assert_no_long_ws_nested_leak(&tag, "mid-stream", &emitted);
                 out.push_str(&emitted);
@@ -3107,28 +3495,39 @@ fn a_failed_store_keeps_later_chunks_and_flush_fail_closed() {
     let mut fail = |_: broxy_vault::RefKind, _: &[u8]| Err(broxy_vault::VaultError::Sealed);
     let data = format!("password={}", "abc".repeat(2000));
     let failure = scanner.push_bytes(data.as_bytes(), engine, &policy, &mut fail);
-    let cause = Err(broxy_scanner::ScannerError::Vault(broxy_vault::VaultError::Sealed));
+    let cause = Err(broxy_scanner::ScannerError::Vault(
+        broxy_vault::VaultError::Sealed,
+    ));
     assert_eq!(failure, cause);
     let mut vault = test_vault();
     let mut store = |k, d: &[u8]| vault.put(k, d, 1);
-    assert_eq!(scanner.push_bytes(b"continuation", engine, &policy, &mut store), cause);
+    assert_eq!(
+        scanner.push_bytes(b"continuation", engine, &policy, &mut store),
+        cause
+    );
     assert_eq!(scanner.flush(engine, &policy, &mut store), cause);
 }
 
 #[test]
-fn duplicate_records_match_sequential_store_with_immediate_expiry() -> Result<(), broxy_scanner::ScannerError> {
+fn duplicate_records_match_sequential_store_with_immediate_expiry()
+-> Result<(), broxy_scanner::ScannerError> {
     use broxy_scanner::domain::stream::redact_whole;
 
     let engine = shared_engine();
     let policy = ScanPolicy::default();
     let input = "password=same_sensitive_value host=private.internal\n".repeat(4);
     for (ttl_ms, time) in [(0, 1), (100, 1), (100, u64::MAX)] {
-        let config = VaultConfig { ttl_ms, ..VaultConfig::default() };
+        let config = VaultConfig {
+            ttl_ms,
+            ..VaultConfig::default()
+        };
         let fresh = || Vault::with_salt(config, SessionSalt::from_bytes([8; 32]));
         let mut cached = fresh();
         let mut sequence = fresh();
         let actual = redact_text(engine, &policy, &mut cached, &input, time)?;
-        let expected = redact_whole(engine, &policy, &input, &mut |k, d| sequence.put(k, d, time))?;
+        let expected = redact_whole(engine, &policy, &input, &mut |k, d| {
+            sequence.put(k, d, time)
+        })?;
         assert_eq!(actual, expected);
         assert_eq!(cached.stats(), sequence.stats());
     }
@@ -3180,7 +3579,8 @@ proptest! {
 }
 
 #[test]
-fn inventory_incident_preserves_metadata_and_owns_only_credential_values() -> Result<(), TestCaseError> {
+fn inventory_incident_preserves_metadata_and_owns_only_credential_values()
+-> Result<(), TestCaseError> {
     let engine = shared_engine();
     let policy = ScanPolicy::default();
     for record in [
@@ -3206,30 +3606,49 @@ fn inventory_incident_preserves_metadata_and_owns_only_credential_values() -> Re
     ] {
         let record = format!("br={value}");
         let expected = test_vault().put(broxy_vault::RefKind::Secret, value.as_bytes(), 1)?;
-        assert_eq!(partitioned(&record, &[1])?, format!("br={}", expected.as_str()));
+        assert_eq!(
+            partitioned(&record, &[1])?,
+            format!("br={}", expected.as_str())
+        );
     }
     let value = "Zp2wAa9mFh7rVk4uSc6jYt0e";
     let key_handle = test_vault().put(broxy_vault::RefKind::Secret, value.as_bytes(), 1)?;
-    assert_eq!(partitioned(&format!("{value}=ok"), &[1])?, format!("{}=ok", key_handle.as_str()));
+    assert_eq!(
+        partitioned(&format!("{value}=ok"), &[1])?,
+        format!("{}=ok", key_handle.as_str())
+    );
     let nested = "sk-aaa-aaaaaaa-20000101";
     let nested_handle = test_vault().put(broxy_vault::RefKind::Secret, nested.as_bytes(), 1)?;
-    assert_eq!(partitioned(&format!("br=codex/{nested}"), &[1])?, format!("br=codex/{}", nested_handle.as_str()));
+    assert_eq!(
+        partitioned(&format!("br=codex/{nested}"), &[1])?,
+        format!("br=codex/{}", nested_handle.as_str())
+    );
     let auth = "lowercase-opaque-credential";
     let auth_handle = test_vault().put(broxy_vault::RefKind::Secret, auth.as_bytes(), 1)?;
-    assert_eq!(partitioned(&format!("Authorization: {auth}"), &[1])?, format!("Authorization: {}", auth_handle.as_str()));
+    assert_eq!(
+        partitioned(&format!("Authorization: {auth}"), &[1])?,
+        format!("Authorization: {}", auth_handle.as_str())
+    );
     Ok(())
 }
 
 fn inventory_slug() -> impl Strategy<Value = String> {
     (
         prop_oneof![Just("codex"), Just("feature"), Just("release")],
-        proptest::collection::vec(prop::sample::select(vec!["migrate", "owned", "birman", "observed", "macbook", "repos", "vint", "auto", "build", "packages"]), 2..7),
+        proptest::collection::vec(
+            prop::sample::select(vec![
+                "migrate", "owned", "birman", "observed", "macbook", "repos", "vint", "auto",
+                "build", "packages",
+            ]),
+            2..7,
+        ),
         2000u16..2100,
         1u8..13,
         1u8..29,
-    ).prop_map(|(prefix, words, year, month, day)| {
-        format!("{prefix}/{}-{year}{month:02}{day:02}", words.join("-"))
-    })
+    )
+        .prop_map(|(prefix, words, year, month, day)| {
+            format!("{prefix}/{}-{year}{month:02}{day:02}", words.join("-"))
+        })
 }
 
 fn inventory_credential() -> impl Strategy<Value = (broxy_vault::RefKind, String)> {

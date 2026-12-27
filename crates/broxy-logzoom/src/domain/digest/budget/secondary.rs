@@ -3,9 +3,9 @@
 use std::collections::HashMap;
 
 use super::super::super::window::LineMap;
+use super::super::DigestConfig;
 use super::super::causal::ErrorBlock;
 use super::super::truncate::truncate_line;
-use super::super::DigestConfig;
 
 pub(super) fn build_bounded_tail(
     map: &LineMap,
@@ -23,7 +23,10 @@ pub(super) fn build_bounded_tail(
         let trimmed = raw_line.trim_end_matches('\r');
         if !trimmed.is_empty() {
             let line_no = map.source(start + offset + 1);
-            rows.push(format!("L{line_no} {}\n", truncate_line(trimmed, max_chars)));
+            rows.push(format!(
+                "L{line_no} {}\n",
+                truncate_line(trimmed, max_chars)
+            ));
         }
     }
     let mut chosen = Vec::new();
@@ -131,12 +134,16 @@ fn collect_uncovered_stderr(
     let mut covered = vec![false; stderr_len];
     for block in errors {
         for &idx in &block.before {
-            if idx >= boundary && let Some(slot) = covered.get_mut(idx - boundary) {
+            if idx >= boundary
+                && let Some(slot) = covered.get_mut(idx - boundary)
+            {
                 *slot = true;
             }
         }
         for idx in block.rows.clone() {
-            if idx >= boundary && let Some(slot) = covered.get_mut(idx - boundary) {
+            if idx >= boundary
+                && let Some(slot) = covered.get_mut(idx - boundary)
+            {
                 *slot = true;
             }
         }
@@ -147,7 +154,10 @@ fn collect_uncovered_stderr(
             let clean = lines.get(idx)?.trim_end_matches('\r');
             (!clean.trim().is_empty()).then(|| {
                 let src = map.source(idx + 1);
-                (src, format!("L{src} {}\n", truncate_line(clean, max_line_chars)))
+                (
+                    src,
+                    format!("L{src} {}\n", truncate_line(clean, max_line_chars)),
+                )
             })
         })
         .collect()
@@ -155,8 +165,11 @@ fn collect_uncovered_stderr(
 
 fn render_truncated_stderr(uncovered: &[(usize, String)], cap: usize) -> String {
     let max_src = uncovered.last().map_or(1, |(src, _)| *src);
-    let max_notice =
-        format!("... (+{} omitted stderr lines, L{max_src}..{max_src})\n", uncovered.len()).len();
+    let max_notice = format!(
+        "... (+{} omitted stderr lines, L{max_src}..{max_src})\n",
+        uncovered.len()
+    )
+    .len();
     if "[STDERR]\n".len() + max_notice > cap {
         return String::new();
     }
@@ -180,7 +193,10 @@ fn render_truncated_stderr(uncovered: &[(usize, String)], cap: usize) -> String 
         if first == last {
             format!("... (+{} omitted stderr {unit}, L{first})\n", omitted.len())
         } else {
-            format!("... (+{} omitted stderr {unit}, L{first}..{last})\n", omitted.len())
+            format!(
+                "... (+{} omitted stderr {unit}, L{first}..{last})\n",
+                omitted.len()
+            )
         }
     };
     let mut out = String::with_capacity("[STDERR]\n".len() + notice.len() + tail_bytes);

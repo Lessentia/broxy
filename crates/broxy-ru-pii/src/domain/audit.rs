@@ -23,9 +23,8 @@ pub struct AuditDay(u32);
 impl AuditDay {
     /// Constructs a validated coarse UTC day coordinate (`2000-01-01`..=`2999-12-31`).
     pub fn from_ymd(year: u16, month: u8, day: u8) -> Result<Self, RuPiiError> {
-        let valid = (2000..=2999).contains(&year)
-            && (1..=12).contains(&month)
-            && (1..=31).contains(&day);
+        let valid =
+            (2000..=2999).contains(&year) && (1..=12).contains(&month) && (1..=31).contains(&day);
         let packed = u32::from(year) * 10_000 + u32::from(month) * 100 + u32::from(day);
         if !valid {
             return Err(RuPiiError::InvalidAuditDay(packed));
@@ -45,7 +44,8 @@ impl TryFrom<u32> for AuditDay {
 
     fn try_from(value: u32) -> Result<Self, Self::Error> {
         let year = u16::try_from(value / 10_000).map_err(|_| RuPiiError::InvalidAuditDay(value))?;
-        let month = u8::try_from((value / 100) % 100).map_err(|_| RuPiiError::InvalidAuditDay(value))?;
+        let month =
+            u8::try_from((value / 100) % 100).map_err(|_| RuPiiError::InvalidAuditDay(value))?;
         let day = u8::try_from(value % 100).map_err(|_| RuPiiError::InvalidAuditDay(value))?;
         Self::from_ymd(year, month, day)
     }

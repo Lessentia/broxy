@@ -94,7 +94,11 @@ fn is_cargo_test_failed(line: &str, lower: &str) -> bool {
     }
     line.strip_prefix("test ")
         .and_then(|rest| rest.split_once(" ... FAILED"))
-        .is_some_and(|(n, after)| !n.is_empty() && !n.contains(char::is_whitespace) && (after.is_empty() || after.starts_with(' ')))
+        .is_some_and(|(n, after)| {
+            !n.is_empty()
+                && !n.contains(char::is_whitespace)
+                && (after.is_empty() || after.starts_with(' '))
+        })
 }
 
 fn is_pytest_assert_line(line: &str) -> bool {

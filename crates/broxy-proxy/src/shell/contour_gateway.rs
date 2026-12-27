@@ -195,7 +195,12 @@ fn handle_connection(mut client: TcpStream, ctx: &SharedGatewayCtx) -> Result<()
     if let Some(expected) = ctx.caller_token.as_ref()
         && !check_caller_bearer(&req, expected)
     {
-        return write_err(&mut client, 401, "Unauthorized", "missing or invalid contour bearer");
+        return write_err(
+            &mut client,
+            401,
+            "Unauthorized",
+            "missing or invalid contour bearer",
+        );
     }
     if plan == BodyPlan::Empty && !leftover.is_empty() {
         return write_err(&mut client, 400, "Bad Request", "unframed HTTP body");
@@ -207,7 +212,11 @@ fn handle_connection(mut client: TcpStream, ctx: &SharedGatewayCtx) -> Result<()
     let auth = match authorize_http_request(&req, &ctx.guard) {
         Ok(call) => call,
         Err(rej) => {
-            let phrase = if rej.status == 403 { "Forbidden" } else { "Bad Request" };
+            let phrase = if rej.status == 403 {
+                "Forbidden"
+            } else {
+                "Bad Request"
+            };
             return write_err(&mut client, rej.status, phrase, &rej.reason);
         }
     };
@@ -218,7 +227,11 @@ fn handle_connection(mut client: TcpStream, ctx: &SharedGatewayCtx) -> Result<()
             return write_ok(&mut client, "application/json", body.as_bytes());
         }
         AuthorizedContourCall::Primer => {
-            return write_ok(&mut client, "text/plain; charset=utf-8", wire_system_prompt_primer().as_bytes());
+            return write_ok(
+                &mut client,
+                "text/plain; charset=utf-8",
+                wire_system_prompt_primer().as_bytes(),
+            );
         }
         AuthorizedContourCall::Reconcile { body } => match run_local_reconcile(&body) {
             Ok(out) => return write_ok(&mut client, "application/json", &out),
@@ -289,7 +302,10 @@ fn forward_and_redact(
     tcp.set_write_timeout(Some(Duration::from_secs(30)))
         .map_err(|e| ProxyError::Io(e.to_string()))?;
     let mut upstream = UpstreamStream::from_tcp(&ctx.upstream, &ctx.tls_cfg, tcp)?;
-    upstream.write_all(&wire).and_then(|()| upstream.flush()).map_err(|e| ProxyError::Io(e.to_string()))?;
+    upstream
+        .write_all(&wire)
+        .and_then(|()| upstream.flush())
+        .map_err(|e| ProxyError::Io(e.to_string()))?;
 
     let (resp_head, resp_plan, initial) = framing::read_response_head(&mut upstream)?;
     if resp_head.status_code == 204 {
@@ -298,7 +314,8 @@ fn forward_and_redact(
             .map_err(|e| ProxyError::Io(e.to_string()));
     }
     if resp_head.status_code >= 400 {
-        let safe = json!({"error": "upstream_backend_error", "upstream_status": resp_head.status_code});
+        let safe =
+            json!({"error": "upstream_backend_error", "upstream_status": resp_head.status_code});
         return write_err(client, 502, "Bad Gateway", &safe.to_string());
     }
     let raw_resp = framing::collect(resp_plan, initial, &mut upstream, ctx.max_body_bytes)?;
@@ -307,7 +324,12 @@ fn forward_and_redact(
         return write_ok(client, "application/json", &classified);
     }
     if let Some(bin_kind) = broxy_ru_pii::detect_binary(&raw_resp) {
-        return write_err(client, 415, "Unsupported Media Type", &format!("blocked binary response ({})", bin_kind.as_str()));
+        return write_err(
+            client,
+            415,
+            "Unsupported Media Type",
+            &format!("blocked binary response ({})", bin_kind.as_str()),
+        );
     }
     if let Some(limit) = call.row_cap
         && let Err(msg) = enforce_response_row_budget(&raw_resp, limit)
@@ -317,7 +339,11 @@ fn forward_and_redact(
     let (safe_body, override_ct, transcoded) = match resp_head.body_media() {
         BodyMedia::Json => match ctx.backend.redact_contour_json(raw_resp) {
             Ok(b) if call.wants_tsv => match project_json_to_tsv(&b) {
-                Some(tsv) => (tsv.into_bytes(), Some("text/tab-separated-values; charset=utf-8"), false),
+                Some(tsv) => (
+                    tsv.into_bytes(),
+                    Some("text/tab-separated-values; charset=utf-8"),
+                    false,
+                ),
                 None => (b, None, false),
             },
             Ok(b) => (b, None, false),
@@ -328,9 +354,17 @@ fn forward_and_redact(
             Err(e) => return write_err(client, 422, "Unprocessable Entity", &e.to_string()),
         },
         BodyMedia::Compressed(_) | BodyMedia::OpaqueBinary => {
-            return write_err(client, 415, "Unsupported Media Type", "refusing compressed or binary contour response");
+            return write_err(
+                client,
+                415,
+                "Unsupported Media Type",
+                "refusing compressed or binary contour response",
+            );
         }
     };
     let wire_resp = build_safe_contour_response(&resp_head, &safe_body, override_ct, transcoded);
-    client.write_all(&wire_resp).and_then(|()| client.flush()).map_err(|e| ProxyError::Io(e.to_string()))
+    client
+        .write_all(&wire_resp)
+        .and_then(|()| client.flush())
+        .map_err(|e| ProxyError::Io(e.to_string()))
 }

@@ -141,11 +141,7 @@ fn scan_one(bytes: &[u8], dict: &SessionDictionary) -> ScanReport {
                 .collect();
             let schema = detect_schema(&decoded.text, decoded.is_client_bank);
             let free_text_danger = is_free_text_danger(&decoded.text, decoded.is_client_bank);
-            let dates_1c = decoded
-                .dates_1c
-                .into_iter()
-                .map(|m| m.normalized)
-                .collect();
+            let dates_1c = decoded.dates_1c.into_iter().map(|m| m.normalized).collect();
             ScanReport {
                 decision: "PASS",
                 encoding: Some(decoded.source_encoding.as_str()),

@@ -30,10 +30,17 @@ pub(super) enum Space {
     Json,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum FieldKind { Normal, Short, Auth }
+pub(super) enum FieldKind {
+    Normal,
+    Short,
+    Auth,
+}
 impl FieldKind {
     pub(super) const fn min_len(self) -> u8 {
-        match self { Self::Normal | Self::Auth => 8, Self::Short => 1 }
+        match self {
+            Self::Normal | Self::Auth => 8,
+            Self::Short => 1,
+        }
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,7 +100,13 @@ pub(super) struct Lexeme {
     pub checkpoint: Option<(usize, Lead)>,
 }
 impl Lexeme {
-    fn value(context: usize, range: Range<usize>, kind: RefKind, token: Token, accepted: bool) -> Self {
+    fn value(
+        context: usize,
+        range: Range<usize>,
+        kind: RefKind,
+        token: Token,
+        accepted: bool,
+    ) -> Self {
         Self {
             body_start: Some(range.start),
             missing: 0,
@@ -211,11 +224,15 @@ impl Rules {
                 Auth if field::scheme_metadata(text, m.start(), m.end()) => None,
                 Auth => Lead::Auth.read(text, m.start(), m.end(), handles, &mut ends),
                 Rule::Uri => uri(text, m.start(), m.end(), handles, &mut ends),
-                Rule::Run(..) | Rule::Jwt | Rule::Sendgrid if text[m.start()..m.end()] == **literal => {
-                    structured(*rule, text, m.start(), m.end(), handles, &mut ends).map(|mut hit| {
-                        hit.body_start = None;
-                        hit
-                    })
+                Rule::Run(..) | Rule::Jwt | Rule::Sendgrid
+                    if text[m.start()..m.end()] == **literal =>
+                {
+                    structured(*rule, text, m.start(), m.end(), handles, &mut ends).map(
+                        |mut hit| {
+                            hit.body_start = None;
+                            hit
+                        },
+                    )
                 }
                 Rule::Run(..) | Rule::Jwt | Rule::Sendgrid => None,
             };
@@ -281,7 +298,11 @@ impl Left {
     pub fn word(self) -> bool {
         matches!(
             self,
-            Self::AsciiWord | Self::AsciiLower | Self::Underscore | Self::UnicodeWord | Self::UnicodeCjk
+            Self::AsciiWord
+                | Self::AsciiLower
+                | Self::Underscore
+                | Self::UnicodeWord
+                | Self::UnicodeCjk
         )
     }
 
@@ -340,7 +361,8 @@ pub(super) fn assignment_parts(token: &[u8]) -> impl Iterator<Item = Range<usize
 }
 
 pub(super) fn is_field_name(key: &[u8]) -> bool {
-    key.first().is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+    key.first()
+        .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
         && key
             .iter()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))

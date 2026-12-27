@@ -292,7 +292,9 @@ fn test1_live_gate2_ready_with_refused_default_egress() -> TestResult {
         "missing structured gate2_socket READY: {stdout}"
     );
     assert!(
-        stdout.contains("Check egress_route (Egress policy & upstream route): REFUSED | mode=ru_sovereign"),
+        stdout.contains(
+            "Check egress_route (Egress policy & upstream route): REFUSED | mode=ru_sovereign"
+        ),
         "missing egress_route REFUSED: {stdout}"
     );
     assert!(
@@ -370,7 +372,10 @@ fn test2_live_gate2_ready_with_allowed_local_sovereign_upstream_and_masked_proxy
         "{stdout}"
     );
     let hits_after_doctor = gate2.hits();
-    assert!(hits_after_doctor >= 1, "expected live Gate 2 probe in doctor");
+    assert!(
+        hits_after_doctor >= 1,
+        "expected live Gate 2 probe in doctor"
+    );
 
     // Part B: synthetic request through real `broxy proxy` to local mock upstream succeeds with PII masked.
     let ipc_sock = tmp.path().join("proxy.ipc");
@@ -452,7 +457,9 @@ fn test3_unreachable_and_bad_gate2_still_reports_allowed_sovereign_egress() -> T
         "{stdout_missing}"
     );
     assert!(
-        stdout_missing.contains("Check egress_route (Egress policy & upstream route): ALLOWED | mode=ru_sovereign"),
+        stdout_missing.contains(
+            "Check egress_route (Egress policy & upstream route): ALLOWED | mode=ru_sovereign"
+        ),
         "{stdout_missing}"
     );
     assert!(
@@ -487,7 +494,9 @@ fn test3_unreachable_and_bad_gate2_still_reports_allowed_sovereign_egress() -> T
         "{stdout_closed}"
     );
     assert!(
-        stdout_closed.contains("Check egress_route (Egress policy & upstream route): ALLOWED | mode=ru_sovereign"),
+        stdout_closed.contains(
+            "Check egress_route (Egress policy & upstream route): ALLOWED | mode=ru_sovereign"
+        ),
         "{stdout_closed}"
     );
 
@@ -513,7 +522,9 @@ fn test3_unreachable_and_bad_gate2_still_reports_allowed_sovereign_egress() -> T
         "{stdout_proto}"
     );
     assert!(
-        stdout_proto.contains("Check egress_route (Egress policy & upstream route): ALLOWED | mode=ru_sovereign"),
+        stdout_proto.contains(
+            "Check egress_route (Egress policy & upstream route): ALLOWED | mode=ru_sovereign"
+        ),
         "{stdout_proto}"
     );
 
@@ -627,7 +638,10 @@ fn test4_deidentified_cloud_allows_openai_and_routes_without_external_network() 
         String::from_utf8_lossy(&out_no_gate2.stderr)
     );
     let stdout_no_gate2 = String::from_utf8_lossy(&out_no_gate2.stdout);
-    assert!(stdout_no_gate2.contains("Check gate2_socket: DISABLED"), "{stdout_no_gate2}");
+    assert!(
+        stdout_no_gate2.contains("Check gate2_socket: DISABLED"),
+        "{stdout_no_gate2}"
+    );
     assert!(
         stdout_no_gate2.contains(
             "Check egress_route (Egress policy & upstream route): ALLOWED | mode=ru_deidentified_cloud"
@@ -662,7 +676,9 @@ fn test5_sovereign_refuses_foreign_proxy_route_even_with_local_primary_upstream(
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("Check gate2_socket: DISABLED"), "{stdout}");
     assert!(
-        stdout.contains("Check egress_route (Egress policy & upstream route): REFUSED | mode=ru_sovereign"),
+        stdout.contains(
+            "Check egress_route (Egress policy & upstream route): REFUSED | mode=ru_sovereign"
+        ),
         "{stdout}"
     );
     assert!(
@@ -693,7 +709,14 @@ fn test6_zero_trace_sanitizes_credentials_paths_and_queries_with_runtime_parity(
     };
 
     let assert_zero_leak = |stdout: &str, stderr: &str| {
-        for forbidden in ["user:", "topsecret", "tok123", "api_key", "/v1", "example=1"] {
+        for forbidden in [
+            "user:",
+            "topsecret",
+            "tok123",
+            "api_key",
+            "/v1",
+            "example=1",
+        ] {
             assert!(
                 !stdout.contains(forbidden) && !stderr.contains(forbidden),
                 "sensitive URL component `{forbidden}` leaked! stdout={stdout} | stderr={stderr}"
@@ -761,7 +784,8 @@ fn test6_zero_trace_sanitizes_credentials_paths_and_queries_with_runtime_parity(
     assert_eq!(out_userinfo_local.status.code(), Some(2));
     assert!(
         stdout_userinfo_local.contains("Check gate2_socket: READY")
-            && stdout_userinfo_local.contains("Check egress_route (Egress policy & upstream route): REFUSED")
+            && stdout_userinfo_local
+                .contains("Check egress_route (Egress policy & upstream route): REFUSED")
             && stdout_userinfo_local.contains("proxy.upstream=http://127.0.0.1:8000 (explicit)"),
         "{stdout_userinfo_local}"
     );
@@ -822,7 +846,8 @@ fn test6_zero_trace_sanitizes_credentials_paths_and_queries_with_runtime_parity(
     assert_eq!(out_refuse_port.status.code(), Some(2));
     assert!(
         stdout_refuse_port.contains("Check gate2_socket: READY")
-            && stdout_refuse_port.contains("Check egress_route (Egress policy & upstream route): REFUSED")
+            && stdout_refuse_port
+                .contains("Check egress_route (Egress policy & upstream route): REFUSED")
             && stdout_refuse_port.contains("proxy.upstream=https://api.openai.com (explicit)"),
         "{stdout_refuse_port}"
     );
@@ -976,12 +1001,13 @@ fn test7_stalled_gate2_socket_reports_probe_timeout_not_connect_failed() -> Test
         "expected clear timeout message: {stdout}"
     );
     assert!(
-        stdout.contains("Check egress_route (Egress policy & upstream route): ALLOWED | mode=ru_sovereign"),
+        stdout.contains(
+            "Check egress_route (Egress policy & upstream route): ALLOWED | mode=ru_sovereign"
+        ),
         "egress_route must still report ALLOWED independently: {stdout}"
     );
     assert!(
-        stderr.contains("gate2_socket=UNREACHABLE")
-            && stderr.contains("egress_route=ALLOWED"),
+        stderr.contains("gate2_socket=UNREACHABLE") && stderr.contains("egress_route=ALLOWED"),
         "{stderr}"
     );
     Ok(())
@@ -1106,7 +1132,11 @@ fn test9_doctor_connect_enabled_under_ru_sovereign_distinguishes_mitm_and_keeps_
             .spawn()?,
     );
     let mut announce2 = String::new();
-    let stdout2 = no_mitm_proxy.0.stdout.take().ok_or("missing proxy stdout")?;
+    let stdout2 = no_mitm_proxy
+        .0
+        .stdout
+        .take()
+        .ok_or("missing proxy stdout")?;
     BufReader::new(stdout2).read_line(&mut announce2)?;
     assert!(announce2.contains("mitm=false"), "{announce2}");
     let listen2: SocketAddr = announce2

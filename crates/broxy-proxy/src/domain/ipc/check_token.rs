@@ -91,9 +91,7 @@ impl fmt::Debug for CheckTokenFrame {
 pub fn is_valid_check_token(raw: &str) -> bool {
     raw.strip_prefix(CHECK_TOKEN_PREFIX).is_some_and(|hex| {
         hex.len() == CHECK_TOKEN_HEX_LEN
-            && hex
-                .bytes()
-                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
     })
 }
 

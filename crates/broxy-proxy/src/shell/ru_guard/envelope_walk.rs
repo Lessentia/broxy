@@ -117,7 +117,10 @@ pub(super) fn inject_cached_primer(root: &mut Value) {
                     }
                 }
                 None => {
-                    obj.insert("system".to_owned(), Value::String(SYSTEM_PROMPT_PRIMER.to_owned()));
+                    obj.insert(
+                        "system".to_owned(),
+                        Value::String(SYSTEM_PROMPT_PRIMER.to_owned()),
+                    );
                 }
                 Some(_) => {}
             }
@@ -131,7 +134,10 @@ pub(super) fn inject_cached_primer(root: &mut Value) {
                         .is_some_and(|c| c.contains(SYSTEM_PROMPT_PRIMER))
             });
             if !already_primed {
-                messages.insert(0, json!({"role": "system", "content": SYSTEM_PROMPT_PRIMER}));
+                messages.insert(
+                    0,
+                    json!({"role": "system", "content": SYSTEM_PROMPT_PRIMER}),
+                );
             }
         }
         return;

@@ -8,7 +8,11 @@ use std::time::Instant;
 #[test]
 fn detects_abbreviated_passport_and_birth_cert_anchors() {
     let cases = [
-        ("Пасп.: 45 10 123456", "45 10 123456", RuEntityKind::PassportRf),
+        (
+            "Пасп.: 45 10 123456",
+            "45 10 123456",
+            RuEntityKind::PassportRf,
+        ),
         (
             "Пасп. РФ 40 11 293746",
             "40 11 293746",
@@ -93,7 +97,11 @@ fn masks_complete_passport_series_and_number_with_abbreviated_ser_nom() {
 fn detects_context_gated_ocr_typo_confusable_digits_including_compact_and_multi_line() {
     let cases = [
         // Cyrillic О -> 0 (2-byte UTF-8)
-        ("Пасп.: 45 10 12О456", "45 10 12О456", RuEntityKind::PassportRf),
+        (
+            "Пасп.: 45 10 12О456",
+            "45 10 12О456",
+            RuEntityKind::PassportRf,
+        ),
         (
             "// Пасп.: 40 11 29О746\nКод = 1;",
             "40 11 29О746",
@@ -187,7 +195,8 @@ fn detects_context_gated_ocr_typo_confusable_digits_including_compact_and_multi_
     }
 
     // 6 passports on one line under a single label must ALL be caught.
-    let six = "Пасп.: 45 10 12О456, 45 11 12О457, 45 12 12О458, 45 13 12О459, 45 14 12О460, 45 15 12О461";
+    let six =
+        "Пасп.: 45 10 12О456, 45 11 12О457, 45 12 12О458, 45 13 12О459, 45 14 12О460, 45 15 12О461";
     let six_spans = scan_ru_pii(six);
     let matched_values: Vec<&str> = six_spans
         .iter()

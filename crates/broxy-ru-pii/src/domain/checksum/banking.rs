@@ -36,8 +36,10 @@ pub fn is_valid_bik(input: &str) -> bool {
 /// using the CBR `[7, 1, 3, ...]` weight algorithm over `bik[6..9] || account[0..20]`.
 #[must_use]
 pub fn is_valid_settlement_account(bik: &str, account: &str) -> bool {
-    let (Some(b), Some(a)) = (parse_exact_digits::<9>(bik), parse_exact_digits::<20>(account))
-    else {
+    let (Some(b), Some(a)) = (
+        parse_exact_digits::<9>(bik),
+        parse_exact_digits::<20>(account),
+    ) else {
         return false;
     };
     if !is_valid_bik(bik) || all_same_digit(&a) {
@@ -50,8 +52,10 @@ pub fn is_valid_settlement_account(bik: &str, account: &str) -> bool {
 /// 9-digit BIK using the CBR `[7, 1, 3, ...]` weight algorithm over `0 || bik[4..6] || account`.
 #[must_use]
 pub fn is_valid_correspondent_account(bik: &str, account: &str) -> bool {
-    let (Some(b), Some(a)) = (parse_exact_digits::<9>(bik), parse_exact_digits::<20>(account))
-    else {
+    let (Some(b), Some(a)) = (
+        parse_exact_digits::<9>(bik),
+        parse_exact_digits::<20>(account),
+    ) else {
         return false;
     };
     if !is_valid_bik(bik) || !account.starts_with("30101") || all_same_digit(&a) {
