@@ -751,3 +751,76 @@ fn interned_myers_matches_reference_optimality_with_surplus_repeats() -> Result<
     }
     Ok(())
 }
+
+#[test]
+fn histogram_precheck_preserves_long_line_and_partial_dense_parity() -> Result<(), String> {
+    const MYERS_MAX_D: usize = 2_048;
+
+    // 1. 50k partial dense (1,500 changed at top + 47,000 shared + 1,500 changed at bottom):
+    // D = 6,000 > MAX_D with zero common prefix/suffix -> safe fallback and exact round-trip.
+    const N: usize = 50_000;
+    let mut old_50k = String::with_capacity(N * 28);
+    let mut new_50k = String::with_capacity(N * 28);
+    for idx in 0..N {
+        let base = format!("record {idx:06} value alpha\n");
+        old_50k.push_str(&base);
+        if !(1_500..N - 1_500).contains(&idx) {
+            new_50k.push_str(&format!("record {idx:06} value bravo\n"));
+        } else {
+            new_50k.push_str(&base);
+        }
+    }
+    let partial_patch = unified_diff(&old_50k, &new_50k, "A", "B");
+    assert_eq!(
+        (partial_patch.removed_lines, partial_patch.added_lines),
+        (N, N)
+    );
+    assert_eq!(
+        apply_unified_patch(&old_50k, &partial_patch.unified)?,
+        new_50k
+    );
+
+    // 2. Long lines (> 80 bytes) with identical 32-byte prefix and 32-byte suffix,
+    // differing only in the middle, right at D = 2048 vs D = 2050.
+    let pre = "P".repeat(32);
+    let suf = "S".repeat(32);
+    let build_long = |head_extra: usize| {
+        let mut old = String::new();
+        let mut new = String::new();
+        for idx in 0..(512 + head_extra) {
+            old.push_str(&format!("{pre}-old-head-{idx:04}-{suf}\n"));
+            new.push_str(&format!("{pre}-new-head-{idx:04}-{suf}\n"));
+        }
+        for idx in 0..100 {
+            let shared = format!("{pre}-shared---{idx:04}-{suf}\n");
+            old.push_str(&shared);
+            new.push_str(&shared);
+        }
+        for idx in 0..512 {
+            old.push_str(&format!("{pre}-old-tail-{idx:04}-{suf}\n"));
+            new.push_str(&format!("{pre}-new-tail-{idx:04}-{suf}\n"));
+        }
+        (old, new)
+    };
+
+    let (old_ok, new_ok) = build_long(0);
+    let ok_patch = unified_diff(&old_ok, &new_ok, "A", "B");
+    assert_eq!(ok_patch.removed_lines + ok_patch.added_lines, MYERS_MAX_D);
+    assert_eq!(
+        (ok_patch.removed_lines, ok_patch.added_lines),
+        (1_024, 1_024)
+    );
+    assert_eq!(apply_unified_patch(&old_ok, &ok_patch.unified)?, new_ok);
+
+    let (old_over, new_over) = build_long(1);
+    let over_patch = unified_diff(&old_over, &new_over, "A", "B");
+    assert_eq!(
+        (over_patch.removed_lines, over_patch.added_lines),
+        (1_125, 1_125)
+    );
+    assert_eq!(
+        apply_unified_patch(&old_over, &over_patch.unified)?,
+        new_over
+    );
+    Ok(())
+}
