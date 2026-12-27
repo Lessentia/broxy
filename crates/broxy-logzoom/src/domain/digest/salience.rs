@@ -30,25 +30,36 @@ pub(super) enum SpanKind {
 
 /// Returns `(priority_rank, family_key)` aligned with `triage::report` category priority so root
 /// causes (crash/traceback/panic/rustc/test/OS) beat downstream HTTP/noisy errors under budget.
-pub(super) fn block_priority(kind: BlockKind, head: &str) -> (u8, String) {
+pub(in crate::domain) fn block_priority(
+    kind: BlockKind,
+    head: &str,
+    body_hint: Option<&str>,
+) -> (u8, String) {
+    if matches!(kind, BlockKind::Traceback | BlockKind::TracebackDone | BlockKind::PanicHeader)
+        && let Some(hint) = body_hint
+        && let Some(DiagnosticKind::Coded { primary, .. }) = classify_line(hint)
+    {
+        return (0, primary.code);
+    }
     let kind_rank = match kind {
-        BlockKind::Traceback
-        | BlockKind::TracebackDone
-        | BlockKind::PanicHeader
-        | BlockKind::Assert
-        | BlockKind::PytestError
-        | BlockKind::JsTestFailure => Some(0u8),
+        BlockKind::Traceback | BlockKind::TracebackDone | BlockKind::PanicHeader
+        | BlockKind::Assert | BlockKind::PytestError | BlockKind::JsTestFailure => Some(0u8),
         BlockKind::Rustc | BlockKind::RustcNote => Some(1u8),
         BlockKind::Idle | BlockKind::Generic => None,
     };
     let (code_rank, family) = match classify_line(head) {
-        Some(DiagnosticKind::Coded { primary, .. }) => {
-            (category_rank(primary.category), primary.code)
+        Some(DiagnosticKind::Coded { primary, .. }) => (category_rank(primary.category), primary.code),
+        Some(DiagnosticKind::Unclassified) if kind == BlockKind::Generic && has_fatal_word(head) => {
+            (2u8, "FATAL".to_owned())
         }
         Some(DiagnosticKind::Unclassified) | None => (5u8, block_kind_tag(kind).to_owned()),
     };
-    let rank = kind_rank.map_or(code_rank, |r| r.min(code_rank));
-    (rank, family)
+    (kind_rank.map_or(code_rank, |r| r.min(code_rank)), family)
+}
+
+fn has_fatal_word(line: &str) -> bool {
+    line.split(|c: char| !c.is_alphanumeric())
+        .any(|w| w.eq_ignore_ascii_case("fatal") || w.eq_ignore_ascii_case("critical"))
 }
 
 fn category_rank(category: &str) -> u8 {

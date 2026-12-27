@@ -4,15 +4,15 @@
 //! tail, repeats, and dense stderr while admitting root-cause blocks and decisive lines first
 //! and disclosing every omitted span with exact `LineMap` coordinates.
 
-use std::collections::HashMap;
-
 use super::super::window::LineMap;
 use super::causal::ErrorBlock;
 use super::salience::LineTier;
-use super::DigestConfig;
+use super::{DigestConfig, DrillAccess};
 
+mod family;
 mod plan;
 mod secondary;
+use family::{build_omitted_blocks_notice, max_omitted_notice_bytes, select_admission_order};
 use plan::{BlockPlan, UpgradeSlot};
 use secondary::{build_bounded_repeats, build_bounded_stderr, build_bounded_tail};
 
@@ -39,6 +39,7 @@ pub(super) struct AgentSpec {
     pub raw_chars: usize,
     pub index_at: usize,
     pub budget: usize,
+    pub drill: DrillAccess,
     pub config: DigestConfig,
 }
 
@@ -57,7 +58,7 @@ pub(super) fn render_agent_body(
         .iter()
         .filter_map(|b| BlockPlan::from_block(b, map, lines, spec.config.max_line_chars))
         .collect();
-    let order = priority_order(&plans);
+    let order = select_admission_order(&plans, spec.drill);
 
     // For opaque non-zero failures (`unique_errors == 0`), prioritize `[TAIL]` before repeats/stderr.
     let opaque_tail = if plans.is_empty() && spec.is_failure {
@@ -72,10 +73,17 @@ pub(super) fn render_agent_body(
     let mut omitted_notice = String::new();
     if !plans.is_empty() && used + "[ERRORS]\n".len() <= spec.budget {
         used += "[ERRORS]\n".len();
-        let (after_admit, mut admitted) =
-            admit_tier_zero(&mut plans, &order, map, max_line, used, spec.budget);
+        let (after_admit, mut admitted) = admit_tier_zero(
+            &mut plans,
+            &order,
+            map,
+            max_line,
+            spec.drill,
+            used,
+            spec.budget,
+        );
         used = after_admit;
-        omitted_notice = build_omitted_blocks_notice(&plans);
+        omitted_notice = build_omitted_blocks_notice(&plans, spec.drill);
         used += omitted_notice.len();
         used = water_fill_tier(&mut plans, &mut admitted, map, LineTier::Proof, used, spec.budget);
         if omitted_notice.is_empty() {
@@ -139,31 +147,17 @@ pub(super) fn render_agent_body(
     }
 }
 
-fn priority_order(plans: &[BlockPlan]) -> Vec<usize> {
-    let mut family_counts: HashMap<(u8, &str), usize> = HashMap::new();
-    let mut keys: Vec<(u8, usize, usize)> = Vec::with_capacity(plans.len());
-    for (idx, plan) in plans.iter().enumerate() {
-        let entry = family_counts
-            .entry((plan.priority, plan.family.as_str()))
-            .or_insert(0);
-        let occ = *entry;
-        *entry += 1;
-        keys.push((plan.priority, occ, idx));
-    }
-    keys.sort_unstable();
-    keys.into_iter().map(|(_, _, idx)| idx).collect()
-}
-
 fn admit_tier_zero(
     plans: &mut [BlockPlan],
     order: &[usize],
     map: &LineMap,
     max_line: usize,
+    drill: DrillAccess,
     mut used: usize,
     budget: usize,
 ) -> (usize, Vec<AdmittedPlan>) {
     let total = plans.len();
-    let max_notice = format!("... (+{total} omitted error blocks, L{max_line}..{max_line})\n").len();
+    let max_notice = max_omitted_notice_bytes(total, max_line, drill);
     let min_head_opt = plans.iter().map(BlockPlan::head_len).min();
     let min_head = min_head_opt.unwrap_or(MIN_BLOCK_HEAD_BYTES);
     let mut admitted = Vec::new();
@@ -253,27 +247,5 @@ fn try_upgrade_plan(
     } else {
         plan.set_slot(slot, false);
         None
-    }
-}
-
-fn build_omitted_blocks_notice(plans: &[BlockPlan]) -> String {
-    let mut count = 0usize;
-    let mut first = usize::MAX;
-    let mut last = 0usize;
-    for plan in plans {
-        if !plan.admitted {
-            count += 1;
-            first = first.min(plan.source_line);
-            last = last.max(plan.source_line);
-        }
-    }
-    if count == 0 {
-        return String::new();
-    }
-    let unit = if count == 1 { "block" } else { "blocks" };
-    if first == last {
-        format!("... (+{count} omitted error {unit}, L{first})\n")
-    } else {
-        format!("... (+{count} omitted error {unit}, L{first}..{last})\n")
     }
 }

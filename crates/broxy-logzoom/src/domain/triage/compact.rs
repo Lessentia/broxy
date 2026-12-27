@@ -95,6 +95,21 @@ fn compact_online(
     if rendered.over_budget {
         return None;
     }
+    // Hand off error storms on large logs to `agent_digest()` for compact family sampling.
+    const ONLINE_ERROR_STORM_BYTES: usize = 4 * 1024;
+    const ONLINE_ERROR_STORM_LINES: usize = 16;
+    if text.len() > BUDGET
+        && rendered.body.len() > ONLINE_ERROR_STORM_BYTES
+        && rendered
+            .body
+            .lines()
+            .filter(|line| super::super::diagnostics::is_error_line(line))
+            .take(ONLINE_ERROR_STORM_LINES + 1)
+            .count()
+            > ONLINE_ERROR_STORM_LINES
+    {
+        return None;
+    }
     let header = online_header(
         failure.as_deref(),
         handle,
@@ -268,3 +283,5 @@ fn scrub_segment(text: &str, out: &mut String) {
         }
     }
 }
+
+pub(in crate::domain) use classify::{classify_progress, go_run_name};

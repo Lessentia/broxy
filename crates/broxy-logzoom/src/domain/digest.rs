@@ -14,6 +14,7 @@ mod truncate;
 use budget::{AgentSpec, render_agent_body};
 use causal::{classify_errors, render_errors};
 pub use normalize::{normalize_error_identity, normalize_template};
+pub(super) use salience::block_priority;
 use truncate::truncate_line;
 
 const OPAQUE_FAILURE_TAIL_LINES: usize = 12;
@@ -78,6 +79,13 @@ pub fn build_digest_from_cleaned(
         omitted_lines: 0,
     }
     .digest(handle, config)
+}
+
+/// Whether a live `LogStore` reference is available for follow-up `slice`/`grep`/`facts` drill-down.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DrillAccess {
+    Offline,
+    StoredRef,
 }
 
 enum RenderTarget {
@@ -148,6 +156,11 @@ impl<T: AsRef<str>> Evidence<T> {
                 }
             }
             RenderTarget::Agent { budget } => {
+                let drill = if handle.is_empty() {
+                    DrillAccess::Offline
+                } else {
+                    DrillAccess::StoredRef
+                };
                 let spec = AgentSpec {
                     boundary,
                     has_stderr: !stderr.is_empty(),
@@ -156,6 +169,7 @@ impl<T: AsRef<str>> Evidence<T> {
                     raw_chars,
                     index_at,
                     budget,
+                    drill,
                     config: *config,
                 };
                 render_agent_body(

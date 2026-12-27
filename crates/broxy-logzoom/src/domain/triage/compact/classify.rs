@@ -9,7 +9,7 @@ use super::metrics::{DurationUnit, parse_decimal_scaled};
 use super::prefix::strip_eol;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ProgressKind {
+pub(in crate::domain) enum ProgressKind {
     Compile,
     Check,
     Download,
@@ -38,15 +38,31 @@ impl ProgressKind {
             Self::PytestSkipped => "pytest skipped",
         }
     }
+
+    pub(in crate::domain) const fn bucket_id(self) -> u64 {
+        match self {
+            Self::Compile => 1,
+            Self::Check => 2,
+            Self::Download => 3,
+            Self::Downloaded => 4,
+            Self::Fresh => 5,
+            Self::RustTestOk => 6,
+            Self::RustTestIgnored => 7,
+            Self::GoPkgOk => 8,
+            Self::PytestOk => 9,
+            Self::PytestSkipped => 10,
+            Self::JsTestPass => 11,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct ParsedProgress {
+pub(in crate::domain) struct ParsedProgress {
     pub kind: ProgressKind,
     pub duration_ns: Option<u64>,
 }
 
-pub(super) fn go_run_name(raw: &str) -> Option<&str> {
+pub(in crate::domain) fn go_run_name(raw: &str) -> Option<&str> {
     let line = strip_eol(raw)?;
     let after = line.strip_prefix("=== RUN")?;
     if !after.starts_with(' ') {
@@ -74,7 +90,7 @@ pub(super) fn go_pass_duration_ns(raw: &str, expected_name: &str) -> Option<u64>
     Some(duration_ns)
 }
 
-pub(super) fn classify_progress(raw: &str) -> Option<ParsedProgress> {
+pub(in crate::domain) fn classify_progress(raw: &str) -> Option<ParsedProgress> {
     let line = strip_eol(raw)?;
     let parsed = classify_progress_syntax(line.trim_start_matches(' '))?;
     if line.contains("{{ref:") || is_error_line(line) {

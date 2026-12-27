@@ -106,7 +106,8 @@ pub(super) fn classify_errors(
         }
         last_end = end;
         let position = *positions.entry(key).or_insert_with(|| {
-            let (priority, family) = block_priority(initial_kind, head);
+            let body_hint = block_body_hint(initial_kind, lines, index, end);
+            let (priority, family) = block_priority(initial_kind, head, body_hint);
             let slot = errors.len();
             errors.push(ErrorBlock {
                 kind: initial_kind,
@@ -300,6 +301,29 @@ fn can_bridge_blank(
         | BlockKind::Traceback
         | BlockKind::TracebackDone
         | BlockKind::Generic => false,
+    }
+}
+
+fn block_body_hint<'a>(
+    kind: BlockKind,
+    lines: &[&'a str],
+    start: usize,
+    end: usize,
+) -> Option<&'a str> {
+    match kind {
+        BlockKind::Traceback | BlockKind::TracebackDone => lines
+            .get(start + 1..end)
+            .and_then(|rest| rest.iter().rev().copied().find(|l| !l.trim().is_empty())),
+        BlockKind::PanicHeader => (end > start + 1)
+            .then(|| lines.get(start + 1).copied())
+            .flatten(),
+        BlockKind::Idle
+        | BlockKind::Rustc
+        | BlockKind::RustcNote
+        | BlockKind::Assert
+        | BlockKind::PytestError
+        | BlockKind::JsTestFailure
+        | BlockKind::Generic => None,
     }
 }
 

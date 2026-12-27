@@ -17,7 +17,7 @@ mod report;
 mod scrub;
 
 use compact::compact;
-pub(super) use compact::scrub_agent_stream;
+pub(super) use compact::{classify_progress, go_run_name, scrub_agent_stream};
 use extract::{
     GoSegmentState, TracebackBlock, collect_assert_excerpt, collect_rustc_excerpt,
     find_headless_python_loc, is_rustc_pointer_host, scan_go_panic_loc, scan_pytest_error_block,
