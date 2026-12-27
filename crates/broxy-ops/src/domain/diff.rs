@@ -1,5 +1,7 @@
 //! Byte-exact comparison and zero-context unified patches.
 
+mod myers;
+
 use super::compare::{DiffKind, compare_bytes};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,19 +73,7 @@ pub fn unified_diff(old: &str, new: &str, label_old: &str, label_new: &str) -> D
 fn text_patch(old: &str, new: &str, label_old: &str, label_new: &str) -> DiffReport {
     let old: Vec<_> = old.split_inclusive('\n').collect();
     let new: Vec<_> = new.split_inclusive('\n').collect();
-    let (mut old, mut new) = (old.as_slice(), new.as_slice());
-    let mut prefix = 0;
-    while let ([a, rest_a @ ..], [b, rest_b @ ..]) = (old, new)
-        && a == b
-    {
-        (old, new) = (rest_a, rest_b);
-        prefix += 1;
-    }
-    while let ([rest_a @ .., a], [rest_b @ .., b]) = (old, new)
-        && a == b
-    {
-        (old, new) = (rest_a, rest_b);
-    }
+    let (prefix, old, new, _) = myers::trim_common(&old, &new);
     let edits = edit_script(old, new);
     let mut report = DiffReport {
         identical: false,
@@ -141,9 +131,11 @@ fn edit_script(old: &[&str], new: &[&str]) -> Vec<Edit> {
     const MAX_CELLS: usize = 250_000;
     let stride = new.len() + 1;
     let cells = (old.len() + 1).saturating_mul(stride);
-    if cells > MAX_CELLS || old.is_empty() || new.is_empty() {
-        let mut edits = vec![Edit::Delete; old.len()];
-        edits.extend(std::iter::repeat_n(Edit::Insert, new.len()));
+    if old.is_empty() || new.is_empty() || cells > MAX_CELLS {
+        // Avoid a quadratic table for large inputs. Try a short edit script
+        // before replacing the entire middle, keeping the small-input tie rules.
+        let mut edits = Vec::with_capacity(old.len() + new.len());
+        myers::solve_bounded(old, new, &mut edits);
         return edits;
     }
 

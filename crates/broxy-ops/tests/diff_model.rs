@@ -194,20 +194,60 @@ fn patch_decoder_rejects_false_coordinates_on_either_side() {
 }
 
 #[test]
-fn deletion_breaks_lcs_ties_and_matrix_budget_is_inclusive() -> Result<(), String> {
+fn deletion_breaks_lcs_ties_and_sparse_edits_survive_the_matrix_limit() -> Result<(), String> {
     let tie = unified_diff("a\nb\n", "b\na\n", "A", "B");
     assert_eq!(
         tie.unified,
         "--- A\n+++ B\n@@ -1,1 +0,0 @@\n-a\n@@ -2,0 +2,1 @@\n+a\n"
     );
-    // The existing 250,000-cell budget includes the empty suffix row and column.
-    for (lines, changes) in [(499, 2), (500, 500)] {
+    // A pair of distant edits must stay compact on both sides of the matrix limit.
+    for lines in [499, 500, 501, 50_000] {
         let middle = "shared\n".repeat(lines - 2);
         let old = format!("old\n{middle}before\n");
         let new = format!("new\n{middle}after\n");
         let patch = unified_diff(&old, &new, "A", "B");
+        assert_eq!((patch.removed_lines, patch.added_lines), (2, 2));
+        assert_eq!(apply_unified_patch(&old, &patch.unified)?, new);
+    }
+    // At 66 edits only the inclusive 250,000-cell table keeps the middle.
+    for (lines, changes) in [(499, 33), (500, 500)] {
+        let middle = "shared\n".repeat(lines - 33);
+        let old = format!("{}{middle}before\n", "old\n".repeat(32));
+        let new = format!("{}{middle}after\n", "new\n".repeat(32));
+        let patch = unified_diff(&old, &new, "A", "B");
         assert_eq!((patch.removed_lines, patch.added_lines), (changes, changes));
         assert_eq!(apply_unified_patch(&old, &patch.unified)?, new);
+    }
+    Ok(())
+}
+
+#[test]
+fn large_sparse_search_counts_insertions_and_deletions_together() -> Result<(), String> {
+    let middle = "повтор\r\n".repeat(1_000);
+    for (removed, added) in [(1, 0), (0, 1), (32, 31), (32, 32), (32, 33), (0, 65)] {
+        let old = format!("{}{middle}", "gone\n".repeat(removed));
+        let new = format!("{middle}{}", "new\n".repeat(added));
+        let patch = unified_diff(&old, &new, "A", "B");
+        let expected = if removed == 0 || added == 0 || removed + added <= 64 {
+            (removed, added)
+        } else {
+            (removed + 1_000, added + 1_000)
+        };
+        assert_eq!((patch.removed_lines, patch.added_lines), expected);
+        assert_eq!(apply_unified_patch(&old, &patch.unified)?, new);
+    }
+    Ok(())
+}
+
+#[test]
+fn large_sparse_diff_keeps_offsets_and_missing_newline_markers() -> Result<(), String> {
+    let body = "x\n".repeat(800);
+    let old = format!("header\n{body}tail");
+    let new = format!("header\ninsert\n{body}changed\n");
+    for (a, b) in [(&old, &new), (&new, &old)] {
+        let patch = unified_diff(a, b, "A", "B");
+        assert_eq!(patch.removed_lines + patch.added_lines, 3);
+        assert_eq!(apply_unified_patch(a, &patch.unified)?, *b);
     }
     Ok(())
 }
