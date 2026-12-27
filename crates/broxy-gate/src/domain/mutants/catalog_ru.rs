@@ -62,12 +62,13 @@ macro_rules! ru_mutants {
                 target: "astra_session_burn_props",
                 witness: "prop_alias_never_expands_inside_emails_paths_or_identifiers_and_enforces_capacity",
             },
+            // After rustfmt splits the OR chain, its first term still controls the always-true mutant.
             Mutant {
                 id: "contour-perimeter-pin",
                 expected_failure: "perimeter ip mismatch",
                 path: "crates/broxy-proxy/src/domain/contour_http.rs",
-                before: "    a == 127 || a == 10 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168) || (a == 169 && b == 254)",
-                after: "    let _ = (a, b); true",
+                before: "    a == 127",
+                after: "    true",
                 package: "broxy-proxy",
                 target: "astra_contour_gate2_props",
                 witness: "prop_perimeter_check_blocks_public_ipv4_and_allows_loopback_and_rfc1918",
