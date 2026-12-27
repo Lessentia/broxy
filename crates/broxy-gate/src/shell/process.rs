@@ -72,20 +72,34 @@ fn linker_value(token: &str) -> Option<&str> {
         .or_else(|| token.strip_prefix("-Clinker="))
 }
 
-fn strip_fuse_ld_tokens<'a>(tokens: &[&'a str]) -> Vec<&'a str> {
+fn basename(val: &str) -> Option<&str> {
+    Path::new(val).file_name().and_then(std::ffi::OsStr::to_str)
+}
+
+fn is_compiler_driver(name: &str) -> bool {
+    let core = name
+        .rsplit('-')
+        .find(|p| !p.is_empty() && !p.chars().all(|c| c.is_ascii_digit() || c == '.'));
+    matches!(core, Some("cc" | "c++" | "gcc" | "g++" | "clang" | "clang++"))
+}
+
+fn is_non_driver_linker(val: &str) -> bool {
+    basename(val).is_none_or(|name| !is_compiler_driver(name))
+}
+
+fn strip_conflicting_linker_tokens<'a>(tokens: &[&'a str]) -> Vec<&'a str> {
     let mut kept = Vec::with_capacity(tokens.len());
     let mut idx = 0usize;
     while let Some(&token) = tokens.get(idx) {
         if token == "-C"
-            && tokens
-                .get(idx.saturating_add(1))
-                .and_then(|next| next.strip_prefix("link-arg=-fuse-ld="))
-                .is_some()
+            && let Some(&next) = tokens.get(idx.saturating_add(1))
+            && (fuse_ld_value(next).is_some()
+                || linker_value(next).is_some_and(is_non_driver_linker))
         {
             idx = idx.saturating_add(2);
             continue;
         }
-        if fuse_ld_value(token).is_some() {
+        if fuse_ld_value(token).is_some() || linker_value(token).is_some_and(is_non_driver_linker) {
             idx = idx.saturating_add(1);
             continue;
         }
@@ -107,25 +121,17 @@ fn resolve_rustflags_env(
         if extra_tokens.is_empty() {
             return RustflagsEnv::Encoded(raw.to_owned());
         }
-        let existing: Vec<&str> = if raw.is_empty() {
-            Vec::new()
-        } else {
-            raw.split(ENCODED_SEP).collect()
-        };
-        let mut kept = strip_fuse_ld_tokens(&existing);
+        let existing: Vec<&str> = if raw.is_empty() { Vec::new() } else { raw.split(ENCODED_SEP).collect() };
+        let mut kept = strip_conflicting_linker_tokens(&existing);
         kept.extend(extra_tokens);
         return RustflagsEnv::Encoded(kept.join(&ENCODED_SEP.to_string()));
     }
     let raw = plain.unwrap_or_default();
     if extra_tokens.is_empty() {
-        return if raw.trim().is_empty() {
-            RustflagsEnv::Unset
-        } else {
-            RustflagsEnv::Plain(raw.to_owned())
-        };
+        return if raw.trim().is_empty() { RustflagsEnv::Unset } else { RustflagsEnv::Plain(raw.to_owned()) };
     }
     let existing: Vec<&str> = raw.split_whitespace().collect();
-    let mut kept = strip_fuse_ld_tokens(&existing);
+    let mut kept = strip_conflicting_linker_tokens(&existing);
     kept.extend(extra_tokens);
     RustflagsEnv::Plain(kept.join(" "))
 }
@@ -134,10 +140,6 @@ fn current_rustflags(extra: Option<&str>) -> RustflagsEnv {
     let encoded = env::var_os("CARGO_ENCODED_RUSTFLAGS").and_then(|v| v.into_string().ok());
     let plain = env::var_os("RUSTFLAGS").and_then(|v| v.into_string().ok());
     resolve_rustflags_env(encoded.as_deref(), plain.as_deref(), extra)
-}
-
-fn basename(val: &str) -> Option<&str> {
-    Path::new(val).file_name().and_then(std::ffi::OsStr::to_str)
 }
 
 fn linker_name_from_tokens(tokens: &[&str]) -> &'static str {
@@ -165,7 +167,8 @@ fn linker_name_from_tokens(tokens: &[&str]) -> &'static str {
     match direct.and_then(basename) {
         Some("mold" | "ld.mold") => return "mold",
         Some("lld" | "ld.lld") => return "lld",
-        None | Some("cc" | "gcc" | "g++" | "clang" | "clang++" | "musl-gcc") => {}
+        None => {}
+        Some(name) if is_compiler_driver(name) => {}
         Some(_) => return "default",
     }
     match fuse_ld.and_then(basename) {
@@ -327,6 +330,17 @@ mod tests {
 
         let driver_with_fuse = resolve_rustflags_env(None, Some("-C link-arg=-fuse-ld=mold -C linker=cc"), None);
         assert_eq!(linker_name_from_env(&driver_with_fuse), "mold");
+        let ver_driver = resolve_rustflags_env(None, Some("-C linker=clang-18 -C link-arg=-fuse-ld=mold"), None);
+        assert_eq!(linker_name_from_env(&ver_driver), "mold");
+        let triple_gcc = resolve_rustflags_env(None, Some("-C linker=x86_64-linux-gnu-gcc -C link-arg=-fuse-ld=mold"), None);
+        assert_eq!(linker_name_from_env(&triple_gcc), "mold");
+        let direct_lld = resolve_rustflags_env(None, Some("-C linker=ld.lld"), Some(MOLD_FLAG));
+        assert_eq!(direct_lld, RustflagsEnv::Plain(MOLD_FLAG.to_owned()));
+        assert_eq!(linker_name_from_env(&direct_lld), "mold");
+        let keep_driver = resolve_rustflags_env(None, Some("-C linker=clang-18 -C link-arg=-fuse-ld=lld"), Some(MOLD_FLAG));
+        assert_eq!(keep_driver, RustflagsEnv::Plain("-C linker=clang-18 -C link-arg=-fuse-ld=mold".to_owned()));
+        let direct_lld_auto = resolve_rustflags_env(None, Some("-C linker=ld.lld"), None);
+        assert_eq!(linker_name_from_env(&direct_lld_auto), "lld");
 
         let cache_path = resolve_rustflags_env(None, Some("-L native=/tmp/mold-cache"), None);
         assert_eq!(linker_name_from_env(&cache_path), "default");
