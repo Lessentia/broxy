@@ -1,68 +1,76 @@
 //! Multi-layer encoding & decoding primitives (JSON string unescape + `\uXXXX`, URL `%XX`,
 //! Base64, Hex, `windows-1251` mojibake, quoted-printable, HTML numeric entities).
 
+use std::{borrow::Cow, collections::HashSet};
+
+const MAX_DECODED_VIEWS: usize = 96;
+
 /// Expands a text buffer through up to 6 recursive decoding layers so stacked evasions
 /// (including JSONL double-escaped tool payloads) become visible to detectors.
 #[must_use]
 pub fn expand_decoded_views(input: &str) -> Vec<String> {
     let mut views = vec![input.to_string()];
-    let mut frontier = vec![input.to_string()];
-    let stripped = strip_invisible_and_breaks(input);
-    if stripped != input {
-        push_if_new(&mut views, &mut frontier, stripped);
+    let mut seen = HashSet::new();
+    if let Cow::Owned(stripped) = compact_cow(input) {
+        push_if_new(&mut views, &mut seen, stripped);
     }
+    let mut start = 0usize;
     for _depth in 0..6 {
-        let mut next = Vec::new();
-        for item in &frontier {
-            let compact = strip_invisible_and_breaks(item);
-            push_if_new(&mut views, &mut next, unescape_json_slashes(item));
-            push_if_new(&mut views, &mut next, decode_json_unicode(item));
-            if let Some(d) = decode_percent(&compact) {
-                push_if_new(&mut views, &mut next, d);
-            }
-            if let Some(d) = decode_quoted_printable(&compact) {
-                push_if_new(&mut views, &mut next, d);
-            }
-            push_if_new(&mut views, &mut next, decode_html_numeric_entities(&compact));
-            push_if_new(&mut views, &mut next, decode_cp1251_mojibake(item));
-            for token in extract_encoded_tokens(&compact) {
-                if let Some(decoded) = decode_base64_utf8(&token) {
-                    push_if_new(&mut views, &mut next, decoded);
-                }
-                if let Some(decoded) = decode_hex_utf8(&token) {
-                    push_if_new(&mut views, &mut next, decoded);
-                }
+        let end = views.len();
+        if start == end || end >= MAX_DECODED_VIEWS { break; }
+        for idx in start..end {
+            if views.len() >= MAX_DECODED_VIEWS { break; }
+            if idx == 0 {
+                expand_item(input, &mut views, &mut seen);
+            } else if let Some(item) = views.get(idx).cloned() {
+                expand_item(&item, &mut views, &mut seen);
             }
         }
-        if next.is_empty() {
-            break;
-        }
-        frontier = next;
+        start = end;
     }
     views
+}
+
+fn expand_item(item: &str, views: &mut Vec<String>, seen: &mut HashSet<String>) {
+    let compact = compact_cow(item);
+    push_if_new(views, seen, unescape_json_slashes(item));
+    push_if_new(views, seen, decode_json_unicode(item));
+    if let Some(d) = decode_percent(&compact) { push_if_new(views, seen, d); }
+    if let Some(d) = decode_quoted_printable(&compact) { push_if_new(views, seen, d); }
+    push_if_new(views, seen, decode_html_numeric_entities(&compact));
+    push_if_new(views, seen, decode_cp1251_mojibake(item));
+    for token in iter_encoded_tokens(&compact) {
+        if views.len() >= MAX_DECODED_VIEWS { break; }
+        if let Some(d) = decode_base64_utf8(token) { push_if_new(views, seen, d); }
+        if let Some(d) = decode_hex_utf8(token) { push_if_new(views, seen, d); }
+    }
 }
 
 /// Strips zero-width chars, soft hyphens, and line breaks that split encoded tokens.
 #[must_use]
 pub fn strip_invisible_and_breaks(s: &str) -> String {
-    s.chars()
-        .filter(|c| !matches!(c, '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}' | '\u{00AD}' | '\r' | '\n'))
-        .collect()
+    s.chars().filter(|&c| !is_invisible_or_break(c)).collect()
+}
+
+fn is_invisible_or_break(c: char) -> bool {
+    matches!(c, '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}' | '\u{00AD}' | '\r' | '\n')
+}
+
+fn compact_cow(s: &str) -> Cow<'_, str> {
+    let needs_strip = s.bytes().any(|b| b == b'\r' || b == b'\n' || b >= 0x80)
+        && s.chars().any(is_invisible_or_break);
+    if needs_strip { Cow::Owned(strip_invisible_and_breaks(s)) } else { Cow::Borrowed(s) }
 }
 
 /// Unescapes one layer of JSON string escaping (`\"`, `\\`, `\n`, `\r`, `\t`).
 #[must_use]
 pub fn unescape_json_slashes(s: &str) -> String {
-    if !s.contains('\\') {
-        return String::new();
-    }
+    if !s.contains('\\') { return String::new(); }
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars();
     let mut changed = false;
     while let Some(ch) = chars.next() {
-        if ch == '\\'
-            && let Some(next) = chars.next()
-        {
+        if ch == '\\' && let Some(next) = chars.next() {
             match next {
                 '"' => { out.push('"'); changed = true; }
                 '\\' => { out.push('\\'); changed = true; }
@@ -96,9 +104,7 @@ pub fn encode_json_unicode(s: &str) -> String {
 /// Decodes JSON `\uXXXX` escapes inside arbitrary text.
 #[must_use]
 pub fn decode_json_unicode(s: &str) -> String {
-    if !s.contains("\\u") && !s.contains("\\U") {
-        return String::new();
-    }
+    if !s.contains("\\u") && !s.contains("\\U") { return String::new(); }
     let bytes = s.as_bytes();
     let mut out = String::with_capacity(s.len());
     let mut i = 0usize;
@@ -138,11 +144,7 @@ pub fn decode_percent(s: &str) -> Option<String> {
 /// Encodes bytes using MIME quoted-printable (`=XX`).
 #[must_use]
 pub fn encode_quoted_printable(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 3);
-    for &b in bytes {
-        out.push_str(&format!("={b:02X}"));
-    }
-    out
+    bytes.iter().map(|b| format!("={b:02X}")).collect()
 }
 
 /// Decodes MIME quoted-printable (`=XX`) sequences when UTF-8 valid.
@@ -151,16 +153,27 @@ pub fn decode_quoted_printable(s: &str) -> Option<String> {
     decode_hex_prefix_seq(s, b'=')
 }
 
-fn decode_hex_prefix_seq(s: &str, marker: u8) -> Option<String> {
-    if !s.as_bytes().contains(&marker) {
-        return None;
+fn find_hex_prefix_seq(bytes: &[u8], marker: u8) -> Option<usize> {
+    let mut pos = 0usize;
+    while let Some(rel) = bytes.get(pos..)?.iter().position(|&b| b == marker) {
+        let idx = pos + rel;
+        if let Some(&[_, hi, lo]) = bytes.get(idx..idx + 3)
+            && hi.is_ascii_hexdigit() && lo.is_ascii_hexdigit()
+        { return Some(idx); }
+        pos = idx + 1;
     }
+    None
+}
+
+fn decode_hex_prefix_seq(s: &str, marker: u8) -> Option<String> {
     let bytes = s.as_bytes();
+    let first = find_hex_prefix_seq(bytes, marker)?;
     let mut decoded = Vec::with_capacity(bytes.len());
-    let mut i = 0usize;
+    decoded.extend_from_slice(bytes.get(..first)?);
+    let mut i = first;
     while let Some(&cur) = bytes.get(i) {
-        if cur == marker
-            && let Some(hex) = s.get(i + 1..i + 3)
+        if cur == marker && let Some(hex) = s.get(i + 1..i + 3)
+            && hex.bytes().all(|b| b.is_ascii_hexdigit())
             && let Ok(val) = u8::from_str_radix(hex, 16)
         {
             decoded.push(val);
@@ -182,15 +195,11 @@ pub fn encode_html_numeric_entities(s: &str) -> String {
 /// Decodes decimal HTML numeric entities (`&#NNN;`).
 #[must_use]
 pub fn decode_html_numeric_entities(s: &str) -> String {
-    if !s.contains("&#") {
-        return String::new();
-    }
+    if !s.contains("&#") { return String::new(); }
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
     while let Some(pos) = rest.find("&#") {
-        if let Some(prefix) = rest.get(..pos) {
-            out.push_str(prefix);
-        }
+        if let Some(prefix) = rest.get(..pos) { out.push_str(prefix); }
         let Some(after) = rest.get(pos + 2..) else { break };
         if let Some(semi) = after.find(';')
             && let Some(digits) = after.get(..semi)
@@ -218,18 +227,11 @@ pub fn encode_cp1251_mojibake(s: &str) -> String {
 /// Reverses `windows-1251`-as-Latin-1 mojibake back to UTF-8 Cyrillic.
 #[must_use]
 pub fn decode_cp1251_mojibake(s: &str) -> String {
-    let mut changed = false;
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        let code = u32::from(ch);
-        if (0xC0..=0xFF).contains(&code) || code == 0xA8 || code == 0xB8 {
-            changed = true;
-            out.push(cp1251_to_char(u8::try_from(code).unwrap_or(b'?')));
-        } else {
-            out.push(ch);
-        }
-    }
-    if changed { out } else { String::new() }
+    let is_moji = |c: char| matches!(u32::from(c), 0xC0..=0xFF | 0xA8 | 0xB8);
+    if s.is_ascii() || !s.chars().any(is_moji) { return String::new(); }
+    s.chars()
+        .map(|c| if is_moji(c) { cp1251_to_char(u8::try_from(u32::from(c)).unwrap_or(b'?')) } else { c })
+        .collect()
 }
 
 /// Standard RFC-4648 Base64 encoder.
@@ -263,18 +265,19 @@ pub fn encode_hex_lower(bytes: &[u8]) -> String {
 }
 
 fn push_table_char(out: &mut String, table: &[u8], idx: u32) {
-    if let Ok(i) = usize::try_from(idx)
-        && let Some(&b) = table.get(i)
-    {
+    if let Ok(i) = usize::try_from(idx) && let Some(&b) = table.get(i) {
         out.push(char::from(b));
     }
 }
 
-fn push_if_new(views: &mut Vec<String>, next: &mut Vec<String>, candidate: String) {
-    if !candidate.is_empty() && views.len() < 96 && !views.contains(&candidate) {
-        next.push(candidate.clone());
-        views.push(candidate);
-    }
+fn push_if_new(views: &mut Vec<String>, seen: &mut HashSet<String>, candidate: String) {
+    if candidate.is_empty()
+        || views.len() >= MAX_DECODED_VIEWS
+        || views.first().is_some_and(|v| *v == candidate)
+        || seen.contains(&candidate)
+    { return; }
+    seen.insert(candidate.clone());
+    views.push(candidate);
 }
 
 fn char_to_cp1251(ch: char) -> u8 {
@@ -316,9 +319,7 @@ fn b64_val(b: u8) -> Option<u8> {
         b'A'..=b'Z' => Some(b - b'A'),
         b'a'..=b'z' => Some(b - b'a' + 26),
         b'0'..=b'9' => Some(b - b'0' + 52),
-        b'+' => Some(62),
-        b'/' => Some(63),
-        _ => None,
+        b'+' => Some(62), b'/' => Some(63), _ => None,
     }
 }
 
@@ -333,11 +334,9 @@ fn decode_hex_utf8(token: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-fn extract_encoded_tokens(input: &str) -> Vec<String> {
+fn iter_encoded_tokens(input: &str) -> impl Iterator<Item = &str> {
     input
         .split(|c: char| !c.is_ascii_alphanumeric() && c != '+' && c != '/' && c != '=')
         .filter(|tok| tok.len() >= 8)
         .take(32)
-        .map(str::to_string)
-        .collect()
 }
