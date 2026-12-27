@@ -591,14 +591,14 @@ fn grep_page_from_parity_literal_anchors_multiline_and_gaps() -> Result {
 
         // Invalid regex MUST still return InvalidPattern even when `from` is well past EOF.
         for bad_from in [1usize, retained_end, retained_end + 100] {
-            let err = run_grep_view(
-                &mut store,
-                "broken[",
-                10,
-                bad_from,
-                0,
-                ViewFormat::Raw,
-            );
+            let view = LogView::Grep {
+                pattern: "broken[".to_owned(),
+                max_matches: 10,
+                from: NonZeroUsize::new(bad_from).ok_or("nonzero from")?,
+                context: Context::try_from(0)?,
+                output: ViewFormat::Raw,
+            };
+            let err = store.view_at(LOG_KEY, view, 1);
             assert!(
                 matches!(err, Err(LogZoomError::InvalidPattern(_))),
                 "expected InvalidPattern at from={bad_from}, got {err:?}"
