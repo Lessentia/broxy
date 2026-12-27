@@ -14,24 +14,13 @@ pub use command::{
     CaAction, CheckArgs, CheckFormat, CheckSource, Command, ContourArgs, Execution, InstallArgs,
     Level, Operation, OutputMode, ProxyArgs, Store,
 };
-use command::{
-    RawContourOpts, RawProxyOpts, parse_check, parse_contour, parse_proxy, parse_range, parse_scan,
-};
+use command::{RawContourOpts, RawProxyOpts, parse_check, parse_contour, parse_proxy, parse_scan};
 pub use log::LogFactsArgs;
 mod syntax;
+mod values;
 pub use syntax::GRAMMAR;
 use syntax::{Syntax, option_error};
-
-fn text(value: &OsStr) -> Result<String, String> {
-    value
-        .to_str()
-        .map(str::to_owned)
-        .ok_or_else(|| "expected UTF-8 text".into())
-}
-
-fn help(word: &OsStr) -> bool {
-    word == "--help" || word == "-h"
-}
+use values::{help, parse_range, text};
 
 pub fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Command, String> {
     let Some(first) = args.next() else {

@@ -149,13 +149,9 @@ impl ActorState {
             Value::Array(items) => {
                 let mut out = Vec::with_capacity(items.len());
                 for item in items {
-                    out.push(self.walk_json_value(
-                        item,
-                        key,
-                        surface,
-                        depth + 1,
-                        approved_visual,
-                    )?);
+                    let next =
+                        self.walk_json_value(item, key, surface, depth + 1, approved_visual)?;
+                    out.push(next);
                 }
                 Ok(Value::Array(out))
             }

@@ -4,9 +4,8 @@ use crate::domain::efficiency::{Call, Delivery, Event, Flush, RecoveryWrite, Str
 use crate::domain::feedback::Sample;
 use crate::domain::impact::Meter;
 use broxy_logzoom::{LogView, RawSlice};
-use std::fmt;
 use std::io::{self, BufWriter, Write};
-use std::process::ExitCode;
+use std::{fmt, process::ExitCode};
 
 mod agent;
 mod error;

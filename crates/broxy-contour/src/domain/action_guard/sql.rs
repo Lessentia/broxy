@@ -5,52 +5,8 @@ use serde::{Deserialize, Serialize};
 
 const MAX_SQL_BYTES: usize = 32 * 1024;
 
-const FORBIDDEN_KEYWORDS: &[&str] = &[
-    "INSERT",
-    "UPDATE",
-    "DELETE",
-    "DROP",
-    "ALTER",
-    "TRUNCATE",
-    "CREATE",
-    "GRANT",
-    "REVOKE",
-    "COPY",
-    "MERGE",
-    "CALL",
-    "EXEC",
-    "EXECUTE",
-    "ATTACH",
-    "DETACH",
-    "PRAGMA",
-    "VACUUM",
-    "INTO",
-    "LOCK",
-    "SET",
-    "DO",
-    "LOAD",
-    "REINDEX",
-    "CLUSTER",
-    "EXPLAIN",
-    "PREPARE",
-    "DEALLOCATE",
-    "OUTFILE",
-    "DUMPFILE",
-];
-
-const DANGEROUS_FUNCTIONS: &[&str] = &[
-    "PG_READ_FILE",
-    "PG_READ_BINARY_FILE",
-    "PG_LS_DIR",
-    "PG_STAT_FILE",
-    "LO_IMPORT",
-    "LO_EXPORT",
-    "XP_CMDSHELL",
-    "LOAD_FILE",
-    "DBLINK",
-    "DBLINK_EXEC",
-    "PG_SLEEP",
-];
+mod restrictions;
+use restrictions::{DANGEROUS_FUNCTIONS, FORBIDDEN_KEYWORDS};
 
 /// Policy for SQL query validation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

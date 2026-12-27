@@ -7,46 +7,11 @@ use crate::domain::detectors::context::{
 
 const TRAILING_ANCHOR_BYTES: usize = 32;
 
-const SERIES_NOUN_WORDS: &[&str] = &["серия", "серии", "серию", "серией", "сер"];
-const POLIS_WORDS: &[&str] = &[
-    "полис",
-    "полиса",
-    "полису",
-    "полисом",
-    "полисе",
-    "полисы",
-    "полисов",
-    "полисам",
-    "полисами",
-    "полисах",
-];
-const TECH_PASSPORT_SUFFIXES: &[&str] = &[
-    "паспорт издели",
-    "паспорт объект",
-    "паспорт оборудован",
-    "паспорт прибор",
-    "паспорт товар",
-    "паспорт качеств",
-    "паспорт безопасн",
-];
-const TECH_ADJECTIVE_WORDS: &[&str] = &[
-    "технический",
-    "технического",
-    "техническому",
-    "техническим",
-    "техническом",
-    "технические",
-    "технических",
-    "техническими",
-];
-const NON_DOC_SERIES_PHRASES: &[&str] = &[
-    "серия товар",
-    "серии товар",
-    "серию товар",
-    "серия издели",
-    "серии издели",
-    "серию издели",
-];
+mod vocabulary;
+use vocabulary::{
+    NON_DOC_SERIES_PHRASES, POLIS_WORDS, SERIES_NOUN_WORDS, TECH_ADJECTIVE_WORDS,
+    TECH_PASSPORT_SUFFIXES,
+};
 
 const CARRY_PASSPORT: u8 = 1 << 0;
 const CARRY_SNILS: u8 = 1 << 1;

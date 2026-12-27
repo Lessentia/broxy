@@ -1,4 +1,6 @@
 //! A command negotiates its namespace before doing work. Every request uses that same namespace.
+mod classify;
+use classify::{classify_negotiation_error, classify_transport_error};
 use std::{
     fmt,
     path::{Path, PathBuf},
@@ -333,42 +335,4 @@ impl Endpoint {
             handle: handle.as_str().into(),
         })
     }
-}
-
-fn classify_negotiation_error(error: ProxyError) -> EndpointError {
-    let reason = match &error {
-        ProxyError::IpcProtocol(msg) if msg.contains("advertise") && msg.contains("support") => {
-            FailureReason::UnsupportedDaemon
-        }
-        ProxyError::IpcProtocol(_)
-        | ProxyError::Io(_)
-        | ProxyError::ActorClosed
-        | ProxyError::InvalidHttp(_)
-        | ProxyError::InvalidUpstream(_)
-        | ProxyError::BodyTooLarge { .. }
-        | ProxyError::Scanner(_)
-        | ProxyError::Vault(_)
-        | ProxyError::ResidualPii
-        | ProxyError::ServiceUnavailable(_) => FailureReason::IpcError,
-    };
-    EndpointError::new(reason, error.to_string())
-}
-
-fn classify_transport_error(error: ProxyError) -> EndpointError {
-    let reason = match &error {
-        ProxyError::IpcProtocol(msg) if msg.contains("advertise") && msg.contains("support") => {
-            FailureReason::UnsupportedDaemon
-        }
-        ProxyError::BodyTooLarge { .. } => FailureReason::SizeLimit,
-        ProxyError::InvalidHttp(_) => FailureReason::MalformedJson,
-        ProxyError::ResidualPii | ProxyError::Scanner(_) | ProxyError::Vault(_) => {
-            FailureReason::RedactionError
-        }
-        ProxyError::Io(_)
-        | ProxyError::ActorClosed
-        | ProxyError::IpcProtocol(_)
-        | ProxyError::InvalidUpstream(_)
-        | ProxyError::ServiceUnavailable(_) => FailureReason::IpcError,
-    };
-    EndpointError::new(reason, error.to_string())
 }

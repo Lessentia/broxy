@@ -29,58 +29,8 @@ pub enum SafeFieldReason {
     BslCodeMetadata,
 }
 
-const SAFE_ACCOUNT_FIELDS: &[&str] = &[
-    "счетучета",
-    "счетдт",
-    "счеткт",
-    "счетзатрат",
-    "счетрасчетов",
-    "счетавансов",
-    "кодсчета",
-    "плансчетов",
-    "субконтотип",
-    "коррсчетучета",
-    "accountcode",
-    "glaccount",
-];
-
-const SAFE_TAX_FIELDS: &[&str] = &[
-    "ставкандс",
-    "ндс",
-    "системаналгообложения",
-    "системаналогообложения",
-    "режимналогообложения",
-    "vatrate",
-    "taxregime",
-];
-
-const SAFE_DOC_FIELDS: &[&str] = &[
-    "датадокумента",
-    "датапроводки",
-    "датаоперации",
-    "период",
-    "виддокумента",
-    "видоперации",
-    "проведен",
-    "пометкаудаления",
-    "валюта",
-    "кодвалюты",
-    "статьяддс",
-    "статьязатрат",
-    "номердокумента",
-    "documentdate",
-    "postingdate",
-    "currencycode",
-];
-
-const SAFE_BSL_FIELDS: &[&str] = &[
-    "метаданные",
-    "имямодуля",
-    "имяпроцедуры",
-    "имяфункции",
-    "объектметаданных",
-    "modulename",
-];
+mod safe_fields;
+use safe_fields::{SAFE_ACCOUNT_FIELDS, SAFE_BSL_FIELDS, SAFE_DOC_FIELDS, SAFE_TAX_FIELDS};
 
 const FIELD_RULES: &[(&[&str], RuEntityKind)] = &[
     (

@@ -1,6 +1,5 @@
 //! Read-only checks. Kernel rules require sufficient permission to inspect.
-use super::io::Terminal;
-use super::{Outcome, ca, runner};
+use super::{Outcome, ca, io::Terminal, runner};
 use broxy_proxy::{
     CA_CERT_FILENAME, IpcRequest, IpcResponse, send_ipc_capabilities, send_ipc_request,
 };
