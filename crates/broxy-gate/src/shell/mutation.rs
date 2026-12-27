@@ -8,6 +8,7 @@ use super::{
 };
 use crate::domain::{
     arena::{AdmissionDecision, ArenaTelemetry},
+    job_budget::Allocation,
     mutants::{CATALOG, Mutant, filter_mutants, shard_by_crate, validate},
     report::Status,
 };
@@ -19,10 +20,11 @@ fn execute_shards(
     frozen_snapshot: &Path,
     target_dir: &Path,
     shards: &[Vec<&'static Mutant>],
-    admitted_workers: usize,
+    allocation: Allocation,
     linker_flag: Option<&str>,
 ) -> Result<std::result::Result<Vec<MutantRow>, PoisonFailure>> {
-    if admitted_workers == 2 && shards.len() >= 2 {
+    let cargo_jobs = allocation.per_worker;
+    if allocation.workers == 2 {
         let mid = shards.len() / 2;
         let (left, right) = shards.split_at(mid);
         // Clone worker 2 strictly from the immutable base snapshot created before baseline
@@ -31,8 +33,8 @@ fn execute_shards(
         let slot2_root: PathBuf = slot2.root().to_path_buf();
         let slot2_target = slot2_root.join("target");
         let (res_a, res_b) = std::thread::scope(|s| {
-            let h = s.spawn(|| run_shard_list(&slot2_root, &slot2_target, right, linker_flag));
-            let a = run_shard_list(frozen_snapshot, target_dir, left, linker_flag);
+            let h = s.spawn(|| run_shard_list(&slot2_root, &slot2_target, right, linker_flag, cargo_jobs));
+            let a = run_shard_list(frozen_snapshot, target_dir, left, linker_flag, cargo_jobs);
             let b = h.join().unwrap_or_else(|_| {
                 Err(PoisonFailure {
                     id: "worker-2".into(),
@@ -50,7 +52,7 @@ fn execute_shards(
             (Err(e), _) | (_, Err(e)) => Err(e),
         });
     }
-    Ok(run_shard_list(frozen_snapshot, target_dir, shards, linker_flag))
+    Ok(run_shard_list(frozen_snapshot, target_dir, shards, linker_flag, cargo_jobs))
 }
 
 fn summarize_outcomes(
@@ -59,6 +61,7 @@ fn summarize_outcomes(
     shard_counts: &[usize],
     telemetry: &ArenaTelemetry,
     admission: &AdmissionDecision,
+    cargo_jobs: usize,
     outcomes: Vec<MutantRow>,
 ) -> (Status, Value) {
     let mut rows = Vec::with_capacity(outcomes.len());
@@ -98,6 +101,7 @@ fn summarize_outcomes(
             "survived": survived,
             "compile_errors": compile_errors,
             "shards": shard_counts,
+            "per_worker_cargo_jobs": cargo_jobs,
             "arena_telemetry": telemetry,
             "arena_admission": admission,
             "mutants": rows,
@@ -120,11 +124,8 @@ pub fn run(
         ));
     }
 
-    let requested_workers = if selected.len() >= 8 && cfg.jobs >= 2 {
-        2
-    } else {
-        1
-    };
+    let shards = shard_by_crate(&selected, 4);
+    let requested_workers = cfg.jobs.mutation_workers(selected.len(), shards.len());
     let (telemetry, admission) = arena::probe_and_admit(root, &cfg.target_dir, requested_workers)?;
     if admission.refused || admission.admitted_workers == 0 {
         return Ok((
@@ -138,7 +139,7 @@ pub fn run(
         ));
     }
 
-    let baseline_tests = match run_baselines(&selected, graph, compiled, cfg.jobs) {
+    let baseline_tests = match run_baselines(&selected, graph, compiled, cfg.jobs.total()) {
         Ok(n) => n,
         Err(e) => {
             return Ok((
@@ -153,13 +154,13 @@ pub fn run(
         }
     };
 
-    let shards = shard_by_crate(&selected, 4);
+    let allocation = cfg.jobs.split(admission.admitted_workers);
     let shard_counts: Vec<usize> = shards.iter().map(Vec::len).collect();
     let outcomes = match execute_shards(
         root,
         &cfg.target_dir,
         &shards,
-        admission.admitted_workers,
+        allocation,
         cfg.linker_flag,
     )? {
         Ok(list) => list,
@@ -176,6 +177,7 @@ pub fn run(
         &shard_counts,
         &telemetry,
         &admission,
+        allocation.per_worker,
         outcomes,
     ))
 }

@@ -61,8 +61,12 @@ fn doctor_reports_sovereign_strict_drop_and_gate2_onboarding_when_not_installed(
 #[test]
 fn doctor_detects_ready_gate2_socket_and_rejects_world_readable_socket() -> TestResult {
     use std::io::{BufRead, BufReader, Write};
-    let tmp = tempfile::tempdir()?;
-    let sock = tmp.path().join("gate2.sock");
+    let tmp = tempfile::Builder::new()
+        .prefix("r")
+        .rand_bytes(3)
+        .tempdir_in(std::env::temp_dir())?;
+    let sock = tmp.path().join("g.s");
+    assert!(sock.as_os_str().as_encoded_bytes().len() < 108); // SUN_LEN incl. NUL
     let listener = UnixListener::bind(&sock)?;
     fs::set_permissions(&sock, fs::Permissions::from_mode(0o600))?;
     let responder = std::thread::spawn(move || {
