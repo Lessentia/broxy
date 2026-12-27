@@ -78,7 +78,12 @@ impl AncestorCleanup {
                 if (cur_meta.dev(), cur_meta.ino()) != step.parent_id {
                     return Err("ancestor parent directory changed during cleanup".into());
                 }
-                remove_empty_dir_inner(target, &dest, step.parent_sync.as_ref(), Some(step.child_id))?
+                remove_empty_dir_inner(
+                    target,
+                    &dest,
+                    step.parent_sync.as_ref(),
+                    Some(step.child_id),
+                )?
             };
             if !removed {
                 break;
@@ -130,7 +135,8 @@ pub(super) fn plan_receipt_ancestor_cleanup(
         let Some(expected_name) = expected_name else {
             break;
         };
-        let Some(step) = plan_bound_step(target, logical, &dest, expected_name, child_is_dir)? else {
+        let Some(step) = plan_bound_step(target, logical, &dest, expected_name, child_is_dir)?
+        else {
             break;
         };
         steps.push(step);
@@ -293,7 +299,8 @@ fn remove_empty_dir_inner(
             Some(Err(err)) => return Err(err.into()),
             None => (),
         },
-        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied =>
+        {
             #[cfg(target_os = "linux")]
             if meta.nlink() > 2 {
                 return Ok(false);

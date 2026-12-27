@@ -141,7 +141,11 @@ pub struct RefHandle {
 impl RefHandle {
     /// Constructs a validated handle from kind, salted hex id, and optional plaintext bytes
     /// (plaintext preview is ONLY generated when `kind.allows_passport_preview()` is true).
-    pub fn build(kind: RefKind, hex_id: &str, value_for_preview: &[u8]) -> Result<Self, VaultError> {
+    pub fn build(
+        kind: RefKind,
+        hex_id: &str,
+        value_for_preview: &[u8],
+    ) -> Result<Self, VaultError> {
         if !is_valid_hex_id(hex_id) {
             return Err(VaultError::InvalidHandleFormat(hex_id.to_string()));
         }
@@ -205,7 +209,10 @@ impl RefHandle {
     /// Returns true if this handle is sealed against cloud/stdout/logs/Git (`Tainted` or `ScopedPii`).
     #[must_use]
     pub const fn is_tainted(&self) -> bool {
-        matches!(self.kind.taint(), TaintLevel::Tainted | TaintLevel::ScopedPii)
+        matches!(
+            self.kind.taint(),
+            TaintLevel::Tainted | TaintLevel::ScopedPii
+        )
     }
 
     /// Returns true if this handle is scoped PII resolvable only via `ScopedResolveCap`.
@@ -236,7 +243,9 @@ impl RefHandle {
 // Parsed passport metadata can be arbitrary caller text.
 impl std::fmt::Debug for RefHandle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RefHandle").field("kind", &self.kind).finish_non_exhaustive()
+        f.debug_struct("RefHandle")
+            .field("kind", &self.kind)
+            .finish_non_exhaustive()
     }
 }
 
@@ -254,8 +263,14 @@ pub use scan::{HandleSpan, compact_handles, extract_handles, is_tainted_text, it
 const MAX_HEX_ID_BYTES: usize = 24;
 // A four-byte tag and a 20-digit length bound every passport with a preview.
 const _: () = assert!(
-    HANDLE_PREFIX.len() + "uuid_".len() + MAX_HEX_ID_BYTES + "|len=".len() + 20
-        + "|abcd..wxyz".len() + HANDLE_SUFFIX.len() <= MAX_HANDLE_BYTES
+    HANDLE_PREFIX.len()
+        + "uuid_".len()
+        + MAX_HEX_ID_BYTES
+        + "|len=".len()
+        + 20
+        + "|abcd..wxyz".len()
+        + HANDLE_SUFFIX.len()
+        <= MAX_HANDLE_BYTES
 );
 
 fn format_passport(kind: RefKind, hex_id: &str, value: &[u8]) -> String {
@@ -265,7 +280,9 @@ fn format_passport(kind: RefKind, hex_id: &str, value: &[u8]) -> String {
         let tail = value.get(len.saturating_sub(4)..).unwrap_or(&[]);
         let head_ok = head.iter().all(|b| is_passport_preview_byte(*b));
         let tail_ok = tail.iter().all(|b| is_passport_preview_byte(*b));
-        let body_graphic = value.iter().all(|b| b.is_ascii_graphic() && *b != b'|' && *b != b'}');
+        let body_graphic = value
+            .iter()
+            .all(|b| b.is_ascii_graphic() && *b != b'|' && *b != b'}');
         if head_ok && tail_ok && body_graphic {
             let head_str = std::str::from_utf8(head).unwrap_or("");
             let tail_str = std::str::from_utf8(tail).unwrap_or("");
@@ -275,7 +292,10 @@ fn format_passport(kind: RefKind, hex_id: &str, value: &[u8]) -> String {
             );
         }
     }
-    format!("{HANDLE_PREFIX}{}_{hex_id}|len={len}{HANDLE_SUFFIX}", kind.tag())
+    format!(
+        "{HANDLE_PREFIX}{}_{hex_id}|len={len}{HANDLE_SUFFIX}",
+        kind.tag()
+    )
 }
 
 fn is_valid_hex_id(id: &str) -> bool {
@@ -288,5 +308,8 @@ fn is_passport_preview_byte(b: u8) -> bool {
 }
 
 fn is_valid_meta(meta: &str) -> bool {
-    !meta.is_empty() && meta.bytes().all(|b| b == b'|' || is_passport_preview_byte(b))
+    !meta.is_empty()
+        && meta
+            .bytes()
+            .all(|b| b == b'|' || is_passport_preview_byte(b))
 }

@@ -8,7 +8,11 @@ pub fn is_valid_inn10(s: &str) -> bool {
         return false;
     };
     let w = [2u32, 4, 10, 3, 5, 9, 4, 6, 8];
-    let sum: u32 = w.iter().zip(d.iter()).map(|(&wi, &di)| wi * u32::from(di)).sum();
+    let sum: u32 = w
+        .iter()
+        .zip(d.iter())
+        .map(|(&wi, &di)| wi * u32::from(di))
+        .sum();
     u32::from(d[9]) == (sum % 11) % 10
 }
 
@@ -20,15 +24,27 @@ pub fn is_valid_inn12(s: &str) -> bool {
     };
     let w1 = [7u32, 2, 4, 10, 3, 5, 9, 4, 6, 8];
     let w2 = [3u32, 7, 2, 4, 10, 3, 5, 9, 4, 6, 8];
-    let s1: u32 = w1.iter().zip(d.iter()).map(|(&wi, &di)| wi * u32::from(di)).sum();
-    let s2: u32 = w2.iter().zip(d.iter()).map(|(&wi, &di)| wi * u32::from(di)).sum();
+    let s1: u32 = w1
+        .iter()
+        .zip(d.iter())
+        .map(|(&wi, &di)| wi * u32::from(di))
+        .sum();
+    let s2: u32 = w2
+        .iter()
+        .zip(d.iter())
+        .map(|(&wi, &di)| wi * u32::from(di))
+        .sum();
     u32::from(d[10]) == (s1 % 11) % 10 && u32::from(d[11]) == (s2 % 11) % 10
 }
 
 /// Validates a Russian SNILS (`XXX-XXX-XXX YY` or 11 raw digits) checksum.
 #[must_use]
 pub fn is_valid_snils(s: &str) -> bool {
-    let digits: Vec<u8> = s.bytes().filter(u8::is_ascii_digit).map(|b| b - b'0').collect();
+    let digits: Vec<u8> = s
+        .bytes()
+        .filter(u8::is_ascii_digit)
+        .map(|b| b - b'0')
+        .collect();
     let Ok(arr) = <[u8; 11]>::try_from(digits) else {
         return false;
     };
@@ -64,8 +80,10 @@ pub fn is_valid_ogrnip(s: &str) -> bool {
 /// Validates Central Bank of Russia (ЦБ РФ) 9-digit BIK + 20-digit settlement account checksum.
 #[must_use]
 pub fn is_valid_bik_account(bik: &str, account: &str) -> bool {
-    let (Some(b), Some(a)) = (parse_fixed_digits::<9>(bik), parse_fixed_digits::<20>(account))
-    else {
+    let (Some(b), Some(a)) = (
+        parse_fixed_digits::<9>(bik),
+        parse_fixed_digits::<20>(account),
+    ) else {
         return false;
     };
     let mut sum = 0u32;
@@ -102,7 +120,11 @@ pub fn is_valid_luhn(s: &str) -> bool {
 pub fn generate_inn10(region: u8, body: u32) -> String {
     let s = format!("{:02}{:07}", region % 99 + 1, body % 10_000_000);
     let w = [2u32, 4, 10, 3, 5, 9, 4, 6, 8];
-    let sum: u32 = s.bytes().zip(w).map(|(b, wi)| u32::from(b - b'0') * wi).sum();
+    let sum: u32 = s
+        .bytes()
+        .zip(w)
+        .map(|(b, wi)| u32::from(b - b'0') * wi)
+        .sum();
     format!("{s}{}", (sum % 11) % 10)
 }
 
@@ -111,10 +133,18 @@ pub fn generate_inn10(region: u8, body: u32) -> String {
 pub fn generate_inn12(region: u8, body: u32) -> String {
     let mut s = format!("{:02}{:08}", region % 99 + 1, body % 100_000_000);
     let w1 = [7u32, 2, 4, 10, 3, 5, 9, 4, 6, 8];
-    let s1: u32 = s.bytes().zip(w1).map(|(b, wi)| u32::from(b - b'0') * wi).sum();
+    let s1: u32 = s
+        .bytes()
+        .zip(w1)
+        .map(|(b, wi)| u32::from(b - b'0') * wi)
+        .sum();
     s.push(digit_char((s1 % 11) % 10));
     let w2 = [3u32, 7, 2, 4, 10, 3, 5, 9, 4, 6, 8];
-    let s2: u32 = s.bytes().zip(w2).map(|(b, wi)| u32::from(b - b'0') * wi).sum();
+    let s2: u32 = s
+        .bytes()
+        .zip(w2)
+        .map(|(b, wi)| u32::from(b - b'0') * wi)
+        .sum();
     s.push(digit_char((s2 % 11) % 10));
     s
 }
@@ -129,8 +159,7 @@ pub fn generate_snils(base: u32, formatted: bool) -> String {
         sum += u32::from(b - b'0') * weight;
     }
     let ctrl = snils_control(sum);
-    if formatted
-        && let (Some(a), Some(b), Some(c)) = (raw.get(0..3), raw.get(3..6), raw.get(6..9))
+    if formatted && let (Some(a), Some(b), Some(c)) = (raw.get(0..3), raw.get(3..6), raw.get(6..9))
     {
         format!("{a}-{b}-{c} {ctrl:02}")
     } else {
@@ -142,7 +171,9 @@ pub fn generate_snils(base: u32, formatted: bool) -> String {
 #[must_use]
 pub fn generate_ogrn(region: u8, seq: u32) -> String {
     let head = format!("102{:02}{:07}", region % 99 + 1, seq % 10_000_000);
-    let num: u64 = head.bytes().fold(0u64, |acc, b| acc * 10 + u64::from(b - b'0'));
+    let num: u64 = head
+        .bytes()
+        .fold(0u64, |acc, b| acc * 10 + u64::from(b - b'0'));
     format!("{head}{}", (num % 11) % 10)
 }
 
@@ -150,7 +181,9 @@ pub fn generate_ogrn(region: u8, seq: u32) -> String {
 #[must_use]
 pub fn generate_ogrnip(region: u8, seq: u32) -> String {
     let head = format!("319{:02}{:09}", region % 99 + 1, seq % 1_000_000_000);
-    let num: u64 = head.bytes().fold(0u64, |acc, b| acc * 10 + u64::from(b - b'0'));
+    let num: u64 = head
+        .bytes()
+        .fold(0u64, |acc, b| acc * 10 + u64::from(b - b'0'));
     format!("{head}{}", (num % 13) % 10)
 }
 

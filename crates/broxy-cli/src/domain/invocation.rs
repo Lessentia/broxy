@@ -4,10 +4,7 @@ use std::fmt;
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum Invocation {
-    Argv {
-        program: String,
-        args: Vec<String>,
-    },
+    Argv { program: String, args: Vec<String> },
     Script(String),
 }
 
@@ -46,8 +43,15 @@ impl Invocation {
         };
         let utf8 = |word: OsString| word.into_string().map_err(|_| InvocationError::NonUtf8);
         let program = utf8(first)?;
-        if script { return Ok(Self::Script(program)); }
-        if program.is_empty() { return Err(InvocationError::MissingProgram); }
-        Ok(Self::Argv { program, args: words.map(utf8).collect::<Result<_, _>>()? })
+        if script {
+            return Ok(Self::Script(program));
+        }
+        if program.is_empty() {
+            return Err(InvocationError::MissingProgram);
+        }
+        Ok(Self::Argv {
+            program,
+            args: words.map(utf8).collect::<Result<_, _>>()?,
+        })
     }
 }

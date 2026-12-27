@@ -79,9 +79,9 @@ pub fn longest_job_priority(target: &str) -> u8 {
         "proxy_e2e" => 95,
         "checksum_props" => 90,
         "logzoom_props" => 88,
-        "astra_cloud_envelope_props"
-        | "astra_contour_gate2_props"
-        | "astra_session_burn_props" => 85,
+        "astra_cloud_envelope_props" | "astra_contour_gate2_props" | "astra_session_burn_props" => {
+            85
+        }
         "vault_props" | "ops_props" | "contour_props" => 80,
         "armored_lock_props" | "session_props" | "clinical_isolation_props" => 78,
         "timeline_properties" | "ast_guard_tests" | "command_boundaries" => 74,

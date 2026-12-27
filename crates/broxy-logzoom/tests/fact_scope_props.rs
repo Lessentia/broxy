@@ -15,7 +15,12 @@ fn gate_cases(default: u32) -> u32 {
         .map_or(default, |n| n.max(default))
 }
 
-fn run_both(body: &str, key: &str, field: &str, ctx: usize) -> std::result::Result<RawSlice, TestCaseError> {
+fn run_both(
+    body: &str,
+    key: &str,
+    field: &str,
+    ctx: usize,
+) -> std::result::Result<RawSlice, TestCaseError> {
     let mut store = LogStore::new();
     let Ok(handle) = RefHandle::build(RefKind::Log, "cafe", b"log") else {
         return Err(TestCaseError::fail("valid handle"));

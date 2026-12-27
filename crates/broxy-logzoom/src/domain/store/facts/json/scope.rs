@@ -44,7 +44,14 @@ pub(super) fn evaluate_tree(
 ) -> JsonMatchOutcome {
     let mut collector = ScopeCollector::default();
     let mut path = Vec::new();
-    visit_node(root, key, fields, &mut path, VisitCtx::default(), &mut collector);
+    visit_node(
+        root,
+        key,
+        fields,
+        &mut path,
+        VisitCtx::default(),
+        &mut collector,
+    );
     let Some(anchor) = collector.anchor else {
         return JsonMatchOutcome::NoMatch;
     };
@@ -159,26 +166,16 @@ fn match_object_directly(
         return m;
     }
     if !flags.foreign_primary
-        && let Some(m) = match_role_member(
-            members,
-            counts,
-            FieldRole::MetaId,
-            key,
-            flags.ancestor_dup,
-        )
+        && let Some(m) =
+            match_role_member(members, counts, FieldRole::MetaId, key, flags.ancestor_dup)
     {
         return m;
     }
     if flags.foreign_primary || flags.foreign_meta {
         return DirectMatch::None;
     }
-    if let Some(m) = match_role_member(
-        members,
-        counts,
-        FieldRole::Neutral,
-        key,
-        flags.ancestor_dup,
-    ) {
+    if let Some(m) = match_role_member(members, counts, FieldRole::Neutral, key, flags.ancestor_dup)
+    {
         return m;
     }
     if let Some((field, singleton)) = find_scalar_array_match(members, key) {
@@ -314,9 +311,9 @@ fn can_descend_into_child(child: &[JsonMember], key: &str) -> bool {
     if has_foreign_primary_id(child, key) {
         return false;
     }
-    !child.iter().any(|m| {
-        classify_field_role(&m.key) != FieldRole::NonIdentity && scalar_eq(&m.value, key)
-    })
+    !child
+        .iter()
+        .any(|m| classify_field_role(&m.key) != FieldRole::NonIdentity && scalar_eq(&m.value, key))
 }
 
 fn find_scalar_array_match<'a>(members: &'a [JsonMember], key: &str) -> Option<(&'a str, bool)> {

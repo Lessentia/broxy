@@ -37,7 +37,9 @@ impl Window {
                 }
             }
             if part.ends_with('\n') {
-                if !self.pending.ends_with('\n') { self.pending.push('\n'); }
+                if !self.pending.ends_with('\n') {
+                    self.pending.push('\n');
+                }
                 self.row();
             }
         }
@@ -48,9 +50,12 @@ impl Window {
         self.tail_bytes += line.len();
         self.tail.push_back((self.rows, line));
         while self.tail_bytes > CAPTURE_BYTES * 3 / 8 {
-            let Some((number, text)) = self.tail.pop_front() else { break };
+            let Some((number, text)) = self.tail.pop_front() else {
+                break;
+            };
             self.tail_bytes -= text.len();
-            if self.head.len() + text.len() <= CAPTURE_BYTES * 3 / 8 && self.retained + 1 == number {
+            if self.head.len() + text.len() <= CAPTURE_BYTES * 3 / 8 && self.retained + 1 == number
+            {
                 self.keep_head(number, &text);
             } else if self.head.len() + text.len() <= CAPTURE_BYTES * 5 / 8 {
                 self.select_middle(number, &text);
@@ -157,7 +162,9 @@ impl Window {
     }
     #[must_use]
     pub fn finish(mut self) -> (String, Vec<(usize, usize)>) {
-        if !self.pending.is_empty() { self.row(); }
+        if !self.pending.is_empty() {
+            self.row();
+        }
         while let Some((number, text)) = self.tail.pop_front() {
             self.keep(number, &text);
         }
@@ -170,7 +177,9 @@ pub struct LineMap(Vec<(usize, usize)>);
 
 impl LineMap {
     pub fn new(jumps: Vec<(usize, usize)>, rows: usize) -> Result<Self, &'static str> {
-        if jumps.len() > 513 { return Err("too many transcript gaps"); }
+        if jumps.len() > 513 {
+            return Err("too many transcript gaps");
+        }
         let (mut last, mut delta) = (0, 0);
         for &(row, skip) in &jumps {
             if row <= last || row > rows || skip <= delta || rows.checked_add(skip).is_none() {
@@ -190,7 +199,10 @@ impl LineMap {
         self
     }
     fn skipped(&self, n: usize) -> usize {
-        self.0.get(..n).and_then(<[_]>::last).map_or(0, |&(_, skip)| skip)
+        self.0
+            .get(..n)
+            .and_then(<[_]>::last)
+            .map_or(0, |&(_, skip)| skip)
     }
     pub(super) fn bounds(&self, first: usize, last: usize, count: usize) -> (usize, usize) {
         let offset = |number| {
@@ -202,23 +214,45 @@ impl LineMap {
     }
     /// Exclusive retained row offsets at capture gaps, followed by the end.
     pub(super) fn segment_ends(&self, rows: usize) -> impl Iterator<Item = usize> {
-        self.0.iter().map(|&(at, _)| at - 1).chain(std::iter::once(rows))
+        self.0
+            .iter()
+            .map(|&(at, _)| at - 1)
+            .chain(std::iter::once(rows))
     }
 
     /// Expand a verified, uninterrupted match only within its retained segment.
-    pub(super) fn neighbors(&self, first: usize, last: usize, radius: usize, count: usize) -> (usize, usize) {
+    pub(super) fn neighbors(
+        &self,
+        first: usize,
+        last: usize,
+        radius: usize,
+        count: usize,
+    ) -> (usize, usize) {
         let n = self.0.partition_point(|&(at, _)| at <= first);
-        let left = self.0.get(..n).and_then(<[_]>::last).map_or(1, |&(at, _)| at);
+        let left = self
+            .0
+            .get(..n)
+            .and_then(<[_]>::last)
+            .map_or(1, |&(at, _)| at);
         let right = self.0.get(n).map_or(count, |&(at, _)| at - 1);
-        (first.saturating_sub(radius).max(left), last.saturating_add(radius).min(right))
+        (
+            first.saturating_sub(radius).max(left),
+            last.saturating_add(radius).min(right),
+        )
     }
     pub(super) fn ranges(&self, count: usize) -> String {
         let mut bounds = String::new();
         let mut first = 1;
         for &(at, _) in &self.0 {
-            if at > count { break; }
+            if at > count {
+                break;
+            }
             if at > first {
-                bounds.push_str(&format!("{}..={}, ", self.source(first), self.source(at - 1)));
+                bounds.push_str(&format!(
+                    "{}..={}, ",
+                    self.source(first),
+                    self.source(at - 1)
+                ));
             }
             first = at;
         }

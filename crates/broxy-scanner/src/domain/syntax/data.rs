@@ -28,17 +28,21 @@ fn header(text: &str) -> Option<(usize, Media)> {
         .count();
     let (ty, sub) = text.get(..len)?.split_once('/')?;
     let marker = ";base64,";
-    if !text.get(len..len + marker.len())?.eq_ignore_ascii_case(marker) {
+    if !text
+        .get(len..len + marker.len())?
+        .eq_ignore_ascii_case(marker)
+    {
         return None;
     }
-    let media =
-        if ty.eq_ignore_ascii_case("image") && PUBLIC_IMAGES.iter().any(|m| sub.eq_ignore_ascii_case(m)) {
-            Media::Image
-        } else if ty.eq_ignore_ascii_case("application") && sub.eq_ignore_ascii_case("x-pkcs12") {
-            Media::Sensitive
-        } else {
-            Media::Other
-        };
+    let media = if ty.eq_ignore_ascii_case("image")
+        && PUBLIC_IMAGES.iter().any(|m| sub.eq_ignore_ascii_case(m))
+    {
+        Media::Image
+    } else if ty.eq_ignore_ascii_case("application") && sub.eq_ignore_ascii_case("x-pkcs12") {
+        Media::Sensitive
+    } else {
+        Media::Other
+    };
     Some((len + marker.len(), media))
 }
 
@@ -57,7 +61,11 @@ pub(super) fn recognize(
 }
 
 /// The field grammar uses exactly the same header and terminator for unquoted assignments.
-pub(in crate::domain) fn extent(text: &str, start: usize, handles: &[(usize, usize)]) -> Option<usize> {
+pub(in crate::domain) fn extent(
+    text: &str,
+    start: usize,
+    handles: &[(usize, usize)],
+) -> Option<usize> {
     let value = text.get(start..)?;
     if !value.get(..5)?.eq_ignore_ascii_case("data:") {
         return None;
@@ -84,7 +92,9 @@ pub(super) fn payload(
         let bytes = chunk.as_bytes();
         let overlap = rules.prefix_overlap().div_ceil(3) * 4;
         let ahead = tail.as_bytes();
-        let look = ahead.get(..overlap.min(ahead.len()) / 4 * 4).unwrap_or_default();
+        let look = ahead
+            .get(..overlap.min(ahead.len()) / 4 * 4)
+            .unwrap_or_default();
         let validity = if matches!(media, Media::Sensitive) {
             None
         } else {

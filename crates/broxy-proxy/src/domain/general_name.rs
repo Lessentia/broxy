@@ -1,89 +1,17 @@
 //! Complete RFC 5280 §§4.2.1.6 & 4.2.1.10 `GeneralName` validation for `NameConstraints`.
 
-use super::der::{crypto_error, expect_tag, is_printable_byte, read_der_tlv, validate_name, validate_oid};
+use super::der::{
+    crypto_error, expect_tag, is_printable_byte, read_der_tlv, validate_name, validate_oid,
+};
 use super::mitm::valid_dns;
 use super::t61::decode_t61_string;
 use super::x400::validate_or_address;
 use crate::ProxyError;
-use core::net::{Ipv4Addr, Ipv6Addr};
 
-fn is_rfc5322_atext(b: u8) -> bool {
-    b.is_ascii_alphanumeric()
-        || matches!(
-            b,
-            b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*' | b'+' | b'-' | b'/' | b'=' | b'?'
-                | b'^' | b'_' | b'`' | b'{' | b'|' | b'}' | b'~'
-        )
-}
+use core::net::Ipv4Addr;
 
-/// RFC 5321 §4.1.2 `Quoted-string = DQUOTE *QcontentSMTP DQUOTE` (empty `""` allowed).
-fn is_quoted_local_part(local: &str) -> bool {
-    let Some(inner) = local.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
-        return false;
-    };
-    let mut escaped = false;
-    for b in inner.bytes() {
-        if escaped {
-            if !(0x20..=0x7e).contains(&b) {
-                return false;
-            }
-            escaped = false;
-        } else if b == b'\\' {
-            escaped = true;
-        } else if b == b'"' || !(0x20..=0x7e).contains(&b) {
-            return false;
-        }
-    }
-    !escaped
-}
-
-/// RFC 5321 §4.1.3 `IPv4-address-literal = Snum 3("." Snum); Snum = 1*3DIGIT` (0..=255, leading zeros allowed).
-fn valid_smtp_ipv4(lit: &str) -> bool {
-    let mut count: usize = 0;
-    for part in lit.split('.') {
-        if !(1..=3).contains(&part.len())
-            || !part.bytes().all(|b| b.is_ascii_digit())
-            || part.parse::<u8>().is_err()
-        {
-            return false;
-        }
-        count += 1;
-    }
-    count == 4
-}
-
-fn valid_mailbox_domain(domain: &str) -> bool {
-    if let Some(lit) = domain.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-        if valid_smtp_ipv4(lit) {
-            return true;
-        }
-        if let Some((tag, addr)) = lit.split_once(':') {
-            return tag.eq_ignore_ascii_case("IPv6") && addr.parse::<Ipv6Addr>().is_ok();
-        }
-        return false;
-    }
-    !domain.starts_with('.') && valid_dns(domain)
-}
-
-fn validate_rfc822_constraint(val: &[u8]) -> Result<(), ProxyError> {
-    let text = core::str::from_utf8(val).map_err(|_| crypto_error())?;
-    if text.is_empty() || !text.is_ascii() {
-        return Err(crypto_error());
-    }
-    if let Some((local, domain)) = text.rsplit_once('@') {
-        let dot_atom = !local.is_empty()
-            && local
-                .split('.')
-                .all(|atom| !atom.is_empty() && atom.bytes().all(is_rfc5322_atext));
-        let local_ok = local.len() <= 64 && (dot_atom || is_quoted_local_part(local));
-        if !local_ok || !valid_mailbox_domain(domain) {
-            return Err(crypto_error());
-        }
-    } else if !valid_dns(text.strip_prefix('.').unwrap_or(text)) {
-        return Err(crypto_error());
-    }
-    Ok(())
-}
+mod mailbox;
+use mailbox::validate_rfc822_constraint;
 
 /// RFC 5280 §4.2.1.10 URI constraint: FQDN host or `.domain` (rejects IPv4 literals & numeric TLDs).
 fn validate_uri_constraint(val: &[u8]) -> Result<(), ProxyError> {
@@ -108,7 +36,9 @@ fn validate_ip_constraint(val: &[u8]) -> Result<(), ProxyError> {
     if val.len() != 8 && val.len() != 32 {
         return Err(crypto_error());
     }
-    let (_, mask) = val.split_at_checked(val.len() / 2).ok_or_else(crypto_error)?;
+    let (_, mask) = val
+        .split_at_checked(val.len() / 2)
+        .ok_or_else(crypto_error)?;
     let mut seen_zero = false;
     for &b in mask {
         if seen_zero {
@@ -134,7 +64,11 @@ pub(crate) fn prepare_openssl_canon(s: &str) -> String {
             mapped.push(ch.to_ascii_lowercase());
         }
     }
-    mapped.split(' ').filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" ")
+    mapped
+        .split(' ')
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 const CN_OID: &[u8] = &[85, 4, 3];
@@ -174,7 +108,11 @@ pub(crate) fn single_rdn_cn_parts(subtree_name: &[u8]) -> Option<(u8, &[u8])> {
     if !rest_name.is_empty() || !rest_rdn.is_empty() || oid != CN_OID || !tail.is_empty() {
         return None;
     }
-    Some(if tag.high.is_some() { (0x00, &[]) } else { (tag.first, val) })
+    Some(if tag.high.is_some() {
+        (0x00, &[])
+    } else {
+        (tag.first, val)
+    })
 }
 
 /// Decode a CN attribute value using OpenSSL 3.5.3 `ASN1_STRING_to_UTF8` semantics:
@@ -208,8 +146,16 @@ fn eval_dn_cn(subtree_name: &[u8], leaf_cn: &str, require_both: bool) -> DnMatch
     };
     let ossl_eq = prepare_openssl_canon(&ossl) == prepare_openssl_canon(leaf_cn);
     let rfc_eq = sub_rfc == leaf_rfc;
-    let matched = if require_both { ossl_eq && rfc_eq } else { ossl_eq || rfc_eq };
-    if matched { DnMatch::Match } else { DnMatch::NoMatch }
+    let matched = if require_both {
+        ossl_eq && rfc_eq
+    } else {
+        ossl_eq || rfc_eq
+    };
+    if matched {
+        DnMatch::Match
+    } else {
+        DnMatch::NoMatch
+    }
 }
 
 /// Two-sided `permittedSubtrees` evaluation: `Match` requires BOTH OpenSSL `ASN1_STRING_canon`

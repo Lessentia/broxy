@@ -132,13 +132,7 @@ fn mis_oracle() -> Vec<OracleQuestion> {
     ]
 }
 
-fn q(
-    turn: u32,
-    question: &str,
-    reply: &str,
-    expected: &[&str],
-    summary: &str,
-) -> OracleQuestion {
+fn q(turn: u32, question: &str, reply: &str, expected: &[&str], summary: &str) -> OracleQuestion {
     OracleQuestion {
         turn,
         question: question.to_string(),

@@ -47,11 +47,14 @@ fn partial_retained_last_line_is_disclosed_on_exact_line_slice() {
     });
     let handle = RefHandle::build(RefKind::Log, "beef", b"log").expect("handle");
     let digest = store.ingest_at(handle.clone(), "exit=10\n", &DigestConfig::default(), 1);
-    assert!(digest.digest.contains("last line partial"), "{}", digest.digest);
+    assert!(
+        digest.digest.contains("last line partial"),
+        "{}",
+        digest.digest
+    );
     let sliced = store.slice_at(handle.as_str(), 1, 1, 2).expect("slice");
     assert_eq!(
-        sliced,
-        "1: exit=1\n[broxy log truncated: retained lines 1..=1]\n",
+        sliced, "1: exit=1\n[broxy log truncated: retained lines 1..=1]\n",
         "partial last line slice must include truncation notice"
     );
 }

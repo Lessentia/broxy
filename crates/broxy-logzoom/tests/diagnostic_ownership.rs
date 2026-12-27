@@ -270,8 +270,14 @@ fn review4_coded_foreign_exceptions_never_trigger_rust_excerpt_or_leak_in_triage
         "FAILED tests/a.py::test_x - AssertionError: assertion failed 'PRIVATE_61'\n",
     );
     let (cp_raw, cp_doc) = triage_combined_with_replay(cross_panic, ExitOutcome::ExitCode(1))?;
-    assert!(!cp_raw.contains("PRIVATE_61"), "leaked across panic header: {cp_raw}");
-    assert_eq!(cp_doc["drill_needed"], true, "incomplete panic header must flag drill_needed: {cp_raw}");
+    assert!(
+        !cp_raw.contains("PRIVATE_61"),
+        "leaked across panic header: {cp_raw}"
+    );
+    assert_eq!(
+        cp_doc["drill_needed"], true,
+        "incomplete panic header must flag drill_needed: {cp_raw}"
+    );
 
     // 4. Positive controls: real Rust assert left/right, legacy panic, quoted rustc, and rustc
     // diagnostics retain full coordinates and scrubbed excerpts in live triage AND replay.
@@ -356,7 +362,10 @@ fn review4_indented_continuation_boundaries_block_leak_and_preserve_following_di
         "  FAILED tests/a.py::test_x - AssertionError: assertion failed 'PRIVATE_42'\n",
     );
     let (raw, doc) = triage_combined_with_replay(exact, ExitOutcome::ExitCode(1))?;
-    assert!(!raw.contains("PRIVATE_42"), "leaked PRIVATE_42 via RustcNote: {raw}");
+    assert!(
+        !raw.contains("PRIVATE_42"),
+        "leaked PRIVATE_42 via RustcNote: {raw}"
+    );
     let frames = frames_of(&doc)?;
     assert_eq!(doc["error_lines"], 2, "pytest failure was swallowed: {raw}");
     assert_eq!(doc["unclassified_errors"], 0, "{raw}");
@@ -367,7 +376,9 @@ fn review4_indented_continuation_boundaries_block_leak_and_preserve_following_di
     assert!(
         e0308["excerpt"]
             .as_str()
-            .is_some_and(|e| e.contains("mismatch") && e.contains("note: x") && !e.contains("FAILED")),
+            .is_some_and(|e| e.contains("mismatch")
+                && e.contains("note: x")
+                && !e.contains("FAILED")),
         "E0308 excerpt absorbed pytest line: {raw}"
     );
     assert!(
@@ -431,20 +442,15 @@ fn review4_indented_continuation_boundaries_block_leak_and_preserve_following_di
             "PRIV_4H",
             Some("ASSERTION_FAILED"),
         ),
-        (
-            "    child_test.go:7: setup 'PRIV_4I'",
-            "PRIV_4I",
-            None,
-        ),
-        (
-            "  peer_non_error_output 'PRIV_4J'",
-            "PRIV_4J",
-            None,
-        ),
+        ("    child_test.go:7: setup 'PRIV_4I'", "PRIV_4I", None),
+        ("  peer_non_error_output 'PRIV_4J'", "PRIV_4J", None),
     ] {
         let log = format!("error[E0308]: mismatch\n  = note: x\n{tail_line}\n");
         let (out, d) = triage_combined_with_replay(&log, ExitOutcome::ExitCode(1))?;
-        assert!(!out.contains(secret), "leaked {secret} on {tail_line:?}: {out}");
+        assert!(
+            !out.contains(secret),
+            "leaked {secret} on {tail_line:?}: {out}"
+        );
         let fs = frames_of(&d)?;
         let rc = fs
             .iter()
@@ -456,7 +462,8 @@ fn review4_indented_continuation_boundaries_block_leak_and_preserve_following_di
         );
         if let Some(code) = expected_code {
             assert!(
-                fs.iter().any(|f| f["code"] == code && f["excerpt"].is_null()),
+                fs.iter()
+                    .any(|f| f["code"] == code && f["excerpt"].is_null()),
                 "following error {code} lost or leaked on {tail_line:?}: {out}"
             );
         } else {
@@ -481,8 +488,14 @@ fn review4_indented_continuation_boundaries_block_leak_and_preserve_following_di
         "  FAILED tests/a.py::test_x - AssertionError: assertion failed 'PRIVATE_TB_42'\n",
     );
     let (tb_raw, tb_doc) = triage_combined_with_replay(tb_cross, ExitOutcome::ExitCode(1))?;
-    assert!(!tb_raw.contains("PRIVATE_TB_42"), "leaked via Traceback: {tb_raw}");
-    assert_eq!(tb_doc["drill_needed"], true, "incomplete traceback must flag drill_needed: {tb_raw}");
+    assert!(
+        !tb_raw.contains("PRIVATE_TB_42"),
+        "leaked via Traceback: {tb_raw}"
+    );
+    assert_eq!(
+        tb_doc["drill_needed"], true,
+        "incomplete traceback must flag drill_needed: {tb_raw}"
+    );
     assert!(
         frames_of(&tb_doc)?
             .iter()
@@ -535,8 +548,8 @@ fn review4_indented_continuation_boundaries_block_leak_and_preserve_following_di
 }
 
 #[test]
-fn review5_pytest_footer_validation_preserves_independent_errors_incompleteness_and_replay() -> Result
-{
+fn review5_pytest_footer_validation_preserves_independent_errors_incompleteness_and_replay()
+-> Result {
     // 1. Exact Astra review #5 counterexample (adjacent AND blank-line separated).
     for input in [
         "E   assert 1 == 2\nsrc/other.py:7: error: missing return\n",
@@ -545,8 +558,14 @@ fn review5_pytest_footer_validation_preserves_independent_errors_incompleteness_
     ] {
         let (raw, doc) = triage_combined_with_replay(input, ExitOutcome::ExitCode(1))?;
         let frames = frames_of(&doc)?;
-        assert_eq!(doc["error_lines"], 2, "expected 2 independent error lines: {raw}");
-        assert_eq!(doc["unique_frames"], 2, "expected 2 independent frames: {raw}");
+        assert_eq!(
+            doc["error_lines"], 2,
+            "expected 2 independent error lines: {raw}"
+        );
+        assert_eq!(
+            doc["unique_frames"], 2,
+            "expected 2 independent frames: {raw}"
+        );
         assert_eq!(doc["unclassified_errors"], 1, "{raw}");
         assert_eq!(
             doc["drill_needed"], true,
@@ -584,7 +603,10 @@ fn review5_pytest_footer_validation_preserves_independent_errors_incompleteness_
 
     // 2. Family of non-pytest `.py:<line>: ...` tails that MUST NOT be accepted as pytest footers.
     for (tail_line, expect_second_error) in [
-        ("src/other.py:7:12: error: incompatible return value type", true),
+        (
+            "src/other.py:7:12: error: incompatible return value type",
+            true,
+        ),
         ("src/other.py:7: ERROR connection refused", true),
         ("src/other.py:7: warning: unused coroutine", false),
         ("src/other.py:7: F401 unused import", false),
@@ -618,7 +640,10 @@ fn review5_pytest_footer_validation_preserves_independent_errors_incompleteness_
     // must NOT be hijacked as a pytest footer and must NOT leak its private constant.
     let sep_exc = "E   assert 1 == 2\nsrc/other.py:7: ValueError: bad token 'PRIVATE_77'\n";
     let (se_raw, se_doc) = triage_combined_with_replay(sep_exc, ExitOutcome::ExitCode(1))?;
-    assert!(!se_raw.contains("PRIVATE_77"), "leaked PRIVATE_77: {se_raw}");
+    assert!(
+        !se_raw.contains("PRIVATE_77"),
+        "leaked PRIVATE_77: {se_raw}"
+    );
     assert_eq!(se_doc["drill_needed"], true, "{se_raw}");
     let se_frames = frames_of(&se_doc)?;
     assert!(
@@ -677,7 +702,11 @@ fn review5_pytest_footer_validation_preserves_independent_errors_incompleteness_
     ] {
         let (ok_raw, ok_doc) = triage_combined_with_replay(log, ExitOutcome::ExitCode(1))?;
         let ok_frames = frames_of(&ok_doc)?;
-        assert_eq!(ok_frames.len(), 1, "footer should stay single block: {ok_raw}");
+        assert_eq!(
+            ok_frames.len(),
+            1,
+            "footer should stay single block: {ok_raw}"
+        );
         assert_eq!(ok_frames[0]["code"], expected_code, "{ok_raw}");
         assert_eq!(ok_frames[0]["file"], expected_file, "{ok_raw}");
         assert_eq!(ok_frames[0]["line"], expected_line, "{ok_raw}");
@@ -695,14 +724,23 @@ fn review5_pytest_footer_validation_preserves_independent_errors_incompleteness_
     ] {
         let (m_raw, m_doc) = triage_combined_with_replay(mismatched, ExitOutcome::ExitCode(1))?;
         assert!(!m_raw.contains("PRIVATE_88"), "leaked PRIVATE_88: {m_raw}");
-        assert_eq!(m_doc["error_lines"], 2, "expected 2 separate errors: {m_raw}");
-        assert_eq!(m_doc["unique_frames"], 2, "expected 2 separate frames: {m_raw}");
-        assert_eq!(m_doc["drill_needed"], true, "mismatched footer faked completeness: {m_raw}");
+        assert_eq!(
+            m_doc["error_lines"], 2,
+            "expected 2 separate errors: {m_raw}"
+        );
+        assert_eq!(
+            m_doc["unique_frames"], 2,
+            "expected 2 separate frames: {m_raw}"
+        );
+        assert_eq!(
+            m_doc["drill_needed"], true,
+            "mismatched footer faked completeness: {m_raw}"
+        );
         let m_frames = frames_of(&m_doc)?;
         assert!(
-            m_frames
-                .iter()
-                .any(|f| f["code"] == "ASSERTION_FAILED" && f["file"].is_null() && f["line"].is_null()),
+            m_frames.iter().any(|f| f["code"] == "ASSERTION_FAILED"
+                && f["file"].is_null()
+                && f["line"].is_null()),
             "ASSERTION_FAILED stole ValueError coords: {m_raw}"
         );
         assert!(
@@ -753,8 +791,7 @@ fn review5_pytest_footer_validation_preserves_independent_errors_incompleteness_
             "UNCLASSIFIED",
         ),
     ] {
-        let (ml_raw, ml_doc) =
-            triage_combined_with_replay(mismatch_log, ExitOutcome::ExitCode(1))?;
+        let (ml_raw, ml_doc) = triage_combined_with_replay(mismatch_log, ExitOutcome::ExitCode(1))?;
         assert_eq!(ml_doc["drill_needed"], true, "{mismatch_log:?} -> {ml_raw}");
         let ml_frames = frames_of(&ml_doc)?;
         assert!(
@@ -806,10 +843,7 @@ fn review5_pytest_footer_validation_preserves_independent_errors_incompleteness_
 #[test]
 fn review6a_agent_digest_go_owner_matching_nested_parallel_seams_and_limit() -> Result {
     // 1. Exact Astra review #6a: >16 KiB unfoldable filler + TestA setup + --- FAIL: TestB.
-    for trailing in [
-        "",
-        "FAIL\nFAIL\texample.org/ledger\t0.14s\nexit status 1\n",
-    ] {
+    for trailing in ["", "FAIL\nFAIL\texample.org/ledger\t0.14s\nexit status 1\n"] {
         let raw = format!(
             "{}=== RUN   TestA\n    a_test.go:7: setup note\n--- FAIL: TestB (0.01s)\n{trailing}",
             unfoldable_filler(320)
@@ -819,7 +853,9 @@ fn review6a_agent_digest_go_owner_matching_nested_parallel_seams_and_limit() -> 
         let errs = errors_section(&out)?;
         assert!(errs.contains("--- FAIL: TestB (0.01s)"), "{errs}");
         assert!(
-            !errs.contains("TestA") && !errs.contains("a_test.go:7") && !errs.contains("setup note"),
+            !errs.contains("TestA")
+                && !errs.contains("a_test.go:7")
+                && !errs.contains("setup note"),
             "TestB causal block stole TestA context:\n{errs}"
         );
         if !trailing.is_empty() {
@@ -853,12 +889,18 @@ fn review6a_agent_digest_go_owner_matching_nested_parallel_seams_and_limit() -> 
     );
     let valid_out = run_agent_digest(TranscriptCapture::Combined(valid_go), LineMap::default())?;
     let valid_errs = errors_section(&valid_out)?;
-    assert!(valid_errs.contains("=== RUN   TestLedgerBalance"), "{valid_errs}");
+    assert!(
+        valid_errs.contains("=== RUN   TestLedgerBalance"),
+        "{valid_errs}"
+    );
     assert!(
         valid_errs.contains("ledger_test.go:42: expected balance 42, got -58"),
         "{valid_errs}"
     );
-    assert!(valid_errs.contains("--- FAIL: TestLedgerBalance (0.01s)"), "{valid_errs}");
+    assert!(
+        valid_errs.contains("--- FAIL: TestLedgerBalance (0.01s)"),
+        "{valid_errs}"
+    );
 
     // 4. Nested Go subtests:
     // (a) Child fails after parent logged setup -> child gets ONLY child context.
@@ -869,8 +911,14 @@ fn review6a_agent_digest_go_owner_matching_nested_parallel_seams_and_limit() -> 
     let sc_out = run_agent_digest(TranscriptCapture::Combined(sub_child), LineMap::default())?;
     let sc_errs = errors_section(&sc_out)?;
     assert!(sc_errs.contains("=== RUN   TestParent/sub1"), "{sc_errs}");
-    assert!(sc_errs.contains("sub1_test.go:20: sub1 mismatch"), "{sc_errs}");
-    assert!(!sc_errs.contains("parent_test.go:5"), "child stole parent setup:\n{sc_errs}");
+    assert!(
+        sc_errs.contains("sub1_test.go:20: sub1 mismatch"),
+        "{sc_errs}"
+    );
+    assert!(
+        !sc_errs.contains("parent_test.go:5"),
+        "child stole parent setup:\n{sc_errs}"
+    );
 
     // (b) Child runs & PASSES, then parent fails -> parent recovers its own line, NOT child's.
     let sub_parent = format!(
@@ -880,8 +928,14 @@ fn review6a_agent_digest_go_owner_matching_nested_parallel_seams_and_limit() -> 
     let sp_out = run_agent_digest(TranscriptCapture::Combined(sub_parent), LineMap::default())?;
     let sp_errs = errors_section(&sp_out)?;
     assert!(sp_errs.contains("=== RUN   TestParent"), "{sp_errs}");
-    assert!(sp_errs.contains("parent_test.go:5: parent boom"), "{sp_errs}");
-    assert!(!sp_errs.contains("ok_sub_test.go:11"), "parent stole passed subtest:\n{sp_errs}");
+    assert!(
+        sp_errs.contains("parent_test.go:5: parent boom"),
+        "{sp_errs}"
+    );
+    assert!(
+        !sp_errs.contains("ok_sub_test.go:11"),
+        "parent stole passed subtest:\n{sp_errs}"
+    );
 
     // (c) Non-verbose nested subtest forward body stays attached to subtest.
     let sub_nv = format!(
@@ -890,20 +944,33 @@ fn review6a_agent_digest_go_owner_matching_nested_parallel_seams_and_limit() -> 
     );
     let snv_out = run_agent_digest(TranscriptCapture::Combined(sub_nv), LineMap::default())?;
     let snv_errs = errors_section(&snv_out)?;
-    assert!(snv_errs.contains("--- FAIL: TestParent/sub1 (0.01s)"), "{snv_errs}");
-    assert!(snv_errs.contains("sub1_test.go:20: sub1 boom"), "{snv_errs}");
+    assert!(
+        snv_errs.contains("--- FAIL: TestParent/sub1 (0.01s)"),
+        "{snv_errs}"
+    );
+    assert!(
+        snv_errs.contains("sub1_test.go:20: sub1 boom"),
+        "{snv_errs}"
+    );
 
     // 5. Parallel Go tests (`=== PAUSE` / `=== CONT` / `=== NAME`): interleaved TestA and TestB,
     // TestB fails -> TestB recovers its own context without stealing TestA's lines.
     for pass_a in [false, true] {
-        let pass_line = if pass_a { "--- PASS: TestA (0.01s)\n" } else { "" };
+        let pass_line = if pass_a {
+            "--- PASS: TestA (0.01s)\n"
+        } else {
+            ""
+        };
         let par = format!(
             "{}=== RUN   TestA\n=== PAUSE TestA\n=== RUN   TestB\n=== PAUSE TestB\n=== CONT  TestB\n    b_test.go:9: b failed\n=== CONT  TestA\n    a_test.go:7: a note\n{pass_line}--- FAIL: TestB (0.02s)\nFAIL\nFAIL\texample.org/pkg\t0.1s\nexit status 1\n",
             unfoldable_filler(320)
         );
         let par_out = run_agent_digest(TranscriptCapture::Combined(par), LineMap::default())?;
         let par_errs = errors_section(&par_out)?;
-        assert!(par_errs.contains("b_test.go:9: b failed"), "lost parallel owner B:\n{par_errs}");
+        assert!(
+            par_errs.contains("b_test.go:9: b failed"),
+            "lost parallel owner B:\n{par_errs}"
+        );
         assert!(
             !par_errs.contains("a_test.go:7") && !par_errs.contains("TestA"),
             "parallel TestB stole TestA (pass_a={pass_a}):\n{par_errs}"
@@ -946,7 +1013,10 @@ fn review6a_agent_digest_go_owner_matching_nested_parallel_seams_and_limit() -> 
         "{}=== RUN   TestB\n    old_pkg_test.go:9: old pkg\nPASS\nok\texample.org/pkg1\t0.01s\n--- FAIL: TestB (0.01s)\nFAIL\nFAIL\texample.org/pkg2\t0.1s\nexit status 1\n",
         unfoldable_filler(320)
     );
-    let pkg_out = run_agent_digest(TranscriptCapture::Combined(pkg_boundary), LineMap::default())?;
+    let pkg_out = run_agent_digest(
+        TranscriptCapture::Combined(pkg_boundary),
+        LineMap::default(),
+    )?;
     let pkg_errs = errors_section(&pkg_out)?;
     assert!(
         !pkg_errs.contains("old_pkg_test.go:9"),
@@ -957,8 +1027,10 @@ fn review6a_agent_digest_go_owner_matching_nested_parallel_seams_and_limit() -> 
         "{}goroutine 1 [running]:\nmain.charge()\n\tsrc/billing.go:14 +0x2a\n--- FAIL: TestB (0.01s)\nFAIL\nFAIL\texample.org/pkg\t0.1s\nexit status 1\n",
         unfoldable_filler(320)
     );
-    let gor_out =
-        run_agent_digest(TranscriptCapture::Combined(goroutine_orphan), LineMap::default())?;
+    let gor_out = run_agent_digest(
+        TranscriptCapture::Combined(goroutine_orphan),
+        LineMap::default(),
+    )?;
     let gor_errs = errors_section(&gor_out)?;
     assert!(
         !gor_errs.contains("src/billing.go:14"),
@@ -973,15 +1045,23 @@ fn review6a_agent_digest_go_owner_matching_nested_parallel_seams_and_limit() -> 
         "{}=== RUN   TestA\n=== PAUSE TestA\n=== RUN   TestB\n=== PAUSE TestB\n=== CONT  TestA\n    a_test.go:7: a boom\n=== CONT  TestB\n    b_test.go:9: b boom\n--- FAIL: TestA (0.01s)\n--- FAIL: TestB (0.02s)\nFAIL\nFAIL\texample.org/pkg\t0.1s\nexit status 1\n",
         unfoldable_filler(320)
     );
-    let b2b_digest =
-        run_agent_digest(TranscriptCapture::Combined(back_to_back.clone()), LineMap::default())?;
+    let b2b_digest = run_agent_digest(
+        TranscriptCapture::Combined(back_to_back.clone()),
+        LineMap::default(),
+    )?;
     let b2b_errs = errors_section(&b2b_digest)?;
     let (a_block, b_block) = b2b_errs
         .split_once("--- FAIL: TestB (0.02s)")
         .ok_or_else(|| format!("missing TestB block:\n{b2b_errs}"))?;
     assert!(a_block.contains("a_test.go:7: a boom"), "{a_block}");
-    assert!(!a_block.contains("b_test.go:9"), "TestA stole TestB:\n{a_block}");
-    assert!(!b_block.contains("a_test.go:7"), "TestB stole TestA:\n{b_block}");
+    assert!(
+        !a_block.contains("b_test.go:9"),
+        "TestA stole TestB:\n{a_block}"
+    );
+    assert!(
+        !b_block.contains("a_test.go:7"),
+        "TestB stole TestA:\n{b_block}"
+    );
     let b2b_triage = parse_json(&triage_transcript(
         &back_to_back,
         ExitOutcome::ExitCode(1),
@@ -1063,17 +1143,28 @@ fn review6_go_subtest_colons_atypical_names_and_unknown_owner_reset_in_triage_an
             LineMap::default(),
         )?;
         let pf_errs = errors_section(&pf_digest)?;
-        assert!(pf_errs.contains("parent_test.go:5: parent boom"), "{subname}:\n{pf_errs}");
-        assert!(!pf_errs.contains("child_test.go:7"), "{subname} leaked into parent:\n{pf_errs}");
+        assert!(
+            pf_errs.contains("parent_test.go:5: parent boom"),
+            "{subname}:\n{pf_errs}"
+        );
+        assert!(
+            !pf_errs.contains("child_test.go:7"),
+            "{subname} leaked into parent:\n{pf_errs}"
+        );
 
         let child_fails = format!(
             "=== RUN   TestA\n    parent_test.go:5: parent setup\n=== RUN   {subname}\n    child_test.go:7: child boom\n--- FAIL: {subname} (0.01s)\n"
         );
-        let (cf_raw, cf_doc) =
-            triage_combined_with_replay(&child_fails, ExitOutcome::ExitCode(1))?;
+        let (cf_raw, cf_doc) = triage_combined_with_replay(&child_fails, ExitOutcome::ExitCode(1))?;
         let cf_f = &frames_of(&cf_doc)?[0];
-        assert_eq!(cf_f["code"], "TEST_FAILED", "child {subname} missed TEST_FAILED: {cf_raw}");
-        assert_eq!(cf_f["file"], "child_test.go", "child {subname} lost file: {cf_raw}");
+        assert_eq!(
+            cf_f["code"], "TEST_FAILED",
+            "child {subname} missed TEST_FAILED: {cf_raw}"
+        );
+        assert_eq!(
+            cf_f["file"], "child_test.go",
+            "child {subname} lost file: {cf_raw}"
+        );
         assert_eq!(cf_f["line"], 7, "child {subname} lost line: {cf_raw}");
 
         let cf_digest = run_agent_digest(
@@ -1084,9 +1175,18 @@ fn review6_go_subtest_colons_atypical_names_and_unknown_owner_reset_in_triage_an
             LineMap::default(),
         )?;
         let cf_errs = errors_section(&cf_digest)?;
-        assert!(cf_errs.contains(&format!("--- FAIL: {subname} (0.01s)")), "{cf_errs}");
-        assert!(cf_errs.contains("child_test.go:7: child boom"), "{subname}:\n{cf_errs}");
-        assert!(!cf_errs.contains("parent_test.go:5"), "child {subname} stole parent:\n{cf_errs}");
+        assert!(
+            cf_errs.contains(&format!("--- FAIL: {subname} (0.01s)")),
+            "{cf_errs}"
+        );
+        assert!(
+            cf_errs.contains("child_test.go:7: child boom"),
+            "{subname}:\n{cf_errs}"
+        );
+        assert!(
+            !cf_errs.contains("parent_test.go:5"),
+            "child {subname} stole parent:\n{cf_errs}"
+        );
     }
 
     // 3. Unknown / malformed Go control headers MUST reset active owner fail-closed in BOTH Triage
@@ -1131,7 +1231,9 @@ fn review6_go_subtest_colons_atypical_names_and_unknown_owner_reset_in_triage_an
     ] {
         let (ng_raw, ng_doc) = triage_combined_with_replay(non_go, ExitOutcome::ExitCode(1))?;
         assert!(
-            !frames_of(&ng_doc)?.iter().any(|f| f["code"] == "TEST_FAILED"),
+            !frames_of(&ng_doc)?
+                .iter()
+                .any(|f| f["code"] == "TEST_FAILED"),
             "non-Go line misclassified as TEST_FAILED: {non_go:?} -> {ng_raw}"
         );
     }
@@ -1159,7 +1261,11 @@ fn astra_review1_case4_traceback_code_after_file_preserves_coords_and_stops_on_f
         assert_eq!(frames[0]["line"], 7, "{tb:?} -> {raw}");
 
         let digest = build_digest(tb, "", &DigestConfig::default());
-        assert_eq!(digest.unique_errors, 1, "digest split traceback on {tb:?}:\n{}", digest.digest);
+        assert_eq!(
+            digest.unique_errors, 1,
+            "digest split traceback on {tb:?}:\n{}",
+            digest.digest
+        );
         let errs = errors_section(&digest.digest)?;
         assert!(errs.contains("File \"src/a.py\", line 7, in f"), "{errs}");
         assert!(errs.contains("ValueError: bad"), "{errs}");
@@ -1169,7 +1275,10 @@ fn astra_review1_case4_traceback_code_after_file_preserves_coords_and_stops_on_f
             LineMap::default(),
         )?;
         let agent_errs = errors_section(&agent)?;
-        assert!(agent_errs.contains("File \"src/a.py\", line 7, in f"), "{agent_errs}");
+        assert!(
+            agent_errs.contains("File \"src/a.py\", line 7, in f"),
+            "{agent_errs}"
+        );
         assert!(agent_errs.contains("ValueError: bad"), "{agent_errs}");
     }
 
@@ -1231,15 +1340,36 @@ fn astra_review1_case5_digest_enforces_pytest_footer_compatibility_preserving_my
     for (mismatched, expected_frames) in [
         ("E   assert 1 == 2\nsrc/other.py:7: ValueError\n", 2),
         ("E   assert 1 == 2\n\nsrc/other.py:7: ValueError\n", 2),
-        ("E   assert 1 == 2\nE   +  where 2 = compute()\n\nsrc/other.py:7: ValueError\n", 2),
-        ("E   ValueError: bad input\n\nsrc/other.py:7: AssertionError\n", 2),
-        ("E   ValueError: msg\nE   AssertionError: nested\nsrc/other.py:7: AssertionError\n", 3),
-        ("E   json.decoder.JSONDecodeError: bad\n\nsrc/other.py:7: ValueError\n", 2),
-        ("E   assert 1 == 2\nsrc/other.py:7: error: missing return\n", 2),
-        ("E   assert 1 == 2\n\nsrc/other.py:7: error: missing return\n", 2),
+        (
+            "E   assert 1 == 2\nE   +  where 2 = compute()\n\nsrc/other.py:7: ValueError\n",
+            2,
+        ),
+        (
+            "E   ValueError: bad input\n\nsrc/other.py:7: AssertionError\n",
+            2,
+        ),
+        (
+            "E   ValueError: msg\nE   AssertionError: nested\nsrc/other.py:7: AssertionError\n",
+            3,
+        ),
+        (
+            "E   json.decoder.JSONDecodeError: bad\n\nsrc/other.py:7: ValueError\n",
+            2,
+        ),
+        (
+            "E   assert 1 == 2\nsrc/other.py:7: error: missing return\n",
+            2,
+        ),
+        (
+            "E   assert 1 == 2\n\nsrc/other.py:7: error: missing return\n",
+            2,
+        ),
     ] {
         let (tr_raw, tr_doc) = triage_combined_with_replay(mismatched, ExitOutcome::ExitCode(1))?;
-        assert_eq!(tr_doc["unique_frames"], expected_frames, "{mismatched:?} -> {tr_raw}");
+        assert_eq!(
+            tr_doc["unique_frames"], expected_frames,
+            "{mismatched:?} -> {tr_raw}"
+        );
         assert_eq!(tr_doc["drill_needed"], true, "{mismatched:?} -> {tr_raw}");
 
         let digest = build_digest(mismatched, "", &DigestConfig::default());
@@ -1311,7 +1441,10 @@ fn astra_review1_case6_digest_preserves_go_segment_owner_across_inner_errors() -
 
     let plain = build_digest(exact, "", &DigestConfig::default());
     let plain_errs = errors_section(&plain.digest)?;
-    assert!(plain_errs.contains("--- FAIL: TestA (0.01s)"), "{plain_errs}");
+    assert!(
+        plain_errs.contains("--- FAIL: TestA (0.01s)"),
+        "{plain_errs}"
+    );
     assert!(
         !plain_errs.contains("child_test.go:7") && !plain_errs.contains("want 4"),
         "Plain digest attached child_test.go:7 to parent TestA:\n{plain_errs}"
@@ -1325,22 +1458,27 @@ fn astra_review1_case6_digest_preserves_go_segment_owner_across_inner_errors() -
         LineMap::default(),
     )?;
     let agent_errs = errors_section(&agent)?;
-    assert!(agent_errs.contains("--- FAIL: TestA (0.01s)"), "{agent_errs}");
+    assert!(
+        agent_errs.contains("--- FAIL: TestA (0.01s)"),
+        "{agent_errs}"
+    );
     assert!(
         !agent_errs.contains("child_test.go:7") && !agent_errs.contains("want 4"),
         "Agent digest attached child_test.go:7 to parent TestA:\n{agent_errs}"
     );
 
     // 2. Parent with own context + subtest with inner error: parent keeps ONLY parent context.
-    let parent_and_child = format!(
-        "=== RUN   TestA\n    parent_test.go:5: parent context\n{exact}"
-    );
+    let parent_and_child =
+        format!("=== RUN   TestA\n    parent_test.go:5: parent context\n{exact}");
     let pc_plain = build_digest(&parent_and_child, "", &DigestConfig::default());
     let pc_errs = errors_section(&pc_plain.digest)?;
     let (_, parent_block) = pc_errs
         .split_once("--- FAIL: TestA (0.01s)")
         .ok_or_else(|| format!("missing TestA block:\n{pc_errs}"))?;
-    assert!(parent_block.contains("parent_test.go:5: parent context"), "{parent_block}");
+    assert!(
+        parent_block.contains("parent_test.go:5: parent context"),
+        "{parent_block}"
+    );
     assert!(
         !parent_block.contains("child_test.go:7") && !parent_block.contains("want 4"),
         "parent TestA stole child line after inner error:\n{parent_block}"
@@ -1365,8 +1503,14 @@ fn astra_review1_case6_digest_preserves_go_segment_owner_across_inner_errors() -
     let (_, child_block) = cf_errs
         .split_once("--- FAIL: TestA/case:1 (0.01s)")
         .ok_or_else(|| format!("missing TestA/case:1 block:\n{cf_errs}"))?;
-    assert!(child_block.contains("=== RUN   TestA/case:1"), "{child_block}");
-    assert!(child_block.contains("child_test.go:7: want 4"), "{child_block}");
+    assert!(
+        child_block.contains("=== RUN   TestA/case:1"),
+        "{child_block}"
+    );
+    assert!(
+        child_block.contains("child_test.go:7: want 4"),
+        "{child_block}"
+    );
 
     // 4. Back-to-back parallel Go failures now recover BOTH owners cleanly with zero cross-theft.
     let b2b = format!(
@@ -1378,8 +1522,14 @@ fn astra_review1_case6_digest_preserves_go_segment_owner_across_inner_errors() -
     let (a_block, b_block) = b2b_errs
         .split_once("--- FAIL: TestB (0.02s)")
         .ok_or_else(|| format!("missing TestB:\n{b2b_errs}"))?;
-    assert!(a_block.contains("a_test.go:7: a boom") && !a_block.contains("b_test.go:9"), "{a_block}");
-    assert!(b_block.contains("b_test.go:9: b boom") && !b_block.contains("a_test.go:7"), "{b_block}");
+    assert!(
+        a_block.contains("a_test.go:7: a boom") && !a_block.contains("b_test.go:9"),
+        "{a_block}"
+    );
+    assert!(
+        b_block.contains("b_test.go:9: b boom") && !b_block.contains("a_test.go:7"),
+        "{b_block}"
+    );
     Ok(())
 }
 
@@ -1395,8 +1545,12 @@ fn empirical_cross_language_ownership_oracle() -> Result {
         total += 1;
         let secret = format!("PRIV_ORACLE_{i:02}");
         let log = match i % 5 {
-            0 => format!("FAILED tests/m{i}.py::test_x - AssertionError: assertion failed '{secret}'\n"),
-            1 => format!("AssertionError [ERR_ASSERTION]: assertion failed '{secret}'\n  left: 1\n right: 2\n"),
+            0 => format!(
+                "FAILED tests/m{i}.py::test_x - AssertionError: assertion failed '{secret}'\n"
+            ),
+            1 => format!(
+                "AssertionError [ERR_ASSERTION]: assertion failed '{secret}'\n  left: 1\n right: 2\n"
+            ),
             2 => format!("Uncaught TypeError: assertion failed '{secret}'\n"),
             3 => format!("FAILED tests/m{i}.py::test_x - ValueError: error[E0308] '{secret}'\n"),
             _ => format!("  × suite_{i} - AssertionError: assertion failed '{secret}'\n"),
@@ -1446,8 +1600,8 @@ fn empirical_cross_language_ownership_oracle() -> Result {
         let out = run_agent_digest(TranscriptCapture::Combined(raw), LineMap::default())?;
         let errs = errors_section(&out)?;
         let has_beta = errs.contains(&format!("--- FAIL: TestBeta{i} (0.01s)"));
-        let stole_alpha = errs.contains(&format!("TestAlpha{i}"))
-            || errs.contains(&format!("alpha{i}_test.go"));
+        let stole_alpha =
+            errs.contains(&format!("TestAlpha{i}")) || errs.contains(&format!("alpha{i}_test.go"));
         if has_beta && !stole_alpha {
             exact += 1;
         } else {

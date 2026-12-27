@@ -217,11 +217,17 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    fn probe_connect(addr: SocketAddr, authority: &str) -> Result<String, Box<dyn std::error::Error>> {
+    fn probe_connect(
+        addr: SocketAddr,
+        authority: &str,
+    ) -> Result<String, Box<dyn std::error::Error>> {
         let mut tcp = TcpStream::connect_timeout(&addr, Duration::from_secs(2))?;
         tcp.set_read_timeout(Some(Duration::from_secs(2)))?;
         tcp.set_write_timeout(Some(Duration::from_secs(2)))?;
-        write!(tcp, "CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n\r\n")?;
+        write!(
+            tcp,
+            "CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n\r\n"
+        )?;
         let mut reply = String::new();
         tcp.take(4096).read_to_string(&mut reply)?;
         Ok(reply)
@@ -238,7 +244,8 @@ mod tests {
         let ru = RuEgressPolicy::RuSovereign {
             allow_hosts: Vec::new(),
         };
-        let ca_dir = std::env::temp_dir().join(format!("broxy-tunnel-ru-ut-{}", std::process::id()));
+        let ca_dir =
+            std::env::temp_dir().join(format!("broxy-tunnel-ru-ut-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&ca_dir);
         let ca = Arc::new(CaAuthority::load_or_create(&ca_dir)?);
 
@@ -257,10 +264,15 @@ mod tests {
             },
             daemon.client(),
         )?;
-        let self_mitm = probe_connect(mitm_proxy.local_addr(), &mitm_proxy.local_addr().to_string())?;
+        let self_mitm = probe_connect(
+            mitm_proxy.local_addr(),
+            &mitm_proxy.local_addr().to_string(),
+        )?;
         assert!(
             self_mitm.starts_with("HTTP/1.1 403 Forbidden")
-                && self_mitm.contains("uninspected HTTPS CONNECT passthrough forbidden under 152-FZ compliance"),
+                && self_mitm.contains(
+                    "uninspected HTTPS CONNECT passthrough forbidden under 152-FZ compliance"
+                ),
             "MITM-enabled RU listener returned unexpected probe reply: {self_mitm}"
         );
         let foreign = probe_connect(mitm_proxy.local_addr(), "api.openai.com:443")?;

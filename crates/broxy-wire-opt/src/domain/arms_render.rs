@@ -37,7 +37,11 @@ pub fn render_raw_turn(bundle: &WorkloadBundle, workload: WorkloadId, turn: u32)
 
 /// Renders one turn's data payload for Arm B (current Broxy `{{ref:...}}` handles, verbose JSON).
 #[must_use]
-pub fn render_broxy_ref_turn(bundle: &WorkloadBundle, workload: WorkloadId, turn: u32) -> TurnPayload {
+pub fn render_broxy_ref_turn(
+    bundle: &WorkloadBundle,
+    workload: WorkloadId,
+    turn: u32,
+) -> TurnPayload {
     let data_block = match (workload, turn) {
         (WorkloadId::HashUuid, 1) => render_hash_broxy(&bundle.hash_pairs),
         (WorkloadId::Odata1c, 1) => render_invoices_broxy(&bundle.invoices_initial),
@@ -63,9 +67,15 @@ pub fn render_aliased_turn(
 ) -> Result<TurnPayload, super::error::WireOptError> {
     let prev_len = aliaser.ledger().len();
     let data_block = match (workload, turn) {
-        (WorkloadId::HashUuid, 1) => render_hash_aliased(aliaser, &bundle.hash_pairs, turn, columnar)?,
-        (WorkloadId::Odata1c, 1) => render_invoices_aliased(aliaser, &bundle.invoices_initial, turn, columnar)?,
-        (WorkloadId::Odata1c, 4) => render_invoices_aliased(aliaser, &bundle.invoices_followup, turn, columnar)?,
+        (WorkloadId::HashUuid, 1) => {
+            render_hash_aliased(aliaser, &bundle.hash_pairs, turn, columnar)?
+        }
+        (WorkloadId::Odata1c, 1) => {
+            render_invoices_aliased(aliaser, &bundle.invoices_initial, turn, columnar)?
+        }
+        (WorkloadId::Odata1c, 4) => {
+            render_invoices_aliased(aliaser, &bundle.invoices_followup, turn, columnar)?
+        }
         (WorkloadId::MisClinical, 1) => {
             return render_labs_aliased(aliaser, &bundle.lab_samples, 1, turn, columnar);
         }
@@ -93,8 +103,12 @@ pub fn render_coproc_turn(
     let prev_len = aliaser.ledger().len();
     let data_block = match (workload, turn) {
         (WorkloadId::HashUuid, 1) => render_hash_coproc(aliaser, &bundle.hash_pairs, turn)?,
-        (WorkloadId::Odata1c, 1) => render_invoices_coproc(aliaser, &bundle.invoices_initial, turn, "batch1")?,
-        (WorkloadId::Odata1c, 4) => render_invoices_coproc(aliaser, &bundle.invoices_followup, turn, "batch2")?,
+        (WorkloadId::Odata1c, 1) => {
+            render_invoices_coproc(aliaser, &bundle.invoices_initial, turn, "batch1")?
+        }
+        (WorkloadId::Odata1c, 4) => {
+            render_invoices_coproc(aliaser, &bundle.invoices_followup, turn, "batch2")?
+        }
         (WorkloadId::MisClinical, 1) => {
             return render_labs_coproc(aliaser, &bundle.lab_samples, 1, turn);
         }
@@ -163,7 +177,9 @@ fn role_to_alias_kind(role: EntityRole) -> AliasKind {
 fn render_invoices_raw(rows: &[InvoiceRow]) -> String {
     let mut out = String::from("[");
     for (idx, r) in rows.iter().enumerate() {
-        if idx > 0 { out.push(','); }
+        if idx > 0 {
+            out.push(',');
+        }
         out.push_str(&format!(
             "\n  {{\"Number\":\"{}\",\"Date\":\"{}\",\"Ref_Key\":\"{}\",\"Контрагент\":\"{}\",\"ИНН\":\"{}\",\"КПП\":\"{}\",\"РасчетныйСчет\":\"{}\",\"СуммаПоСчетуКоп\":{},\"СуммаПоБанкуКоп\":{},\"НДС\":\"{}\",\"Статус\":\"{}\",\"Комментарий\":\"{}\"}}",
             r.number, r.date_iso, r.ref_key, r.counterparty_name, r.inn, r.kpp,
@@ -177,7 +193,9 @@ fn render_invoices_raw(rows: &[InvoiceRow]) -> String {
 fn render_invoices_broxy(rows: &[InvoiceRow]) -> String {
     let mut out = String::from("[");
     for (idx, r) in rows.iter().enumerate() {
-        if idx > 0 { out.push(','); }
+        if idx > 0 {
+            out.push(',');
+        }
         out.push_str(&format!(
             "\n  {{\"Number\":\"{}\",\"Date\":\"{}\",\"Ref_Key\":\"{}\",\"Контрагент\":\"{}\",\"ИНН\":\"{}\",\"КПП\":\"{}\",\"РасчетныйСчет\":\"{}\",\"СуммаПоСчетуКоп\":{},\"СуммаПоБанкуКоп\":{},\"НДС\":\"{}\",\"Статус\":\"{}\",\"Комментарий\":\"{}\"}}",
             r.number, r.date_iso,
@@ -206,16 +224,32 @@ fn render_invoices_aliased(
     };
     for r in rows {
         let rk = assign_synth(aliaser, AliasKind::Hash, RefKind::Uuid, &r.ref_key, turn)?;
-        let cp = assign_synth(aliaser, role_to_alias_kind(r.entity_kind), RefKind::Env, &r.entity_tag, turn)?;
-        let acct = assign_synth(aliaser, AliasKind::BankAccount, RefKind::Env, &r.account_tag, turn)?;
+        let cp = assign_synth(
+            aliaser,
+            role_to_alias_kind(r.entity_kind),
+            RefKind::Env,
+            &r.entity_tag,
+            turn,
+        )?;
+        let acct = assign_synth(
+            aliaser,
+            AliasKind::BankAccount,
+            RefKind::Env,
+            &r.account_tag,
+            turn,
+        )?;
         let safe_note = aliaser.encode_text(&r.comment, |_| AliasKind::Hash, turn)?;
         let dt = r.date_iso.get(..10).unwrap_or(&r.date_iso);
         if columnar {
-            out.push_str(&format!("{}|{dt}|{rk}|{cp}|{acct}|{}|{}|{}|{}|{safe_note}\n",
-                r.number, r.sum_invoice_kop, r.sum_bank_kop, r.vat_label, r.status));
+            out.push_str(&format!(
+                "{}|{dt}|{rk}|{cp}|{acct}|{}|{}|{}|{}|{safe_note}\n",
+                r.number, r.sum_invoice_kop, r.sum_bank_kop, r.vat_label, r.status
+            ));
         } else {
-            out.push_str(&format!("{}\t{dt}\t{rk}\t{cp}\t{acct}\t{}\t{}\t{}\t{}\t{safe_note}\n",
-                r.number, r.sum_invoice_kop, r.sum_bank_kop, r.vat_label, r.status));
+            out.push_str(&format!(
+                "{}\t{dt}\t{rk}\t{cp}\t{acct}\t{}\t{}\t{}\t{}\t{safe_note}\n",
+                r.number, r.sum_invoice_kop, r.sum_bank_kop, r.vat_label, r.status
+            ));
         }
     }
     Ok(out)
@@ -227,13 +261,32 @@ fn render_invoices_coproc(
     turn: u32,
     label: &str,
 ) -> Result<String, super::error::WireOptError> {
-    let total_delta: i64 = rows.iter().map(|r| r.sum_bank_kop - r.sum_invoice_kop).sum();
-    let mismatch_count = rows.iter().filter(|r| r.sum_bank_kop != r.sum_invoice_kop).count();
-    let mut acct_owners: std::collections::BTreeMap<&str, Vec<String>> = std::collections::BTreeMap::new();
+    let total_delta: i64 = rows
+        .iter()
+        .map(|r| r.sum_bank_kop - r.sum_invoice_kop)
+        .sum();
+    let mismatch_count = rows
+        .iter()
+        .filter(|r| r.sum_bank_kop != r.sum_invoice_kop)
+        .count();
+    let mut acct_owners: std::collections::BTreeMap<&str, Vec<String>> =
+        std::collections::BTreeMap::new();
     let mut anomalies = String::new();
     for r in rows {
-        let cp = assign_synth(aliaser, role_to_alias_kind(r.entity_kind), RefKind::Env, &r.entity_tag, turn)?;
-        let acct = assign_synth(aliaser, AliasKind::BankAccount, RefKind::Env, &r.account_tag, turn)?;
+        let cp = assign_synth(
+            aliaser,
+            role_to_alias_kind(r.entity_kind),
+            RefKind::Env,
+            &r.entity_tag,
+            turn,
+        )?;
+        let acct = assign_synth(
+            aliaser,
+            AliasKind::BankAccount,
+            RefKind::Env,
+            &r.account_tag,
+            turn,
+        )?;
         let owners = acct_owners.entry(r.account_tag.as_str()).or_default();
         if !owners.contains(&cp) {
             owners.push(cp.clone());
@@ -241,15 +294,30 @@ fn render_invoices_coproc(
         let delta = r.sum_bank_kop - r.sum_invoice_kop;
         if delta != 0 || r.status == "ПроверкаРекв" {
             let safe_note = aliaser.encode_text(&r.comment, |_| AliasKind::Hash, turn)?;
-            anomalies.push_str(&format!("{}\t{cp}\t{acct}\tdelta={delta}\t{}\t{safe_note}\n", r.number, r.status));
+            anomalies.push_str(&format!(
+                "{}\t{cp}\t{acct}\tdelta={delta}\t{}\t{safe_note}\n",
+                r.number, r.status
+            ));
         }
         let _ = acct;
     }
-    let mut out = format!("COPROC 1c_{label}: rows={} mismatches={mismatch_count} sum_delta_kop={total_delta}\n", rows.len());
+    let mut out = format!(
+        "COPROC 1c_{label}: rows={} mismatches={mismatch_count} sum_delta_kop={total_delta}\n",
+        rows.len()
+    );
     for (acct_tag, owners) in acct_owners {
         if owners.len() > 1 {
-            let acct_tok = assign_synth(aliaser, AliasKind::BankAccount, RefKind::Env, acct_tag, turn)?;
-            out.push_str(&format!("DUP_ACCT {acct_tok} shared_by={}\n", owners.join(",")));
+            let acct_tok = assign_synth(
+                aliaser,
+                AliasKind::BankAccount,
+                RefKind::Env,
+                acct_tag,
+                turn,
+            )?;
+            out.push_str(&format!(
+                "DUP_ACCT {acct_tok} shared_by={}\n",
+                owners.join(",")
+            ));
         }
     }
     out.push_str(&anomalies);

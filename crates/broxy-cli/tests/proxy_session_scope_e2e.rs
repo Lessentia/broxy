@@ -328,7 +328,10 @@ fn two_chat_interleaved_e8_isolation_on_shared_daemon_via_cli_args_and_config() 
         .session_risk_summary()?
         .ok_or("missing chat-beta pre-burn summary")?;
     assert_eq!(
-        (beta_before_burn.cumulative_bits, beta_before_burn.unique_turns),
+        (
+            beta_before_burn.cumulative_bits,
+            beta_before_burn.unique_turns
+        ),
         (16, 3)
     );
     assert!(matches!(
@@ -494,8 +497,14 @@ fn invalid_session_scope_rejected_fail_closed_in_cli_and_config() -> TestResult 
     assert!(parse_proxy_cli(&["proxy", "--session-scope"]).is_err());
     assert!(parse_proxy_cli(&["proxy", "--session-scope", "--listen", "127.0.0.1:0"]).is_err());
     assert!(
-        parse_proxy_cli(&["proxy", "--session-scope", "chat-a", "--session-scope", "chat-b"])
-            .is_err()
+        parse_proxy_cli(&[
+            "proxy",
+            "--session-scope",
+            "chat-a",
+            "--session-scope",
+            "chat-b"
+        ])
+        .is_err()
     );
 
     let tmp = support::runtime()?;
@@ -507,10 +516,7 @@ fn invalid_session_scope_rejected_fail_closed_in_cli_and_config() -> TestResult 
             "CLI error leaked raw value: {cli_err}"
         );
 
-        let toml_text = format!(
-            "[proxy]\nsession_scope = {}\n",
-            serde_json::to_string(raw)?
-        );
+        let toml_text = format!("[proxy]\nsession_scope = {}\n", serde_json::to_string(raw)?);
         let cfg_err = BroxyConfig::parse_toml(&toml_text)
             .expect_err("TOML parser must reject invalid proxy.session_scope")
             .to_string();
@@ -525,7 +531,11 @@ fn invalid_session_scope_rejected_fail_closed_in_cli_and_config() -> TestResult 
         let out = broxy_cmd(&run_dir)
             .args(["proxy", "--session-scope", raw])
             .output()?;
-        assert_eq!(out.status.code(), Some(2), "CLI accepted invalid scope {raw:?}");
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "CLI accepted invalid scope {raw:?}"
+        );
         let stderr = String::from_utf8(out.stderr)?;
         assert!(
             !stderr.contains("LeakedSecret"),
@@ -639,7 +649,10 @@ fn invalid_session_scope_rejected_fail_closed_in_cli_and_config() -> TestResult 
         );
     }
     let typo_cfg = tmp.path().join("typo_scope.toml");
-    fs::write(&typo_cfg, "[proxy]\nsession_scpe = \"secret_canary_9911\"\n")?;
+    fs::write(
+        &typo_cfg,
+        "[proxy]\nsession_scpe = \"secret_canary_9911\"\n",
+    )?;
     let typo_out = broxy_cmd(tmp.path())
         .args(["proxy", "--config"])
         .arg(&typo_cfg)
@@ -719,7 +732,10 @@ fn live_broxy_proxy_binary_override_banner_and_scoped_ipc_burn() -> TestResult {
         if let Some(id) = env_scope {
             burn.env("BROXY_SESSION_ID", id);
         }
-        let out = burn.args(["burn", "--socket"]).arg(&override_sock).output()?;
+        let out = burn
+            .args(["burn", "--socket"])
+            .arg(&override_sock)
+            .output()?;
         assert!(out.status.success());
         assert!(
             post_chat_turn(override_addr, "Уточните график приёма.")?,
@@ -739,8 +755,13 @@ fn live_broxy_proxy_binary_override_banner_and_scoped_ipc_burn() -> TestResult {
     // Case C: Config-only [proxy].session_scope activates scoped isolation when CLI flag is omitted.
     let cfg_only_sock = tmp.path().join("c.s");
     assert!(cfg_only_sock.as_os_str().as_encoded_bytes().len() < 108); // SUN_LEN incl. NUL
-    let (cfg_proc, cfg_addr, cfg_banner) =
-        spawn_live_proxy(tmp.path(), &override_cfg, &cfg_only_sock, &upstream_url, &[])?;
+    let (cfg_proc, cfg_addr, cfg_banner) = spawn_live_proxy(
+        tmp.path(),
+        &override_cfg,
+        &cfg_only_sock,
+        &upstream_url,
+        &[],
+    )?;
     assert!(cfg_banner.contains("scope=scoped"), "{cfg_banner}");
     assert!(
         !cfg_banner.contains("cfg-scope-token-1"),

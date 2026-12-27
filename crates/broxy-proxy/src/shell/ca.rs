@@ -1,7 +1,9 @@
 use std::{
-    collections::VecDeque, fmt,
+    collections::VecDeque,
+    fmt,
     fs::File,
-    path::Path, sync::Arc,
+    path::Path,
+    sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -114,7 +116,14 @@ impl CaAuthority {
         let pair = key_from_parts(&scalar, &public)?;
         let id = digest::digest(&digest::SHA256, pair.public_key().as_ref());
         let ski = id.as_ref().get(..20).ok_or_else(crypto_error)?.to_vec();
-        let cert = issue(Subject::Root, None, Some(ski), pair.public_key().as_ref(), &pair, 3650)?;
+        let cert = issue(
+            Subject::Root,
+            None,
+            Some(ski),
+            pair.public_key().as_ref(),
+            &pair,
+            3650,
+        )?;
         let (authority, _roots) = Self::assemble(scalar, public, cert)?;
         Ok(authority)
     }
@@ -125,21 +134,43 @@ impl CaAuthority {
     ) -> Result<(Self, RootCertStore), ProxyError> {
         let mut roots = RootCertStore::empty();
         roots.add(cert.clone()).map_err(|_| crypto_error())?;
-        let issuer_der = roots.subjects().into_iter().next().ok_or_else(crypto_error)?.as_ref().to_vec();
+        let issuer_der = roots
+            .subjects()
+            .into_iter()
+            .next()
+            .ok_or_else(crypto_error)?
+            .as_ref()
+            .to_vec();
         let authority_id = extract_subject_key_id(cert.as_ref());
         let fingerprint = digest::digest(&digest::SHA256, cert.as_ref())
             .as_ref()
             .try_into()
             .map_err(|_| crypto_error())?;
-        Ok((Self { scalar, public_uncompressed, cert, issuer_der, authority_id, fingerprint }, roots))
+        Ok((
+            Self {
+                scalar,
+                public_uncompressed,
+                cert,
+                issuer_der,
+                authority_id,
+                fingerprint,
+            },
+            roots,
+        ))
     }
     fn assemble_verified(
         scalar: Zeroizing<[u8; 32]>,
         public_uncompressed: [u8; 65],
         cert: CertificateDer<'static>,
     ) -> Result<Self, ProxyError> {
-        let secs = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| crypto_error())?.as_secs();
-        validate_ca_root_der(cert.as_ref(), i64::try_from(secs).map_err(|_| crypto_error())?)?;
+        let secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| crypto_error())?
+            .as_secs();
+        validate_ca_root_der(
+            cert.as_ref(),
+            i64::try_from(secs).map_err(|_| crypto_error())?,
+        )?;
         let (authority, roots) = Self::assemble(scalar, public_uncompressed, cert)?;
         verify_can_issue(&authority, roots)?;
         Ok(authority)
@@ -155,9 +186,13 @@ impl CaAuthority {
         let _signing_key = key_from_parts(&parsed.scalar, &cert_pub)?;
         Self::assemble_verified(parsed.scalar, cert_pub, cert)
     }
-    pub fn certificate(&self) -> CertificateDer<'static> { self.cert.clone() }
+    pub fn certificate(&self) -> CertificateDer<'static> {
+        self.cert.clone()
+    }
     /// Canonical single-certificate PEM encoding of the validated root CA certificate.
-    pub fn certificate_pem(&self) -> Result<Vec<u8>, ProxyError> { encode_pem("CERTIFICATE", self.cert.as_ref()) }
+    pub fn certificate_pem(&self) -> Result<Vec<u8>, ProxyError> {
+        encode_pem("CERTIFICATE", self.cert.as_ref())
+    }
 
     /// Initialize or reload a private `0700` CA directory (`O_NOFOLLOW` final component;
     /// on Linux all child operations execute via `/proc/self/fd/<lock>` while locked).
@@ -244,7 +279,9 @@ fn server_config(cert: CertificateDer<'static>, pkcs8: &[u8]) -> Result<ServerCo
     let certified = rustls::sign::CertifiedKey::new(vec![cert], key);
     certified.keys_match().map_err(|_| crypto_error())?;
     let resolver = rustls::sign::SingleCertAndKey::from(certified);
-    Ok(ServerConfig::builder().with_no_client_auth().with_cert_resolver(Arc::new(resolver)))
+    Ok(ServerConfig::builder()
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(resolver)))
 }
 
 /// One bounded least-recently-used cache per HTTP worker.

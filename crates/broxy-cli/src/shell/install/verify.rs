@@ -78,9 +78,11 @@ fn trust_material_matches(dest: &Path, active_der: &[u8], single_cert: bool) -> 
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(dest)?;
     if !file.metadata()?.is_file() {
-        return Err(
-            format!("installed trust material {} is not a regular file", dest.display()).into(),
-        );
+        return Err(format!(
+            "installed trust material {} is not a regular file",
+            dest.display()
+        )
+        .into());
     }
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
@@ -93,7 +95,11 @@ fn trust_material_matches(dest: &Path, active_der: &[u8], single_cert: bool) -> 
     Ok(())
 }
 
-pub(super) fn file_matches(meta: &fs::Metadata, dest: &Path, file: &InstalledFile) -> Outcome<bool> {
+pub(super) fn file_matches(
+    meta: &fs::Metadata,
+    dest: &Path,
+    file: &InstalledFile,
+) -> Outcome<bool> {
     if !meta.is_file()
         || meta.mode() & 0o7777 != file.mode
         || meta.uid() != file.uid

@@ -217,7 +217,9 @@ impl History {
                 owner.logs.pop_front().expect("oldest retained log");
             }
             self.handles.insert((lane, true, handle.clone()));
-            owner.logs.push_back((handle, kept, self.now + TTL, raw.len() > BYTES));
+            owner
+                .logs
+                .push_back((handle, kept, self.now + TTL, raw.len() > BYTES));
         }
     }
 
@@ -237,7 +239,9 @@ impl History {
         };
         let owner = &mut self.lanes[lane];
         if fail {
-            assert!(matches!(result, IpcResponse::Error { message, .. } if message.contains("sealed")));
+            assert!(
+                matches!(result, IpcResponse::Error { message, .. } if message.contains("sealed"))
+            );
         } else {
             assert_eq!(
                 result,

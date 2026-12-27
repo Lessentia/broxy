@@ -88,11 +88,17 @@ pub(super) fn scalars(bytes: &[u8], after: &JsonNode) -> Result<Vec<u8>, ProxyEr
     let mut out = Vec::with_capacity(bytes.len());
     let mut cursor = 0;
     visit_strings(raw, after, &mut |source, value| {
-        if source.starts_with('"') && serde_json::from_str::<String>(source).is_ok_and(|s| s == value) {
+        if source.starts_with('"')
+            && serde_json::from_str::<String>(source).is_ok_and(|s| s == value)
+        {
             return Ok(());
         }
         // RawValue borrows a contiguous source span. Reject overlap or an unrelated buffer.
-        let start = source.as_ptr().addr().checked_sub(bytes.as_ptr().addr()).ok_or_else(malformed)?;
+        let start = source
+            .as_ptr()
+            .addr()
+            .checked_sub(bytes.as_ptr().addr())
+            .ok_or_else(malformed)?;
         out.extend_from_slice(bytes.get(cursor..start).ok_or_else(malformed)?);
         encode(&mut out, &value)?;
         cursor = start.checked_add(source.len()).ok_or_else(malformed)?;
@@ -118,7 +124,8 @@ fn visit_strings(
             }
         }
         JsonNode::Array(items) => {
-            let sources: Vec<&RawValue> = serde_json::from_str(raw.get()).map_err(|_| malformed())?;
+            let sources: Vec<&RawValue> =
+                serde_json::from_str(raw.get()).map_err(|_| malformed())?;
             for (child, item) in sources.into_iter().zip(items) {
                 visit_strings(child, item, edit)?;
             }

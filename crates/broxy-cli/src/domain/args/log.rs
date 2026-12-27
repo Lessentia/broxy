@@ -88,10 +88,7 @@ impl Options {
             .number("--from")?
             .map(|n| NonZeroUsize::new(n).ok_or("--from must be positive"))
             .transpose()?;
-        let context = self
-            .context_opt()?
-            .map(Context::try_from)
-            .transpose()?;
+        let context = self.context_opt()?.map(Context::try_from).transpose()?;
         let query = FactQuery::try_new(key, fields, limit, from, context, budget)?;
         Ok(Command::LogFacts(LogFactsArgs {
             socket,

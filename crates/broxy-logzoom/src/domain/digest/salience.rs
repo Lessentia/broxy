@@ -267,8 +267,12 @@ fn emit_gap(
         return;
     }
     let raw_bytes: usize = slice.iter().map(|(_, text)| text.len()).sum();
-    let first_src = slice.first().map_or(1, |(line_idx, _)| map.source(*line_idx + 1));
-    let last_src = slice.last().map_or(first_src, |(line_idx, _)| map.source(*line_idx + 1));
+    let first_src = slice
+        .first()
+        .map_or(1, |(line_idx, _)| map.source(*line_idx + 1));
+    let last_src = slice
+        .last()
+        .map_or(first_src, |(line_idx, _)| map.source(*line_idx + 1));
     let marker = format_gap_marker(span_kind, count, first_src, last_src);
     if raw_bytes <= marker.len() {
         for (_, text) in slice {
@@ -294,8 +298,12 @@ fn measure_gap(
         return 0;
     }
     let raw_bytes: usize = slice.iter().map(|(_, text)| text.len()).sum();
-    let first_src = slice.first().map_or(1, |(line_idx, _)| map.source(*line_idx + 1));
-    let last_src = slice.last().map_or(first_src, |(line_idx, _)| map.source(*line_idx + 1));
+    let first_src = slice
+        .first()
+        .map_or(1, |(line_idx, _)| map.source(*line_idx + 1));
+    let last_src = slice
+        .last()
+        .map_or(first_src, |(line_idx, _)| map.source(*line_idx + 1));
     let marker_len = format_gap_marker(span_kind, count, first_src, last_src).len();
     raw_bytes.min(marker_len)
 }

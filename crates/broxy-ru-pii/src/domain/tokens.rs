@@ -120,8 +120,10 @@ pub fn iter_semantic_tokens(text: &str) -> impl Iterator<Item = SemanticTokenSpa
         while let Some(offset) = text.get(cursor..)?.find('[') {
             let start = cursor + offset;
             cursor = start + 1;
-            let limit = text
-                .floor_char_boundary(text.len().min(start.saturating_add(MAX_SEMANTIC_TOKEN_BYTES)));
+            let limit = text.floor_char_boundary(
+                text.len()
+                    .min(start.saturating_add(MAX_SEMANTIC_TOKEN_BYTES)),
+            );
             let window = text.get(start..limit)?;
             if !window.contains(HANDLE_PREFIX) {
                 continue;

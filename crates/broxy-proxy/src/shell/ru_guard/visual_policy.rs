@@ -274,7 +274,8 @@ fn walk_approved_visual_leaves(
                         visit_leaf_field(v, None, visit);
                     }
                     "source"
-                        if is_anthropic && is_approved_anthropic_source_field(Some(v), approved) =>
+                        if is_anthropic
+                            && is_approved_anthropic_source_field(Some(v), approved) =>
                     {
                         visit_leaf_field(v, Some("data"), visit);
                     }
@@ -296,11 +297,7 @@ fn walk_approved_visual_leaves(
     }
 }
 
-fn visit_leaf_field(
-    val: &mut Value,
-    child_key: Option<&str>,
-    visit: &mut impl FnMut(&mut String),
-) {
+fn visit_leaf_field(val: &mut Value, child_key: Option<&str>, visit: &mut impl FnMut(&mut String)) {
     match (child_key, val) {
         (_, Value::String(s)) => visit(s),
         (Some(key), Value::Object(obj)) => {

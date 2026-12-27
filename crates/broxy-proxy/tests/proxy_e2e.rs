@@ -35,7 +35,10 @@ fn end_to_end_http_json_proxy_defeats_unicode_escape_credential_fields_and_scrub
         let raw_req = String::from_utf8_lossy(&buf[..n]).into_owned();
         let _ = captured_tx.send(raw_req.clone());
 
-        let body_start = raw_req.find("\r\n\r\n").map(|i| i + 4).unwrap_or(raw_req.len());
+        let body_start = raw_req
+            .find("\r\n\r\n")
+            .map(|i| i + 4)
+            .unwrap_or(raw_req.len());
         let body = &raw_req[body_start..];
         let resp = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -110,7 +113,8 @@ fn end_to_end_http_json_proxy_defeats_unicode_escape_credential_fields_and_scrub
         "sergey",
         "192.168.50.10",
         sha,
-        "PrivateHost", "PrivateOS",
+        "PrivateHost",
+        "PrivateOS",
         "Accept-Language",
         "X-Forwarded-For",
         "X-Timezone",
@@ -127,10 +131,16 @@ fn end_to_end_http_json_proxy_defeats_unicode_escape_credential_fields_and_scrub
     // preserving its exact original padded bytes (proven via vault deduplication returning identical handle).
     let expected_padded_handle = daemon
         .client()
-        .vault_put(RefKind::Secret, format!(" {} ", live_sec.as_str()).as_bytes())
+        .vault_put(
+            RefKind::Secret,
+            format!(" {} ", live_sec.as_str()).as_bytes(),
+        )
         .expect("dedup padded handle");
     assert_ne!(expected_padded_handle.as_str(), live_sec.as_str());
-    assert!(upstream_seen.contains(&format!(r#""live_exact":{{"password":"{}"}}"#, live_sec.as_str())));
+    assert!(upstream_seen.contains(&format!(
+        r#""live_exact":{{"password":"{}"}}"#,
+        live_sec.as_str()
+    )));
     assert!(upstream_seen.contains(&format!(
         r#""live_padded":{{"password":"{}"}}"#,
         expected_padded_handle.as_str()
@@ -186,9 +196,18 @@ fn rejects_compressed_outbound_and_truncated_bodies_and_preserves_binary_respons
     )
     .expect("proxy");
 
-    for query in ["user%5fname=private", "hostname=private", "api_key=private", "q=%2Fhome%2Fprivate%2Fsrc"] {
+    for query in [
+        "user%5fname=private",
+        "hostname=private",
+        "api_key=private",
+        "q=%2Fhome%2Fprivate%2Fsrc",
+    ] {
         let mut c = TcpStream::connect(proxy.local_addr()).expect("connection");
-        write!(c, "GET /v1/chat?{query} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").expect("send");
+        write!(
+            c,
+            "GET /v1/chat?{query} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+        )
+        .expect("send");
         let mut resp = String::new();
         c.read_to_string(&mut resp).expect("read");
         assert!(resp.starts_with("HTTP/1.1 400") && !resp.contains("private"));
@@ -201,7 +220,10 @@ fn rejects_compressed_outbound_and_truncated_bodies_and_preserves_binary_respons
         c.write_all(req).expect("write 415");
         let mut resp = String::new();
         c.read_to_string(&mut resp).expect("read 415");
-        assert!(resp.starts_with("HTTP/1.1 415"), "expected 415, got: {resp}");
+        assert!(
+            resp.starts_with("HTTP/1.1 415"),
+            "expected 415, got: {resp}"
+        );
     }
 
     // 2. Truncated Content-Length request MUST fail with 400 Bad Request
@@ -212,7 +234,10 @@ fn rejects_compressed_outbound_and_truncated_bodies_and_preserves_binary_respons
         c.shutdown(std::net::Shutdown::Write).expect("half-close");
         let mut resp = String::new();
         c.read_to_string(&mut resp).expect("read 400");
-        assert!(resp.starts_with("HTTP/1.1 400"), "expected 400 on truncated body, got: {resp}");
+        assert!(
+            resp.starts_with("HTTP/1.1 400"),
+            "expected 400 on truncated body, got: {resp}"
+        );
     }
 
     // 3. Binary / gzip inbound response MUST pass through bit-for-bit intact (zero UTF-8 corruption)
@@ -223,7 +248,11 @@ fn rejects_compressed_outbound_and_truncated_bodies_and_preserves_binary_respons
         let mut raw = Vec::new();
         c.read_to_end(&mut raw).expect("read bin");
         let sep = raw.windows(4).position(|w| w == b"\r\n\r\n").expect("sep") + 4;
-        assert_eq!(&raw[sep..], expected_bin.as_slice(), "binary response was corrupted!");
+        assert_eq!(
+            &raw[sep..],
+            expected_bin.as_slice(),
+            "binary response was corrupted!"
+        );
     }
 
     upstream_thread.join().expect("join");
@@ -244,7 +273,10 @@ fn chunked_decoder_enforces_budget_before_buffering_and_rejects_premature_eof() 
     // Truncated chunked body without terminal `0\r\n\r\n` rejected on finish()
     let mut dec2 = ChunkedDecoder::new(1024);
     dec2.push(b"5\r\nhello\r\n").expect("push");
-    assert_eq!(dec2.next_step().expect("step"), ChunkStep::Data(b"hello".to_vec()));
+    assert_eq!(
+        dec2.next_step().expect("step"),
+        ChunkStep::Data(b"hello".to_vec())
+    );
     assert_eq!(dec2.next_step().expect("need more"), ChunkStep::NeedMore);
     assert!(dec2.finish().is_err(), "missing terminal chunk must fail");
 }
@@ -281,7 +313,8 @@ fn end_to_end_sse_preserves_metadata_events_and_multi_choice_slots() {
         let mut drain = [0u8; 4096];
         let _ = sock.read(&mut drain);
 
-        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+        let head =
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
         sock.write_all(head.as_bytes()).expect("head");
         let events = [
             // Metadata-only role event with empty content MUST NOT be dropped!
@@ -321,9 +354,18 @@ fn end_to_end_sse_preserves_metadata_events_and_multi_choice_slots() {
     client.read_to_string(&mut resp).expect("read");
     upstream_thread.join().expect("join");
 
-    assert!(resp.contains("\"role\":\"assistant\""), "metadata-only SSE event was dropped:\n{resp}");
-    assert!(resp.contains(sha0), "choice 0 split handle not rehydrated:\n{resp}");
-    assert!(resp.contains(sha1), "choice 1 split handle not rehydrated:\n{resp}");
+    assert!(
+        resp.contains("\"role\":\"assistant\""),
+        "metadata-only SSE event was dropped:\n{resp}"
+    );
+    assert!(
+        resp.contains(sha0),
+        "choice 0 split handle not rehydrated:\n{resp}"
+    );
+    assert!(
+        resp.contains(sha1),
+        "choice 1 split handle not rehydrated:\n{resp}"
+    );
     assert!(resp.contains("data: [DONE]"));
 
     proxy.shutdown();
@@ -344,7 +386,11 @@ fn unix_socket_ipc_forbids_tainted_extraction_protects_live_socket_and_burns() {
     assert!(sock_path.as_os_str().as_encoded_bytes().len() < 108); // SUN_LEN incl. NUL
     let ipc = IpcServer::bind(sock_path.clone(), daemon.client()).expect("bind ipc");
 
-    let mode = std::fs::metadata(&sock_path).expect("meta").permissions().mode() & 0o777;
+    let mode = std::fs::metadata(&sock_path)
+        .expect("meta")
+        .permissions()
+        .mode()
+        & 0o777;
     assert_eq!(mode, 0o600, "IPC socket must be owner-only 0600");
 
     // Second server MUST NOT steal or unlink the live daemon's socket!
@@ -388,7 +434,10 @@ fn unix_socket_ipc_forbids_tainted_extraction_protects_live_socket_and_burns() {
     .expect("rehydrate rpc");
     match rehydrate_attempt {
         IpcResponse::Text { text } => {
-            assert!(!text.contains("ZeroDiskSecret"), "IPC leaked tainted secret!");
+            assert!(
+                !text.contains("ZeroDiskSecret"),
+                "IPC leaked tainted secret!"
+            );
             assert!(text.contains(sec_handle));
         }
         other => panic!("unexpected: {other:?}"),
@@ -404,14 +453,22 @@ fn unix_socket_ipc_forbids_tainted_extraction_protects_live_socket_and_burns() {
     )
     .expect("ingest");
     let log_handle = match ingested {
-        IpcResponse::LogDigest { handle, unique_errors, .. } => {
+        IpcResponse::LogDigest {
+            handle,
+            unique_errors,
+            ..
+        } => {
             assert_eq!(unique_errors, 1);
             // P2 fix: 64-bit (16 hex chars) log handle ID
             let inner = handle
                 .strip_prefix("{{ref:log_")
                 .and_then(|s| s.strip_suffix("}}"))
                 .expect("log handle format");
-            assert_eq!(inner.len(), 16, "expected 64-bit 16-hex log ID, got `{handle}`");
+            assert_eq!(
+                inner.len(),
+                16,
+                "expected 64-bit 16-hex log ID, got `{handle}`"
+            );
             handle
         }
         other => panic!("unexpected: {other:?}"),
@@ -487,7 +544,10 @@ fn ipc_shutdown_does_not_hang_when_socket_path_unlinked_or_replaced() {
         "IPC shutdown hung after socket path was unlinked/replaced!"
     );
     // Replacement inode MUST NOT be deleted by the old server's cleanup!
-    assert_eq!(std::fs::read(&sock_path).expect("read replacement"), b"replacement_file");
+    assert_eq!(
+        std::fs::read(&sock_path).expect("read replacement"),
+        b"replacement_file"
+    );
     sock_dir.close().expect("clean socket directory");
     daemon.shutdown();
 }
@@ -498,9 +558,8 @@ fn sse_bounds_slot_count_and_keeps_linear_single_choice_templates() {
     let policy = ScanPolicy::default();
     let mut vault = Vault::with_salt(VaultConfig::default(), SessionSalt::from_bytes([11u8; 32]));
     let mut proc = SseStreamProcessor::new(SseMode::Redact);
-    let mut noop_resolve = |h: &broxy_vault::RefHandle| {
-        Err(broxy_vault::VaultError::NotFound(h.lookup_key()))
-    };
+    let mut noop_resolve =
+        |h: &broxy_vault::RefHandle| Err(broxy_vault::VaultError::NotFound(h.lookup_key()));
 
     // 32 choices with an oversized non-scalar `model` metadata object MUST NOT duplicate metadata per slot
     let huge_meta = "x".repeat(40_000);
@@ -545,7 +604,10 @@ fn sse_bounds_slot_count_and_keeps_linear_single_choice_templates() {
             break;
         }
     }
-    assert!(rejected, "hostile SSE stream with >64 distinct slots was not bounded");
+    assert!(
+        rejected,
+        "hostile SSE stream with >64 distinct slots was not bounded"
+    );
 }
 
 #[test]
@@ -595,19 +657,26 @@ fn enforces_header_limit_eof_response_budget_and_rejects_unframed_request_bodies
         let mut out = Vec::new();
         let _ = sock.read_to_end(&mut out);
         let resp = String::from_utf8_lossy(&out);
-        assert!(resp.starts_with("HTTP/1.1 400"), "expected 400 on >64KiB header, got: {resp}");
+        assert!(
+            resp.starts_with("HTTP/1.1 400"),
+            "expected 400 on >64KiB header, got: {resp}"
+        );
     }
 
     // 2. Unframed request with trailing body bytes (no Content-Length / Transfer-Encoding) -> 400.
     {
         let mut sock = TcpStream::connect(proxy.local_addr()).expect("conn");
-        let req = b"POST /v1/chat HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\nsmuggled_body";
+        let req =
+            b"POST /v1/chat HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\nsmuggled_body";
         sock.write_all(req).expect("write");
         let _ = sock.shutdown(std::net::Shutdown::Write);
         let mut out = Vec::new();
         sock.read_to_end(&mut out).expect("read");
         let resp = String::from_utf8_lossy(&out);
-        assert!(resp.starts_with("HTTP/1.1 400"), "expected 400 on unframed body, got: {resp}");
+        assert!(
+            resp.starts_with("HTTP/1.1 400"),
+            "expected 400 on unframed body, got: {resp}"
+        );
     }
 
     // 3. EOF-delimited upstream response exceeding max_body_bytes within initial read -> NOT forwarded.
@@ -944,18 +1013,35 @@ fn sse_stops_at_http_boundary_on_open_connection() -> Result<(), Box<dyn std::er
         let mock = thread::spawn(move || -> std::io::Result<()> {
             let (mut peer, _) = upstream.accept()?;
             let body = "data: {\"hello\":true}\n\n".repeat(20);
-            let framing = if chunked { "Transfer-Encoding: chunked".into() }
-                else { format!("Content-Length: {}", body.len()) };
-            write!(peer, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n{framing}\r\n\r\n")?;
+            let framing = if chunked {
+                "Transfer-Encoding: chunked".into()
+            } else {
+                format!("Content-Length: {}", body.len())
+            };
+            write!(
+                peer,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n{framing}\r\n\r\n"
+            )?;
             if chunked {
-                write!(peer, "{:x}\r\n{body}\r\n0\r\n\r\n",body.len())?;
-            } else { peer.write_all(body.as_bytes())?; }
+                write!(peer, "{:x}\r\n{body}\r\n0\r\n\r\n", body.len())?;
+            } else {
+                peer.write_all(body.as_bytes())?;
+            }
             peer.write_all(b"data: trailing\n\n")?;
             let _ = wait.recv_timeout(Duration::from_secs(5));
             Ok(())
         });
-        let daemon = SessionDaemon::spawn(Default::default(), Default::default(), Default::default())?;
-        let proxy = ProxyServer::bind(ProxyConfig {listen_addr:"127.0.0.1:0".into(),upstream_url,max_body_bytes:64,..Default::default()},daemon.client())?;
+        let daemon =
+            SessionDaemon::spawn(Default::default(), Default::default(), Default::default())?;
+        let proxy = ProxyServer::bind(
+            ProxyConfig {
+                listen_addr: "127.0.0.1:0".into(),
+                upstream_url,
+                max_body_bytes: 64,
+                ..Default::default()
+            },
+            daemon.client(),
+        )?;
         let mut client = TcpStream::connect(proxy.local_addr())?;
         client.set_read_timeout(Some(Duration::from_secs(2)))?;
         client.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")?;
@@ -964,7 +1050,7 @@ fn sse_stops_at_http_boundary_on_open_connection() -> Result<(), Box<dyn std::er
         finished.send(())?;
         mock.join().expect("upstream")?;
         assert!(response.ends_with("0\r\n\r\n"));
-        assert_eq!(response.matches("hello").count(),20);
+        assert_eq!(response.matches("hello").count(), 20);
         assert!(!response.contains("trailing"));
     }
     Ok(())
@@ -1027,7 +1113,8 @@ fn interim_1xx_responses_preserve_final_response_coalesced_and_split()
             Ok(())
         });
 
-        let daemon = SessionDaemon::spawn(Default::default(), Default::default(), Default::default())?;
+        let daemon =
+            SessionDaemon::spawn(Default::default(), Default::default(), Default::default())?;
         let proxy = ProxyServer::bind(
             ProxyConfig {
                 listen_addr: "127.0.0.1:0".into(),

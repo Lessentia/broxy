@@ -29,58 +29,8 @@ pub enum SafeFieldReason {
     BslCodeMetadata,
 }
 
-const SAFE_ACCOUNT_FIELDS: &[&str] = &[
-    "счетучета",
-    "счетдт",
-    "счеткт",
-    "счетзатрат",
-    "счетрасчетов",
-    "счетавансов",
-    "кодсчета",
-    "плансчетов",
-    "субконтотип",
-    "коррсчетучета",
-    "accountcode",
-    "glaccount",
-];
-
-const SAFE_TAX_FIELDS: &[&str] = &[
-    "ставкандс",
-    "ндс",
-    "системаналгообложения",
-    "системаналогообложения",
-    "режимналогообложения",
-    "vatrate",
-    "taxregime",
-];
-
-const SAFE_DOC_FIELDS: &[&str] = &[
-    "датадокумента",
-    "датапроводки",
-    "датаоперации",
-    "период",
-    "виддокумента",
-    "видоперации",
-    "проведен",
-    "пометкаудаления",
-    "валюта",
-    "кодвалюты",
-    "статьяддс",
-    "статьязатрат",
-    "номердокумента",
-    "documentdate",
-    "postingdate",
-    "currencycode",
-];
-
-const SAFE_BSL_FIELDS: &[&str] = &[
-    "метаданные",
-    "имямодуля",
-    "имяпроцедуры",
-    "имяфункции",
-    "объектметаданных",
-    "modulename",
-];
+mod safe_fields;
+use safe_fields::{SAFE_ACCOUNT_FIELDS, SAFE_BSL_FIELDS, SAFE_DOC_FIELDS, SAFE_TAX_FIELDS};
 
 const FIELD_RULES: &[(&[&str], RuEntityKind)] = &[
     (
@@ -153,9 +103,18 @@ const FIELD_RULES: &[(&[&str], RuEntityKind)] = &[
         ],
         RuEntityKind::OrgOther,
     ),
-    (&["иннфл", "иннфизлица", "иннсотрудника"], RuEntityKind::InnPerson),
-    (&["инн", "иннюл", "иннорганизации", "иннконтрагента", "inn"], RuEntityKind::InnOrg),
-    (&["кпп", "кппорганизации", "кппконтрагента", "kpp"], RuEntityKind::Kpp),
+    (
+        &["иннфл", "иннфизлица", "иннсотрудника"],
+        RuEntityKind::InnPerson,
+    ),
+    (
+        &["инн", "иннюл", "иннорганизации", "иннконтрагента", "inn"],
+        RuEntityKind::InnOrg,
+    ),
+    (
+        &["кпп", "кппорганизации", "кппконтрагента", "kpp"],
+        RuEntityKind::Kpp,
+    ),
     (&["огрнип", "ogrnip"], RuEntityKind::Ogrnip),
     (&["огрн", "ogrn"], RuEntityKind::Ogrn),
     (&["снилс", "snils"], RuEntityKind::Snils),
@@ -173,7 +132,10 @@ const FIELD_RULES: &[(&[&str], RuEntityKind)] = &[
         ],
         RuEntityKind::PassportRf,
     ),
-    (&["кодподразделения", "passportdept"], RuEntityKind::PassportDeptCode),
+    (
+        &["кодподразделения", "passportdept"],
+        RuEntityKind::PassportDeptCode,
+    ),
     (
         &[
             "расчетныйсчет",
@@ -189,11 +151,20 @@ const FIELD_RULES: &[(&[&str], RuEntityKind)] = &[
         RuEntityKind::BankAccountSettlement,
     ),
     (
-        &["коррсчет", "корреспондентскийсчет", "кс", "korrschet", "correspondentaccount"],
+        &[
+            "коррсчет",
+            "корреспондентскийсчет",
+            "кс",
+            "korrschet",
+            "correspondentaccount",
+        ],
         RuEntityKind::BankAccountCorrespondent,
     ),
     (&["бик", "бикбанка", "bik"], RuEntityKind::Bik),
-    (&["номеркарты", "банковскаякарта", "карта", "cardnumber"], RuEntityKind::BankCardMir),
+    (
+        &["номеркарты", "банковскаякарта", "карта", "cardnumber"],
+        RuEntityKind::BankCardMir,
+    ),
     (
         &[
             "телефон",

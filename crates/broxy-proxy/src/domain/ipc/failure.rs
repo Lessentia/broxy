@@ -62,9 +62,7 @@ impl CaptureId {
     pub fn parse(raw: &str) -> Result<Self, &'static str> {
         let valid = raw.strip_prefix(CAPTURE_ID_PREFIX).is_some_and(|hex| {
             hex.len() == CAPTURE_ID_HEX_LEN
-                && hex
-                    .bytes()
-                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
         });
         if valid {
             Ok(Self(Zeroizing::new(raw.to_owned())))

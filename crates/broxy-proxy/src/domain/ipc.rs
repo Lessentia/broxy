@@ -10,12 +10,12 @@ pub mod check_token;
 mod command;
 pub mod contour_frame;
 pub mod failure;
-pub(crate) use capabilities::DaemonQuery;
 pub use capabilities::DaemonCapabilities;
+pub(crate) use capabilities::DaemonQuery;
 pub(crate) use check_token::CheckTokenFrame;
 pub use check_token::{CheckToken, is_valid_check_token};
-pub(crate) use command::{CommandCapture, CommandFrame, CommandReply};
 pub use command::CommandIngestResult;
+pub(crate) use command::{CommandCapture, CommandFrame, CommandReply};
 pub use contour_frame::{ContourRpcFrame, ContourRpcOp, ContourRpcReply, ContourToken};
 pub use failure::{CaptureFinish, CaptureId, IpcErrorCode};
 
@@ -105,12 +105,7 @@ macro_rules! private_debug {
         }
     )+};
 }
-private_debug!(
-    IpcGrepHit,
-    IpcRequest,
-    IpcResponse,
-    IpcEnvelope
-);
+private_debug!(IpcGrepHit, IpcRequest, IpcResponse, IpcEnvelope);
 
 /// One matching log line transferred over local IPC.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -170,10 +165,17 @@ pub enum IpcRequest {
         end: usize,
     },
     #[serde(deserialize_with = "deserialize_log_slice")]
-    LogSliceRaw { handle: String, start: usize, end: usize },
+    LogSliceRaw {
+        handle: String,
+        start: usize,
+        end: usize,
+    },
     /// A streaming scanner can only deposit opaque values. Clean values
     /// must go through Redact so the daemon independently classifies them.
-    Seal { tag: String, value: String },
+    Seal {
+        tag: String,
+        value: String,
+    },
     Present {
         text: String,
         termination: IpcTermination,
@@ -199,7 +201,8 @@ pub enum IpcRequest {
     },
     LogView {
         #[serde(deserialize_with = "deserialize_log_handle")]
-        handle: String, view: broxy_logzoom::LogView,
+        handle: String,
+        view: broxy_logzoom::LogView,
     },
     LogGrep {
         #[serde(deserialize_with = "deserialize_log_handle")]
@@ -220,7 +223,9 @@ pub enum IpcRequest {
         stderr_sample: String,
     },
     /// Anti-oracle exact check against live tainted vault entries (returns 1-based line numbers only).
-    CheckVaultLeaks { text: String },
+    CheckVaultLeaks {
+        text: String,
+    },
     /// Mints a short-lived `check-only` token authorized solely for `CheckVaultLeaks`.
     MintCheckToken,
     Shutdown,
@@ -308,8 +313,12 @@ pub enum IpcResponse {
         signature: String,
         hint: String,
     },
-    VaultLeaks { lines: Vec<usize> },
-    CheckToken { token: CheckToken },
+    VaultLeaks {
+        lines: Vec<usize>,
+    },
+    CheckToken {
+        token: CheckToken,
+    },
     Error {
         message: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]

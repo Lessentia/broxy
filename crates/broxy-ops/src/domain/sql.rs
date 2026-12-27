@@ -149,8 +149,8 @@ impl Parser {
 
     fn as_label(&mut self) -> Parsed {
         const AS_LABELS: &[&str] = &[
-            "LEFT", "RIGHT", "INNER", "OUTER", "FULL", "CROSS", "NATURAL", "JOIN", "LIKE",
-            "ILIKE", "GLOB", "REGEXP", "MATCH", "ISNULL", "NOTNULL",
+            "LEFT", "RIGHT", "INNER", "OUTER", "FULL", "CROSS", "NATURAL", "JOIN", "LIKE", "ILIKE",
+            "GLOB", "REGEXP", "MATCH", "ISNULL", "NOTNULL",
         ];
         if self.is_ident()
             || matches!(self.peek(), Some(TokenKind::Word(w)) if AS_LABELS.contains(&w.as_str()))

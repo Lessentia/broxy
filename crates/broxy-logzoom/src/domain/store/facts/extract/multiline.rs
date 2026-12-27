@@ -83,7 +83,10 @@ impl DelimBalance {
     }
 
     const fn is_closed(&self) -> bool {
-        self.opened && matches!(self.cursor, JsonCursor::Structure) && self.braces == 0 && self.brackets == 0
+        self.opened
+            && matches!(self.cursor, JsonCursor::Structure)
+            && self.braces == 0
+            && self.brackets == 0
     }
 }
 
@@ -101,7 +104,10 @@ pub(super) fn frame_multiline_json(
         && tag.starts_with('[')
         && tag.ends_with(']')
         && tag.len() > 2
-        && tag.trim_matches(['[', ']']).bytes().all(|b| b.is_ascii_uppercase())
+        && tag
+            .trim_matches(['[', ']'])
+            .bytes()
+            .all(|b| b.is_ascii_uppercase())
     {
         return FramedJson::NotJson;
     }

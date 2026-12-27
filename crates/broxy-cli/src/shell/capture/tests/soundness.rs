@@ -122,37 +122,116 @@ fn delivery_triage_enforces_frame_cap_unclassified_and_log_ref_invariants() -> R
 
     // Unclassified frame counts and zero-frame error invariants.
     let uncl_exceeds = r#"{"schema":"broxy.triage.v2","outcome":"ok","exit_code":0,"total_lines":2,"error_lines":1,"unique_frames":1,"unclassified_errors":0,"drill_needed":false,"frames":[{"category":"unclassified","code":"UNCLASSIFIED","excerpt":"boom","count":1}]}"#;
-    assert!(validate_delivery_triage(uncl_exceeds, IpcTermination::Success, false, 2, 0, true).is_none());
+    assert!(
+        validate_delivery_triage(uncl_exceeds, IpcTermination::Success, false, 2, 0, true)
+            .is_none()
+    );
     let uncl_dropped_no_drill = r#"{"schema":"broxy.triage.v2","outcome":"ok","exit_code":0,"total_lines":2,"error_lines":2,"unique_frames":1,"unclassified_errors":2,"drill_needed":false,"frames":[{"category":"unclassified","code":"UNCLASSIFIED","excerpt":"boom","count":1}]}"#;
-    assert!(validate_delivery_triage(uncl_dropped_no_drill, IpcTermination::Success, false, 2, 0, true).is_none());
+    assert!(
+        validate_delivery_triage(
+            uncl_dropped_no_drill,
+            IpcTermination::Success,
+            false,
+            2,
+            0,
+            true
+        )
+        .is_none()
+    );
     let uncl_dropped_drill = r#"{"schema":"broxy.triage.v2","outcome":"ok","exit_code":0,"total_lines":2,"error_lines":2,"unique_frames":1,"unclassified_errors":2,"drill_needed":true,"frames":[{"category":"unclassified","code":"UNCLASSIFIED","excerpt":"boom","count":1}]}"#;
-    assert!(validate_delivery_triage(uncl_dropped_drill, IpcTermination::Success, false, 2, 0, true).is_some());
+    assert!(
+        validate_delivery_triage(
+            uncl_dropped_drill,
+            IpcTermination::Success,
+            false,
+            2,
+            0,
+            true
+        )
+        .is_some()
+    );
     let zero_frames_coded = r#"{"schema":"broxy.triage.v2","outcome":"ok","exit_code":0,"total_lines":2,"error_lines":2,"unique_frames":0,"unclassified_errors":0,"drill_needed":true,"frames":[]}"#;
-    assert!(validate_delivery_triage(zero_frames_coded, IpcTermination::Success, false, 2, 0, true).is_none());
+    assert!(
+        validate_delivery_triage(
+            zero_frames_coded,
+            IpcTermination::Success,
+            false,
+            2,
+            0,
+            true
+        )
+        .is_none()
+    );
 
     let undercount = r#"{"schema":"broxy.triage.v2","outcome":"ok","exit_code":0,"total_lines":2,"error_lines":2,"unique_frames":1,"unclassified_errors":0,"drill_needed":false,"frames":[{"category":"rustc","code":"E0308","count":1}]}"#;
     for (report, valid) in [
         (undercount.to_owned(), false),
         (undercount.replace("\"count\":1", "\"count\":2"), true),
     ] {
-        assert_eq!(matches_observation(&report, IpcTermination::Success, 0, false, None, false, Some(2)), valid);
-        assert_eq!(validate_delivery_triage(&report, IpcTermination::Success, false, 2, 0, true).is_some(), valid);
+        assert_eq!(
+            matches_observation(
+                &report,
+                IpcTermination::Success,
+                0,
+                false,
+                None,
+                false,
+                Some(2)
+            ),
+            valid
+        );
+        assert_eq!(
+            validate_delivery_triage(&report, IpcTermination::Success, false, 2, 0, true).is_some(),
+            valid
+        );
     }
 
     // matches_observation rejects inner log_ref when store_log=false and outer/inner mismatch when store_log=true.
-    let handle_a = RefHandle::build(RefKind::Log, "0123456789abcdef", b"log")
-        .map_err(|e| e.to_string())?;
-    let handle_b = RefHandle::build(RefKind::Log, "fedcba9876543210", b"log")
-        .map_err(|e| e.to_string())?;
+    let handle_a =
+        RefHandle::build(RefKind::Log, "0123456789abcdef", b"log").map_err(|e| e.to_string())?;
+    let handle_b =
+        RefHandle::build(RefKind::Log, "fedcba9876543210", b"log").map_err(|e| e.to_string())?;
     let with_a = format!(
         r#"{{"schema":"broxy.triage.v2","outcome":"ok","exit_code":0,"log_ref":"{}","total_lines":1,"error_lines":0,"unique_frames":0,"unclassified_errors":0,"drill_needed":false,"frames":[]}}"#,
         handle_a.as_str()
     );
     let without_ref = r#"{"schema":"broxy.triage.v2","outcome":"ok","exit_code":0,"total_lines":1,"error_lines":0,"unique_frames":0,"unclassified_errors":0,"drill_needed":false,"frames":[]}"#;
-    assert!(!matches_observation(&with_a, IpcTermination::Success, 0, false, None, false, Some(1)));
-    assert!(!matches_observation(&with_a, IpcTermination::Success, 0, true, Some(&handle_b), false, Some(1)));
-    assert!(matches_observation(&with_a, IpcTermination::Success, 0, true, Some(&handle_a), false, Some(1)));
-    assert!(matches_observation(without_ref, IpcTermination::Success, 0, false, None, false, Some(1)));
+    assert!(!matches_observation(
+        &with_a,
+        IpcTermination::Success,
+        0,
+        false,
+        None,
+        false,
+        Some(1)
+    ));
+    assert!(!matches_observation(
+        &with_a,
+        IpcTermination::Success,
+        0,
+        true,
+        Some(&handle_b),
+        false,
+        Some(1)
+    ));
+    assert!(matches_observation(
+        &with_a,
+        IpcTermination::Success,
+        0,
+        true,
+        Some(&handle_a),
+        false,
+        Some(1)
+    ));
+    assert!(matches_observation(
+        without_ref,
+        IpcTermination::Success,
+        0,
+        false,
+        None,
+        false,
+        Some(1)
+    ));
     Ok(())
 }
 

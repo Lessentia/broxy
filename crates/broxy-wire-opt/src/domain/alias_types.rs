@@ -90,7 +90,10 @@ impl MicroToken {
     /// Builds a validated micro-token for `kind` and positive `index`.
     pub fn new(kind: AliasKind, index: u32) -> Result<Self, WireOptError> {
         if index == 0 {
-            return Err(WireOptError::InvalidMicroToken(format!("@{}{index}", kind.prefix())));
+            return Err(WireOptError::InvalidMicroToken(format!(
+                "@{}{index}",
+                kind.prefix()
+            )));
         }
         let rendered = format!("@{}{index}", kind.prefix());
         Ok(Self {
@@ -109,7 +112,8 @@ impl MicroToken {
         let prefix = chars
             .next()
             .ok_or_else(|| WireOptError::InvalidMicroToken(raw.to_string()))?;
-        let kind = AliasKind::from_prefix(prefix).ok_or(WireOptError::UnknownAliasPrefix(prefix))?;
+        let kind =
+            AliasKind::from_prefix(prefix).ok_or(WireOptError::UnknownAliasPrefix(prefix))?;
         let digits = chars.as_str();
         if digits.is_empty()
             || digits.starts_with('0')

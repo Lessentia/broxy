@@ -1,3 +1,4 @@
+use super::values::parse_profile;
 use crate::domain::{config::Profile, invocation::Invocation};
 use broxy_logzoom::SliceFormat;
 use broxy_proxy::{IpcRequest, SessionId};
@@ -209,11 +210,17 @@ pub(super) struct RawContourOpts {
 }
 
 pub(super) fn parse_contour(raw: RawContourOpts) -> Result<Command, String> {
-    let upstream = raw.upstream.ok_or("broxy contour serve requires --upstream URL")?;
+    let upstream = raw
+        .upstream
+        .ok_or("broxy contour serve requires --upstream URL")?;
     let profile = match raw.mode.as_deref().unwrap_or("draft-only") {
         "draft-only" => broxy_contour::GuardProfile::DraftOnly,
         "read-only" => broxy_contour::GuardProfile::ReadOnly,
-        other => return Err(format!("unknown --mode `{other}` (expected draft-only|read-only)")),
+        other => {
+            return Err(format!(
+                "unknown --mode `{other}` (expected draft-only|read-only)"
+            ));
+        }
     };
     let max_rows = match raw.max_rows {
         Some(v) => v.parse::<u32>().map_err(|_| "invalid --max-rows integer")?,
@@ -300,49 +307,42 @@ pub(super) fn parse_check(
     }))
 }
 
-pub(super) fn parse_scan(flags: &[&str], compare: Option<PathBuf>, socket: Option<PathBuf>) -> Result<Command, String> {
+pub(super) fn parse_scan(
+    flags: &[&str],
+    compare: Option<PathBuf>,
+    socket: Option<PathBuf>,
+) -> Result<Command, String> {
     let has = |f: &str| flags.contains(&f);
     match (has("--project"), has("--handoff")) {
-        (true, true) => Err("project is local and cannot combine with --handoff, --rehydrate, or --socket".into()),
-        (true, false) if socket.is_some() || has("--rehydrate") => {
-            Err("project is local and cannot combine with --handoff, --rehydrate, or --socket".into())
+        (true, true) => Err(
+            "project is local and cannot combine with --handoff, --rehydrate, or --socket".into(),
+        ),
+        (true, false) if socket.is_some() || has("--rehydrate") => Err(
+            "project is local and cannot combine with --handoff, --rehydrate, or --socket".into(),
+        ),
+        (true, false) if compare.is_some() && has("--records") => {
+            Err("choose --records or --compare".into())
         }
-        (true, false) if compare.is_some() && has("--records") => Err("choose --records or --compare".into()),
         (true, false) => Ok(Command::Project {
-            mode: if has("--records") { crate::domain::project::ProjectMode::Records }
-                  else { crate::domain::project::ProjectMode::Summary },
+            mode: if has("--records") {
+                crate::domain::project::ProjectMode::Records
+            } else {
+                crate::domain::project::ProjectMode::Summary
+            },
             compare,
         }),
-        (false, true) if socket.is_some() || has("--rehydrate") || has("--records") || compare.is_some() => {
+        (false, true)
+            if socket.is_some() || has("--rehydrate") || has("--records") || compare.is_some() =>
+        {
             Err("handoff is local and cannot use a socket or rehydrate".into())
         }
         (false, true) => Ok(Command::Handoff),
-        (false, false) if has("--records") || compare.is_some() => Err("--records and --compare require --project".into()),
-        (false, false) => Ok(Command::Scan { rehydrate: has("--rehydrate"), socket }),
+        (false, false) if has("--records") || compare.is_some() => {
+            Err("--records and --compare require --project".into())
+        }
+        (false, false) => Ok(Command::Scan {
+            rehydrate: has("--rehydrate"),
+            socket,
+        }),
     }
-}
-
-pub(super) fn parse_profile(raw: String) -> Result<Profile, String> {
-    match raw.to_ascii_lowercase().as_str() {
-        "strict" => Ok(Profile::Strict),
-        "dev" => Ok(Profile::Dev),
-        "minimal" => Ok(Profile::Minimal),
-        _ => Err(format!(
-            "unknown profile {raw} (expected strict|dev|minimal)"
-        )),
-    }
-}
-
-pub(super) fn parse_range(raw: &str) -> Result<(usize, usize), String> {
-    let (a, b) = raw.split_once("..").ok_or("expected <start>..<end>")?;
-    let start = a.parse().map_err(|_| "invalid start line")?;
-    let end = b
-        .strip_prefix('=')
-        .unwrap_or(b)
-        .parse()
-        .map_err(|_| "invalid end line")?;
-    if start == 0 || end < start {
-        return Err("expected 1 <= start <= end".into());
-    }
-    Ok((start, end))
 }

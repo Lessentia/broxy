@@ -21,13 +21,13 @@ pub use presentation::PresentationBinding;
 pub(super) use presentation::precompute_daemon_presentation_salvage;
 pub(crate) use presentation::salvage_presentation_malformed;
 
+use super::super::endpoint::Endpoint;
 use super::{
     drain::LocalWindowSalvage,
     keepalive::CaptureLease,
     triage_schema::{TriageExpectation, TriageProfile, parse_closed_triage},
     witness::{PrefixProof, PrefixWitness},
 };
-use super::super::endpoint::Endpoint;
 
 pub use super::triage_schema::SafeSummary;
 
@@ -125,8 +125,12 @@ pub(super) fn salvage_utf8_prefix(
             mode: ReportMode::Triage,
             store_log: false,
         });
-        let Ok(IpcResponse::Presented { text, omitted_lines, log_ref: None, .. }) =
-            endpoint.request(&req)
+        let Ok(IpcResponse::Presented {
+            text,
+            omitted_lines,
+            log_ref: None,
+            ..
+        }) = endpoint.request(&req)
         else {
             return None;
         };
@@ -143,7 +147,13 @@ pub(super) fn salvage_utf8_prefix(
     }
     let (clock, engine, mut vault) = prepare_local_scanner(cleaned.len())?;
     let mixed = Surface::Local
-        .redact_mixed_transcript(&engine, &ScanPolicy::default(), &mut vault, &cleaned, clock.now_ms())
+        .redact_mixed_transcript(
+            &engine,
+            &ScanPolicy::default(),
+            &mut vault,
+            &cleaned,
+            clock.now_ms(),
+        )
         .ok()?;
     render_triage(
         mixed.text,
@@ -210,7 +220,13 @@ pub(super) fn salvage_daemon_capture(
         mode: ReportMode::Triage,
         store_log: false,
     });
-    let Ok(IpcResponse::Presented { text, omitted_lines, log_ref, .. }) = ep.request(&req) else {
+    let Ok(IpcResponse::Presented {
+        text,
+        omitted_lines,
+        log_ref,
+        ..
+    }) = ep.request(&req)
+    else {
         return None;
     };
     lease.disarm();

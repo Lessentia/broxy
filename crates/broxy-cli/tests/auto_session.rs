@@ -96,9 +96,14 @@ fn only_the_user_command_inherits_the_callers_lock() -> Result {
     let path = f.0.path().join("held");
     let lock = fs::File::create(&path)?;
     lock.try_lock()?;
-    let out = f.command("a", "/bin/sh")
-        .args(["-c", r#"exec 9>&0; exec "$1" run -- sh -c 'printf child >&9; printf ready'"#,
-               "fixture", env!("CARGO_BIN_EXE_broxy")])
+    let out = f
+        .command("a", "/bin/sh")
+        .args([
+            "-c",
+            r#"exec 9>&0; exec "$1" run -- sh -c 'printf child >&9; printf ready'"#,
+            "fixture",
+            env!("CARGO_BIN_EXE_broxy"),
+        ])
         .stdin(Stdio::from(lock))
         .output()?;
     assert_eq!(success(out)?, "ready");
@@ -130,14 +135,25 @@ fn worktree_and_chat_session_isolation_and_lifecycle() -> Result {
     let sha = "0123456789abcdef".repeat(4);
     let input = f.0.path().join("input");
     fs::write(&input, &sha)?;
-    let scanned = success(f.cli("a/src").arg("scan").stdin(fs::File::open(input)?).output()?)?;
+    let scanned = success(
+        f.cli("a/src")
+            .arg("scan")
+            .stdin(fs::File::open(input)?)
+            .output()?,
+    )?;
     assert!(scanned.starts_with("{{ref:sha_"));
     assert!(success(f.cli("a").args(["eq", &scanned, &sha]).output()?)?.contains("EQUAL"));
     assert!(doctor()?.contains("Workspace session active"));
     assert_eq!(f.sockets()?.len(), 1);
     assert!(!f.0.path().join("runtime/broxy.sock").exists());
 
-    let issue = |w| success(f.cli(w).args(["run", "--", "printf", "%s", &sha]).output()?);
+    let issue = |w| {
+        success(
+            f.cli(w)
+                .args(["run", "--", "printf", "%s", &sha])
+                .output()?,
+        )
+    };
     let a = issue("a")?;
     let b = issue("b")?;
     assert_eq!(a, scanned, "scan and run must share the same worktree");
@@ -155,7 +171,11 @@ fn worktree_and_chat_session_isolation_and_lifecycle() -> Result {
         cmd
     };
     let path_in = "/srv/agents/team/.t3-vint/projects/sample/src/lib.rs:7";
-    let out = success(chat("one").args(["run", "--", "printf", "%s", path_in]).output()?)?;
+    let out = success(
+        chat("one")
+            .args(["run", "--", "printf", "%s", path_in])
+            .output()?,
+    )?;
     assert_eq!(out, "$REPO/src/lib.rs:7");
     assert!(!chat("two").arg("stats").output()?.status.success());
     let raw = success(
@@ -313,10 +333,21 @@ fn agent_view_hides_previews_and_keeps_exact_lookup() -> Result {
     assert!(handle.starts_with("{{ref:sha_") && handle.ends_with("}}") && !handle.contains('|'));
     assert!(cmd().args(["eq", &handle, &sha]).output()?.status.success());
     let different = "0123456789abcdee".repeat(4);
-    assert_eq!(cmd().args(["eq", &handle, &different]).output()?.status.code(), Some(1));
+    assert_eq!(
+        cmd()
+            .args(["eq", &handle, &different])
+            .output()?
+            .status
+            .code(),
+        Some(1)
+    );
     let path = success(cmd().args(["run", "--exec", "--", "pwd"]).output()?)?;
     assert_eq!(path.trim(), "$REPO");
-    let original = success(f.cli("a").args(["run", "--", "printf", "%s", &sha]).output()?)?;
+    let original = success(
+        f.cli("a")
+            .args(["run", "--", "printf", "%s", &sha])
+            .output()?,
+    )?;
     assert!(original.contains("|len=64|"));
     fs::write(f.0.path().join("a/empty"), "")?;
     let check = cmd().args(["verify-file", "empty", &sha]).output()?;
@@ -332,8 +363,12 @@ fn outside_git_agent_mode_does_not_send_to_an_unscoped_daemon() -> Result {
     let f = Fixture::new()?;
     fs::create_dir(f.0.path().join("scratch"))?;
     fs::write(f.0.path().join("runtime/broxy.sock"), "not a daemon")?;
-    let out = f.cli("scratch").env("BROXY_AGENT", "1").arg("scan")
-        .stdin(Stdio::null()).output()?;
+    let out = f
+        .cli("scratch")
+        .env("BROXY_AGENT", "1")
+        .arg("scan")
+        .stdin(Stdio::null())
+        .output()?;
     assert!(out.status.success() && out.stdout.is_empty());
     Ok(())
 }
@@ -343,28 +378,41 @@ fn reading_back_a_log_costs_bytes_without_adding_another_pair() -> Result {
     let f = Fixture::new()?;
     let cli = || {
         let mut cmd = f.cli("a");
-        cmd.env("BROXY_AGENT","1").env("BROXY_FEEDBACK","1").env("BROXY_CHAT_ID","one");
+        cmd.env("BROXY_AGENT", "1")
+            .env("BROXY_FEEDBACK", "1")
+            .env("BROXY_CHAT_ID", "one");
         cmd
     };
     let source = "build\n".repeat(10000);
-    fs::write(f.0.path().join("a/log"),&source)?;
-    let out = success(cli().args(["run","--","cat","log"]).output()?)?;
+    fs::write(f.0.path().join("a/log"), &source)?;
+    let out = success(cli().args(["run", "--", "cat", "log"]).output()?)?;
     let start = out.find("{{ref:log_").ok_or("log handle")?;
     let end = out[start..].find("}}").ok_or("log suffix")?;
-    let handle = &out[start..start+end+2];
-    let read = success(cli().args(["log","slice",handle,"1..2"]).output()?)?;
+    let handle = &out[start..start + end + 2];
+    let read = success(cli().args(["log", "slice", handle, "1..2"]).output()?)?;
     assert!(!read.is_empty());
-    let grouped=success(cli().args(["log","grep",handle,"build","--limit","7"]).output()?)?;
-    assert_eq!(grouped,"1..7: build\n");
-    let exact=success(cli().args(["log","grep",handle,"build","--limit","7","--raw"]).output()?)?;
-    assert_eq!(exact,"build\n".repeat(7));
+    let grouped = success(
+        cli()
+            .args(["log", "grep", handle, "build", "--limit", "7"])
+            .output()?,
+    )?;
+    assert_eq!(grouped, "1..7: build\n");
+    let exact = success(
+        cli()
+            .args(["log", "grep", handle, "build", "--limit", "7", "--raw"])
+            .output()?,
+    )?;
+    assert_eq!(exact, "build\n".repeat(7));
     let read = read + &grouped + &exact;
-    let report = success(cli().args(["feedback","report"]).output()?)?;
+    let report = success(cli().args(["feedback", "report"]).output()?)?;
     let json: serde_json::Value = serde_json::from_str(&report)?;
     let impact = &json["last_7_days"]["impact"];
-    assert_eq!(impact["pairs"],1);
-    assert_eq!(impact["log_read_bytes"],read.len());
-    assert_eq!(json["estimate_7d"]["net_bytes"],source.len()-out.len()-read.len());
+    assert_eq!(impact["pairs"], 1);
+    assert_eq!(impact["log_read_bytes"], read.len());
+    assert_eq!(
+        json["estimate_7d"]["net_bytes"],
+        source.len() - out.len() - read.len()
+    );
     Ok(())
 }
 
@@ -432,38 +480,48 @@ fn unknown_commands_do_not_echo_private_operands() -> Result {
 #[test]
 fn agent_scans_use_the_same_privacy_rules_offline_and_in_session() -> Result {
     use std::io::Write;
-    let f=Fixture::new()?;
-    let scan=|dir:&str, input:&str, agent:&str| -> Result<Output> {
-        let mut c=f.cli(dir).env("BROXY_AGENT",agent).arg("scan")
-            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let f = Fixture::new()?;
+    let scan = |dir: &str, input: &str, agent: &str| -> Result<Output> {
+        let mut c = f
+            .cli(dir)
+            .env("BROXY_AGENT", agent)
+            .arg("scan")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
         c.stdin.take().ok_or("stdin")?.write_all(input.as_bytes())?;
         Ok(c.wait_with_output()?)
     };
-    let raw="INFO building module\n".repeat(40)+"ERROR failed: 503\n";
-    for dir in ["a","."] {
-        let body=r#"{
+    let raw = "INFO building module\n".repeat(40) + "ERROR failed: 503\n";
+    for dir in ["a", "."] {
+        let body = r#"{
   "result": "{\"user\":\"HiddenTest\",\"token\":\"tiny\"}",
   "secret": "sh",
   "port": 8443,
   "safe": 1.2300
 }
 "#;
-        let safe=success(scan(dir,body,"1")?)?;
-        assert_eq!(safe.lines().count(),body.lines().count());
+        let safe = success(scan(dir, body, "1")?)?;
+        assert_eq!(safe.lines().count(), body.lines().count());
         assert!(safe.ends_with("  \"safe\": 1.2300\n}\n"));
-        let json:serde_json::Value=serde_json::from_str(&safe)?;
-        let inner:serde_json::Value=serde_json::from_str(json["result"].as_str().ok_or("result")?)?;
-        for v in [&inner["user"],&inner["token"],&json["secret"]] {
-            assert!(v.as_str().is_some_and(|s|s.starts_with("{{ref:sec_")));
+        let json: serde_json::Value = serde_json::from_str(&safe)?;
+        let inner: serde_json::Value =
+            serde_json::from_str(json["result"].as_str().ok_or("result")?)?;
+        for v in [&inner["user"], &inner["token"], &json["secret"]] {
+            assert!(v.as_str().is_some_and(|s| s.starts_with("{{ref:sec_")));
         }
-        assert_eq!(json["port"],8443);
-        let blocked=scan(dir,r#"{"user":"duplicate","us\u0065r":"other"}"#,"1")?;
+        assert_eq!(json["port"], 8443);
+        let blocked = scan(dir, r#"{"user":"duplicate","us\u0065r":"other"}"#, "1")?;
         assert!(!blocked.status.success() && blocked.stdout.is_empty());
         assert!(!String::from_utf8(blocked.stderr)?.contains("duplicate"));
-        let ansi=success(scan(dir,"X-API-\x1b[31mKey: tiny\x1b[0m\n","1")?)?;
+        let ansi = success(scan(dir, "X-API-\x1b[31mKey: tiny\x1b[0m\n", "1")?)?;
         assert!(!ansi.contains("tiny") && ansi.contains("{{ref:sec_"));
-        assert_eq!(success(scan(dir,&raw,"1")?)?,"[x40] INFO building module\nERROR failed: 503\n");
-        assert_eq!(success(scan(dir,&raw,"0")?)?,raw);
+        assert_eq!(
+            success(scan(dir, &raw, "1")?)?,
+            "[x40] INFO building module\nERROR failed: 503\n"
+        );
+        assert_eq!(success(scan(dir, &raw, "0")?)?, raw);
     }
     Ok(())
 }
@@ -473,17 +531,23 @@ fn diagnosis_round_trips_without_rerunning_the_child() -> Result {
     let f = Fixture::new()?;
     let run = || {
         let mut cmd = f.cli("a");
-        cmd.env("BROXY_AGENT", "1").env("BROXY_CHAT_ID", "diagnosis");
+        cmd.env("BROXY_AGENT", "1")
+            .env("BROXY_CHAT_ID", "diagnosis");
         cmd
     };
     let mut log = "INFO heartbeat on private.test\n".repeat(100);
     log.push_str("src/main.rs:41:3: error[E0308] for customer HiddenName\n");
     fs::write(f.0.path().join("a/fixture"), log)?;
     for args in [vec!["run"], vec!["run", "--triage"]] {
-        let out = run().args(args).args(["--", "sh", "-c", "echo once >> count; cat fixture; exit 7"]).output()?;
+        let out = run()
+            .args(args)
+            .args(["--", "sh", "-c", "echo once >> count; cat fixture; exit 7"])
+            .output()?;
         assert_eq!(out.status.code(), Some(7));
         let text = String::from_utf8(out.stdout)?;
-        assert!(text.contains("E0308") && !text.contains("HiddenName") && !text.contains("heartbeat"));
+        assert!(
+            text.contains("E0308") && !text.contains("HiddenName") && !text.contains("heartbeat")
+        );
         let start = text.find("{{ref:log_").ok_or("missing reference")?;
         let end = text[start..].find("}}").ok_or("incomplete reference")?;
         let handle = &text[start..start + end + 2];
@@ -491,9 +555,21 @@ fn diagnosis_round_trips_without_rerunning_the_child() -> Result {
         let doc: serde_json::Value = serde_json::from_str(&report)?;
         assert_eq!(doc["exit_code"], 7);
         assert_eq!(doc["frames"][0]["line"], 41);
-        assert!(success(run().args(["log", "slice", handle, "101..101"]).output()?)?.contains("E0308"));
-        assert!(!f.cli("a").env("BROXY_CHAT_ID","other").args(["log","triage",handle]).output()?.status.success());
+        assert!(
+            success(run().args(["log", "slice", handle, "101..101"]).output()?)?.contains("E0308")
+        );
+        assert!(
+            !f.cli("a")
+                .env("BROXY_CHAT_ID", "other")
+                .args(["log", "triage", handle])
+                .output()?
+                .status
+                .success()
+        );
     }
-    assert_eq!(fs::read_to_string(f.0.path().join("a/count"))?, "once\nonce\n");
+    assert_eq!(
+        fs::read_to_string(f.0.path().join("a/count"))?,
+        "once\nonce\n"
+    );
     Ok(())
 }

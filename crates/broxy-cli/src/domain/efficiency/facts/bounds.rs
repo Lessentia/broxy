@@ -127,7 +127,11 @@ fn log_axis<'a>(day: &Day, rows: impl Iterator<Item = &'a Volume>) -> AxisClosur
         }
         observed += u128::from(row.calls);
     }
-    if observed == calls { AxisClosure::Closed } else { AxisClosure::Open }
+    if observed == calls {
+        AxisClosure::Closed
+    } else {
+        AxisClosure::Open
+    }
 }
 
 fn collect_sources(
@@ -165,9 +169,15 @@ fn check_read_split(
     if !reads.bytes.is_exact() || !forced.bytes.is_exact() {
         return Ok(());
     }
-    let remaining = reads.calls.min.checked_sub(forced.calls.min)
+    let remaining = reads
+        .calls
+        .min
+        .checked_sub(forced.calls.min)
         .ok_or(LogViewStatus::Inconsistent)?;
-    let bytes = reads.bytes.min.checked_sub(forced.bytes.min)
+    let bytes = reads
+        .bytes
+        .min
+        .checked_sub(forced.bytes.min)
         .ok_or(LogViewStatus::Inconsistent)?;
     if (remaining == 0 && bytes > 0) || (forced.calls.min == 0 && forced.bytes.min > 0) {
         return Err(LogViewStatus::Inconsistent);
@@ -175,12 +185,18 @@ fn check_read_split(
     if remaining == 0 || forced.calls.min == 0 {
         return Ok(());
     }
-    let demands = AxisDemands::new([
-        purpose_demand(Some(purposes), P_VERIFY),
-        purpose_demand(Some(purposes), P_RETRY | P_UNTAGGED),
-        forced,
-        BucketDemand { calls: Interval::exact(remaining), bytes: Interval::exact(bytes) },
-    ], 4);
+    let demands = AxisDemands::new(
+        [
+            purpose_demand(Some(purposes), P_VERIFY),
+            purpose_demand(Some(purposes), P_RETRY | P_UNTAGGED),
+            forced,
+            BucketDemand {
+                calls: Interval::exact(remaining),
+                bytes: Interval::exact(bytes),
+            },
+        ],
+        4,
+    );
     let split: Vec<_> = sources.iter().map(|s| s.split_reads()).collect();
     check_axis_feasible(&split, &demands)
 }
@@ -199,7 +215,10 @@ fn check_axes(
             })
         })
         .collect();
-    check_axis_feasible(&purpose_sources, &build_purpose_demands(eff, closure.purpose))?;
+    check_axis_feasible(
+        &purpose_sources,
+        &build_purpose_demands(eff, closure.purpose),
+    )?;
     let Some(ld) = log_drill else {
         return Ok(());
     };
@@ -213,7 +232,8 @@ fn check_axes(
         })
         .collect();
     check_axis_feasible(&drill_sources, &build_drill_demands(ld, closure.drill))?;
-    if closure.purpose == AxisClosure::Closed && closure.drill == AxisClosure::Closed
+    if closure.purpose == AxisClosure::Closed
+        && closure.drill == AxisClosure::Closed
         && let Some(purposes) = log_purpose
     {
         check_read_split(sources, purposes, ld)?;
@@ -229,14 +249,14 @@ pub(super) fn check_day_bounds(
     c_retry: &BTreeMap<Reason, u128>,
     c_drill: &BTreeMap<Reason, u128>,
 ) -> Result<(), LogViewStatus> {
-    let sources = collect_sources(eff, day, gaps, c_retry, c_drill)
-        .ok_or(LogViewStatus::Inconsistent)?;
+    let sources =
+        collect_sources(eff, day, gaps, c_retry, c_drill).ok_or(LogViewStatus::Inconsistent)?;
     let log_drill = eff.map(|d| &d.log_drill).filter(|m| !m.is_empty());
     let closure = ClosureState {
         purpose: eff.map_or(AxisClosure::Open, |d| log_axis(d, d.log_purpose.values())),
-        drill: eff.zip(log_drill).map_or(AxisClosure::Open, |(d, table)| {
-            log_axis(d, table.values())
-        }),
+        drill: eff
+            .zip(log_drill)
+            .map_or(AxisClosure::Open, |(d, table)| log_axis(d, table.values())),
     };
     if !check_all_purpose(&sources, eff.map(|d| &d.purpose))
         || !check_reason_bounds(eff, day, c_retry, c_drill)

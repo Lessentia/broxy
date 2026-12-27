@@ -407,7 +407,14 @@ fn check_usage_records_clean_blocked_and_error_counts_without_leaking_operands()
     fs::write(&leaky_file, format!("k={fake_key}\n"))?;
 
     // Opt-in only: without BROXY_FEEDBACK=1, nothing is recorded.
-    assert!(cli(root).args(["check"]).arg(&clean_file).output()?.status.success());
+    assert!(
+        cli(root)
+            .args(["check"])
+            .arg(&clean_file)
+            .output()?
+            .status
+            .success()
+    );
     assert!(!state.exists());
 
     // --hook-snippet is setup output, not a leak check.

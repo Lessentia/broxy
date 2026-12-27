@@ -43,16 +43,24 @@ struct Batch {
     digests: HashMap<String, usize>,
 }
 
-pub(super) fn alias<K: Eq + std::hash::Hash>(map: &mut HashMap<K, usize>, family: &str, key: K) -> String {
+pub(super) fn alias<K: Eq + std::hash::Hash>(
+    map: &mut HashMap<K, usize>,
+    family: &str,
+    key: K,
+) -> String {
     let next = map.len() + 1;
     format!("{family}-{}", map.entry(key).or_insert(next))
 }
 
 pub(super) fn alias_ip(map: &mut HashMap<IpAddr, usize>, ip: IpAddr) -> String {
     let family = if ip.is_ipv4() { "v4" } else { "v6" };
-    if ip.is_loopback() { format!("{family}-loopback") }
-    else if ip.is_unspecified() { format!("{family}-wildcard") }
-    else { alias(map, family, ip) }
+    if ip.is_loopback() {
+        format!("{family}-loopback")
+    } else if ip.is_unspecified() {
+        format!("{family}-wildcard")
+    } else {
+        alias(map, family, ip)
+    }
 }
 
 impl Batch {
@@ -72,15 +80,31 @@ impl Batch {
             None => None,
         };
         let summary = Summary {
-            node, digest, port: row.port,
+            node,
+            digest,
+            port: row.port,
             address: row.ip.map(|ip| alias_ip(&mut self.addresses, ip)),
             http: row.http.filter(|code| (100..=599).contains(code)),
-            status: row.status.filter(|s| device || matches!(s.as_str(), "ok" | "failed" | "timeout" | "degraded")),
-            error: row.error.filter(|s| matches!(s.as_str(),
-                "ECONNREFUSED" | "ECONNRESET" | "ETIMEDOUT" | "ENOTFOUND" |
-                "EHOSTUNREACH" | "EAI_AGAIN" | "EACCES" | "ENOENT")),
+            status: row.status.filter(|s| {
+                device || matches!(s.as_str(), "ok" | "failed" | "timeout" | "degraded")
+            }),
+            error: row.error.filter(|s| {
+                matches!(
+                    s.as_str(),
+                    "ECONNREFUSED"
+                        | "ECONNRESET"
+                        | "ETIMEDOUT"
+                        | "ENOTFOUND"
+                        | "EHOSTUNREACH"
+                        | "EAI_AGAIN"
+                        | "EACCES"
+                        | "ENOENT"
+                )
+            }),
         };
-        (summary != Summary::default()).then_some(summary).ok_or(INVALID)
+        (summary != Summary::default())
+            .then_some(summary)
+            .ok_or(INVALID)
     }
 }
 

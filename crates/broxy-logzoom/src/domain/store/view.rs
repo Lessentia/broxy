@@ -88,18 +88,36 @@ impl LogView {
     pub fn limit_rendered(&self, page: &mut RawSlice) {
         let limit = match self {
             Self::Slice { budget, .. }
-            | Self::Grep { output: ViewFormat::Numbered(budget), .. } => budget.0,
-            Self::Grep { output: ViewFormat::Raw, .. } => return,
+            | Self::Grep {
+                output: ViewFormat::Numbered(budget),
+                ..
+            } => budget.0,
+            Self::Grep {
+                output: ViewFormat::Raw,
+                ..
+            } => return,
         };
         if page.text.len() <= limit {
             return;
         }
         // The newline is an ASCII boundary, even if the byte limit cuts UTF-8.
-        let keep = page.text.as_bytes().iter().take(limit)
-            .rposition(|&b| b == b'\n').map_or(0, |pos| pos + 1);
-        let first = page.text.get(keep..).and_then(|s| s.split(['.', ':']).next())
+        let keep = page
+            .text
+            .as_bytes()
+            .iter()
+            .take(limit)
+            .rposition(|&b| b == b'\n')
+            .map_or(0, |pos| pos + 1);
+        let first = page
+            .text
+            .get(keep..)
+            .and_then(|s| s.split(['.', ':']).next())
             .and_then(|n| n.parse::<NonZeroUsize>().ok());
-        let last = page.text.lines().next_back().and_then(|row| row.split_once(": "))
+        let last = page
+            .text
+            .lines()
+            .next_back()
+            .and_then(|row| row.split_once(": "))
             .and_then(|(range, _)| range.rsplit('.').next()?.parse::<NonZeroUsize>().ok());
         let note = match first.zip(last) {
             Some((n, end)) if n <= end => format!(
@@ -145,7 +163,11 @@ impl LogEntry {
         let (mut first, last) = self.map.bounds(start, end, self.line_count());
         let mut notes = Vec::new();
         if self.omitted_lines > 0 {
-            let unit = if self.omitted_lines == 1 { "line" } else { "lines" };
+            let unit = if self.omitted_lines == 1 {
+                "line"
+            } else {
+                "lines"
+            };
             notes.push(format!(
                 "partial log: omitted {} malformed private JSON {unit}",
                 self.omitted_lines
@@ -195,7 +217,11 @@ impl LogEntry {
     ) -> Result<RawSlice, LogZoomError> {
         let mut notes = Vec::new();
         if self.omitted_lines > 0 {
-            let unit = if self.omitted_lines == 1 { "line" } else { "lines" };
+            let unit = if self.omitted_lines == 1 {
+                "line"
+            } else {
+                "lines"
+            };
             notes.push(format!(
                 "partial log: omitted {} malformed private JSON {unit}",
                 self.omitted_lines

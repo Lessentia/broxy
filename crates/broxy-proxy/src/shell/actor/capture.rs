@@ -13,6 +13,9 @@ use crate::domain::ipc::{CaptureFinish, CaptureId, Diagnostic, IpcErrorCode, Ipc
 use crate::domain::stream_redactor::{JsonRecovery, OversizedJsonPolicy, StreamRedactor};
 use crate::shell::redaction::Surface;
 
+mod unstored;
+use unstored::render_unstored;
+
 pub(super) const CAPTURE_TTL_MS: u64 = 60_000;
 pub(super) const MAX_CAPTURES_PER_SESSION: usize = 8;
 pub(super) const MAX_CAPTURE_CHUNK_BYTES: usize = 1024 * 1024;
@@ -110,7 +113,10 @@ impl ActorState {
             && chunk.is_empty()
         {
             let Some(session) = self.captures.get_mut(id) else {
-                return ipc_error_coded(IpcErrorCode::NotFound, "unknown or expired capture session");
+                return ipc_error_coded(
+                    IpcErrorCode::NotFound,
+                    "unknown or expired capture session",
+                );
             };
             session.expires_at_ms = now.saturating_add(CAPTURE_TTL_MS);
             return IpcResponse::Ok;
@@ -257,11 +263,21 @@ impl ActorState {
             } = self.observe_spin(command, code, sample)
                 && action != "continue"
             {
-                notice = Some(format!("anti-spin [{action} x{count} sig={signature}]: {hint}"));
+                notice = Some(format!(
+                    "anti-spin [{action} x{count} sig={signature}]: {hint}"
+                ));
             }
         }
         if !store_log {
-            return render_unstored(text, map, truncated, omitted_lines, termination, mode, notice);
+            return render_unstored(
+                text,
+                map,
+                truncated,
+                omitted_lines,
+                termination,
+                mode,
+                notice,
+            );
         }
         let handle = match self.reserve_log_handle(text.as_bytes()) {
             Ok(handle) => handle,
@@ -284,61 +300,5 @@ impl ActorState {
             omitted_lines,
             log_ref: stored.log_ref,
         }
-    }
-}
-
-fn render_unstored(
-    text: String,
-    map: LineMap,
-    truncated: bool,
-    omitted_lines: usize,
-    termination: IpcTermination,
-    mode: ReportMode,
-    mut notice: Option<String>,
-) -> IpcResponse {
-    if mode == ReportMode::Triage {
-        let transcript = RedactedTranscript {
-            capture: TranscriptCapture::Combined(text),
-            outcome: termination.into(),
-            truncated,
-        };
-        let rendered = transcript.report_partial(map, omitted_lines, None, ReportMode::Triage);
-        return IpcResponse::Presented {
-            text: rendered,
-            notice,
-            omitted_lines,
-            log_ref: None,
-        };
-    }
-    let mut out = String::new();
-    if let Some(status) = ExitOutcome::from(termination).failure() {
-        out.push_str(&status);
-        out.push('\n');
-    }
-    if omitted_lines > 0 {
-        let unit = if omitted_lines == 1 { "line" } else { "lines" };
-        out.push_str(&format!(
-            "partial output: omitted {omitted_lines} malformed private JSON {unit}\n"
-        ));
-    }
-    out.push_str(&text);
-    let mut extra = Vec::new();
-    if let Some(prev) = notice.take() {
-        extra.push(prev);
-    }
-    if truncated {
-        extra.push("capture truncated".into());
-    }
-    if omitted_lines > 0 {
-        let unit = if omitted_lines == 1 { "line" } else { "lines" };
-        extra.push(format!(
-            "partial output: omitted {omitted_lines} malformed private JSON {unit}"
-        ));
-    }
-    IpcResponse::Presented {
-        text: out,
-        notice: (!extra.is_empty()).then(|| extra.join(" | ")),
-        omitted_lines,
-        log_ref: None,
     }
 }

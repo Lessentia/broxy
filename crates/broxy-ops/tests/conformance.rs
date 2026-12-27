@@ -101,7 +101,10 @@ fn wave3_sql_schema_alias_and_literal_contracts() {
         ("CREATE SCHEMA `audit`", false),
         ("PRAGMA U&\"cache_size\"", false),
         ("CREATE TABLE U&\"\" (id int)", false),
-        ("SELECT u&\"bit\\mask\" FROM (SELECT 3 AS u, 1 AS \"bit\\mask\")", true),
+        (
+            "SELECT u&\"bit\\mask\" FROM (SELECT 3 AS u, 1 AS \"bit\\mask\")",
+            true,
+        ),
         ("SELECT u&\"a\\b\" FROM t", true),
         ("DROP SCHEMA IF", true),
         ("DROP SCHEMA if", true),

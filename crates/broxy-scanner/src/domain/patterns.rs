@@ -37,11 +37,15 @@ pub struct ScannerEngine {
 impl ScannerEngine {
     /// A single small CLI input cannot amortize construction of the full DFA.
     pub fn for_short_input() -> Result<Self, ScannerError> {
-        Ok(Self { rules: Rules::short_input()? })
+        Ok(Self {
+            rules: Rules::short_input()?,
+        })
     }
 
     pub fn new() -> Result<Self, ScannerError> {
-        Ok(Self { rules: Rules::new()? })
+        Ok(Self {
+            rules: Rules::new()?,
+        })
     }
 
     /// Detects all non-overlapping spans in `text` according to `policy`, sorted ascending.
@@ -138,14 +142,7 @@ impl ScannerEngine {
                         data_fields.push((lexeme, units));
                         return;
                     }
-                    if lexeme.accepted {
-                        candidates.push(DetectedSpan {
-                            context_start: e.context,
-                            start: e.value_range.start,
-                            end: e.value_range.end,
-                            kind: e.kind,
-                        });
-                    }
+                    push_accepted(&mut candidates, &lexeme);
                     witness(lexeme);
                 },
             );
@@ -165,12 +162,16 @@ impl ScannerEngine {
             candidates.extend(find_fingerprint_spans_with_left(text, left));
         }
         if policy.fingerprint.is_enabled() || policy.secrets.is_enabled() {
-            super::lex::identities(text, protected, policy.secrets.is_enabled(), policy.fingerprint.is_enabled(), |hit| {
-                if hit.accepted {
-                    candidates.push(DetectedSpan { context_start: hit.evidence.context, start: hit.evidence.value_range.start, end: hit.evidence.value_range.end, kind: hit.evidence.kind });
-                }
-                witness(hit);
-            });
+            super::lex::identities(
+                text,
+                protected,
+                policy.secrets.is_enabled(),
+                policy.fingerprint.is_enabled(),
+                |hit| {
+                    push_accepted(&mut candidates, &hit);
+                    witness(hit);
+                },
+            );
         }
 
         syntax.finish();
@@ -220,6 +221,17 @@ impl ScannerEngine {
     }
 }
 
+fn push_accepted(candidates: &mut Vec<DetectedSpan>, hit: &Lexeme) {
+    if hit.accepted {
+        candidates.push(DetectedSpan {
+            context_start: hit.evidence.context,
+            start: hit.evidence.value_range.start,
+            end: hit.evidence.value_range.end,
+            kind: hit.evidence.kind,
+        });
+    }
+}
+
 pub(super) fn extract_handles_if_present(text: &str) -> Vec<(usize, usize)> {
     if !text.contains(HANDLE_PREFIX) {
         return Vec::new();
@@ -245,7 +257,12 @@ fn append_shifted(out: &mut Vec<DetectedSpan>, spans: &[DetectedSpan], offset: u
 fn find_pem_blocks(text: &str, out: &mut Vec<DetectedSpan>) {
     use super::pem::{Header, header_from};
     let mut cursor = 0;
-    while let Some(Header::Confirmed { start, body, footer }) = header_from(text, cursor) {
+    while let Some(Header::Confirmed {
+        start,
+        body,
+        footer,
+    }) = header_from(text, cursor)
+    {
         let end = text[body..]
             .find(&footer)
             .map_or(text.len(), |n| body + n + footer.len());

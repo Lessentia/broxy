@@ -14,11 +14,11 @@ pub type Outcome<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 mod capture;
 mod check;
 mod demo_tls;
-mod endpoint;
 pub mod efficiency;
+mod endpoint;
 mod feedback;
-mod session;
 mod guarded;
+mod session;
 mod transactions;
 
 use broxy_ops::shell::effective_uid;

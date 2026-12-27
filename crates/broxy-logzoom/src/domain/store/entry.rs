@@ -1,5 +1,8 @@
+mod pattern;
+use pattern::pattern_error;
+
 use broxy_vault::RefHandle;
-use regex_automata::meta::{BuildError, Regex};
+use regex_automata::meta::Regex;
 
 use super::super::window::LineMap;
 use super::{Extent, LogZoomError};
@@ -128,7 +131,10 @@ impl LogEntry {
 
     /// Inclusive source lines. Numbered output includes a notice for omitted ranges.
     pub fn slice(&self, start: usize, end: usize) -> Result<String, LogZoomError> {
-        let RawSlice { mut text, truncation_notice } = self.view(start, end, SliceFormat::Numbered)?;
+        let RawSlice {
+            mut text,
+            truncation_notice,
+        } = self.view(start, end, SliceFormat::Numbered)?;
         if let Some(notice) = truncation_notice {
             text.push_str(&notice);
             text.push('\n');
@@ -140,7 +146,12 @@ impl LogEntry {
         self.view(start, end, SliceFormat::Raw)
     }
 
-    fn view(&self, start: usize, end: usize, format: SliceFormat) -> Result<RawSlice, LogZoomError> {
+    fn view(
+        &self,
+        start: usize,
+        end: usize,
+        format: SliceFormat,
+    ) -> Result<RawSlice, LogZoomError> {
         if start == 0 || start > end {
             return Err(LogZoomError::InvalidRange { start, end });
         }
@@ -156,7 +167,10 @@ impl LogEntry {
         }
         let available = end_line + 1 - start_line;
         let truncation_notice = self.truncation_notice(start, end, available);
-        Ok(RawSlice { text, truncation_notice })
+        Ok(RawSlice {
+            text,
+            truncation_notice,
+        })
     }
 
     pub(super) fn missing(&self, start_line: usize, end_line: usize, available: usize) -> bool {
@@ -174,14 +188,23 @@ impl LogEntry {
         if self.omitted_lines == 0 {
             return None;
         }
-        let unit = if self.omitted_lines == 1 { "line" } else { "lines" };
+        let unit = if self.omitted_lines == 1 {
+            "line"
+        } else {
+            "lines"
+        };
         Some(format!(
             "{INCOMPLETE_NOTICE_PREFIX}omitted {} malformed private JSON {unit}]",
             self.omitted_lines
         ))
     }
 
-    fn truncation_notice(&self, start_line: usize, end_line: usize, available: usize) -> Option<String> {
+    fn truncation_notice(
+        &self,
+        start_line: usize,
+        end_line: usize,
+        available: usize,
+    ) -> Option<String> {
         let missing = self.missing(start_line, end_line, available);
         if !missing {
             return self.omission_notice();
@@ -193,13 +216,19 @@ impl LogEntry {
             self.map.ranges(self.line_count())
         };
         if self.omitted_lines > 0 {
-            let unit = if self.omitted_lines == 1 { "line" } else { "lines" };
+            let unit = if self.omitted_lines == 1 {
+                "line"
+            } else {
+                "lines"
+            };
             return Some(format!(
                 "{TRUNCATION_NOTICE_PREFIX}retained lines {bounds}; omitted {} malformed private JSON {unit}]",
                 self.omitted_lines
             ));
         }
-        Some(format!("{TRUNCATION_NOTICE_PREFIX}retained lines {bounds}]"))
+        Some(format!(
+            "{TRUNCATION_NOTICE_PREFIX}retained lines {bounds}]"
+        ))
     }
 
     pub(super) fn rows(&self, first: usize, last: usize) -> &str {
@@ -216,7 +245,9 @@ impl LogEntry {
 
     /// Visit unique matching rows before copying text. Returning false stops the scan.
     pub(super) fn search(
-        &self, pattern: &str, mut visit: impl FnMut(usize, usize) -> bool,
+        &self,
+        pattern: &str,
+        mut visit: impl FnMut(usize, usize) -> bool,
     ) -> Result<(), LogZoomError> {
         let row = |at| self.line_starts.partition_point(|&s| s <= at);
         // Each start row consumes one hit. Later alternatives starting on the
@@ -224,7 +255,9 @@ impl LogEntry {
         let mut pending: Option<(usize, usize)> = None;
         let mut accept = |start: usize, end: usize| {
             let line = row(start);
-            if line == 0 { return true; }
+            if line == 0 {
+                return true;
+            }
             let last = row(end.saturating_sub(1).max(start));
             if let Some((first, furthest)) = &mut pending
                 && *first == line
@@ -232,11 +265,15 @@ impl LogEntry {
                 *furthest = (*furthest).max(last);
                 return true;
             }
-            pending.replace((line, last)).is_none_or(|(a, b)| visit(a, b))
+            pending
+                .replace((line, last))
+                .is_none_or(|(a, b)| visit(a, b))
         };
         if !pattern.is_empty() && !pattern.bytes().any(|b| b"\n\r\\.+*?()|[]{}^$".contains(&b)) {
             for (at, text) in self.cleaned.match_indices(pattern) {
-                if !accept(at, at + text.len()) { return Ok(()); }
+                if !accept(at, at + text.len()) {
+                    return Ok(());
+                }
             }
         } else {
             let regex = Regex::new(pattern).map_err(|err| pattern_error(&err, pattern))?;
@@ -244,11 +281,19 @@ impl LogEntry {
             // hits inside it. A bounded span keeps whole-transcript anchors.
             let mut start = 0;
             for stop in self.map.segment_ends(self.line_count()) {
-                let end = self.line_starts.get(stop).copied().unwrap_or(self.cleaned.len());
+                let end = self
+                    .line_starts
+                    .get(stop)
+                    .copied()
+                    .unwrap_or(self.cleaned.len());
                 let input = regex_automata::Input::new(&self.cleaned).span(start..end);
                 for hit in regex.find_iter(input) {
-                    if hit.start() == end && end < self.cleaned.len() { break; }
-                    if !accept(hit.start(), hit.end()) { return Ok(()); }
+                    if hit.start() == end && end < self.cleaned.len() {
+                        break;
+                    }
+                    if !accept(hit.start(), hit.end()) {
+                        return Ok(());
+                    }
                 }
                 start = end;
             }
@@ -265,68 +310,17 @@ impl LogEntry {
     pub fn grep(&self, pattern: &str, max_matches: usize) -> Result<Vec<GrepMatch>, LogZoomError> {
         let mut matches = Vec::new();
         self.search(pattern, |line, _| {
-            if matches.len() >= max_matches { return false; }
+            if matches.len() >= max_matches {
+                return false;
+            }
             matches.push(GrepMatch {
                 line_number: self.map.source(line),
-                text: self.rows(line, line).trim_end_matches(['\r','\n']).into(),
+                text: self.rows(line, line).trim_end_matches(['\r', '\n']).into(),
             });
             matches.len() < max_matches
         })?;
         Ok(matches)
     }
-}
-
-// regex-automata exposes the syntax error but does not re-export the enum needed to
-// match its AST/HIR variants. Its formatter ends with the parser's own cause.
-// Keep that cause and numeric marker coordinates only, never the annotated source.
-fn pattern_error(error: &BuildError, pattern: &str) -> LogZoomError {
-    let Some(syntax) = error.syntax_error() else {
-        let message = match error.size_limit() {
-            Some(limit) => format!("compiled regex exceeds the {limit}-byte limit"),
-            None => "regex compilation failed".to_string(),
-        };
-        return LogZoomError::InvalidPattern(message);
-    };
-    if pattern.len() > 8192 {
-        return LogZoomError::InvalidPattern(
-            "regex syntax error in a long pattern; check smaller subexpressions".into(),
-        );
-    }
-    let report = syntax.to_string();
-    let Some((annotated, cause)) = report.rsplit_once("\nerror: ") else {
-        return LogZoomError::InvalidPattern("invalid regex syntax".into());
-    };
-    let cause = if cause.len() <= 120 && !cause.contains(char::is_control) {
-        cause
-    } else {
-        "invalid regex syntax"
-    };
-    let message = match marker_position(annotated, pattern) {
-        Some((line, column)) => format!("{cause} at line {line}, column {column}"),
-        None => cause.to_string(),
-    };
-    LogZoomError::InvalidPattern(message)
-}
-
-fn marker_position(annotated: &str, pattern: &str) -> Option<(usize, usize)> {
-    let mut lines = annotated.lines();
-    lines.next()?; // "regex parse error:"
-    if !pattern.contains('\n') {
-        lines.next()?; // the literal input, potentially containing carets itself
-        let marker = lines.next()?.strip_prefix("    ")?;
-        return Some((1, marker.find('^')? + 1));
-    }
-    lines.next()?; // divider before numbered input lines
-    let mut numbered = lines.peekable();
-    for (index, _) in pattern.lines().enumerate() {
-        let (number, _) = numbered.next()?.split_once(": ")?;
-        let marker = numbered.peek()?;
-        if marker.trim_start().starts_with('^') {
-            let padding = number.len() + 2;
-            return Some((index + 1, marker.get(padding..)?.find('^')? + 1));
-        }
-    }
-    None
 }
 
 fn index_line_starts(text: &str) -> Vec<usize> {

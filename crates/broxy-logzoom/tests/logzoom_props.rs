@@ -64,11 +64,16 @@ fn ten_thousand_line_log_achieves_85_percent_reduction_and_sub_5ms_drilldown() {
 
     // Verify sub-5ms DFA grep
     let t1 = Instant::now();
-    let hits = store.grep(handle.as_str(), "index out of bounds", 10).expect("grep");
+    let hits = store
+        .grep(handle.as_str(), "index out of bounds", 10)
+        .expect("grep");
     let grep_ms = t1.elapsed().as_secs_f64() * 1000.0;
     assert_eq!(hits.len(), 1);
     assert!(hits[0].text.contains("PANIC index out of bounds"));
-    eprintln!("10k fixture: raw={} digest={} saved={}% slice={slice_ms:.3}ms grep={grep_ms:.3}ms", res.raw_chars, res.digest_chars, res.reduction_percent);
+    eprintln!(
+        "10k fixture: raw={} digest={} saved={}% slice={slice_ms:.3}ms grep={grep_ms:.3}ms",
+        res.raw_chars, res.digest_chars, res.reduction_percent
+    );
     assert!(grep_ms < 5.0, "grep took {grep_ms:.3} ms (>= 5ms)");
 }
 

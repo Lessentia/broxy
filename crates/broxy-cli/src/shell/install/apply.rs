@@ -104,7 +104,11 @@ pub(super) fn install(
     } else {
         None
     };
-    let os_roots = if plan.files.iter().any(|f| matches!(f.contents, Contents::TrustBundle)) {
+    let os_roots = if plan
+        .files
+        .iter()
+        .any(|f| matches!(f.contents, Contents::TrustBundle))
+    {
         Some(broxy_proxy::canonicalize_roots_pem(&system_roots()?)?)
     } else {
         None
@@ -124,7 +128,11 @@ pub(super) fn install(
     for dir in &receipt.directories {
         let dest = target.path(dir)?;
         if !dest.try_exists()? {
-            let mode = if plan.level == Level::Hardened { 0o755 } else { 0o700 };
+            let mode = if plan.level == Level::Hardened {
+                0o755
+            } else {
+                0o700
+            };
             fs::DirBuilder::new().mode(mode).create(&dest)?;
             fs::set_permissions(&dest, fs::Permissions::from_mode(mode))?;
             target.sync_parent(&dest)?;
@@ -269,7 +277,10 @@ pub(super) fn bound_dir_path(path: &Path, dir_fd: &File) -> Outcome<PathBuf> {
     #[cfg(target_os = "linux")]
     {
         let _ = path;
-        Ok(PathBuf::from(format!("/proc/self/fd/{}", dir_fd.as_raw_fd())))
+        Ok(PathBuf::from(format!(
+            "/proc/self/fd/{}",
+            dir_fd.as_raw_fd()
+        )))
     }
     #[cfg(not(target_os = "linux"))]
     {

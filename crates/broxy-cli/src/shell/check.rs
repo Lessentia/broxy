@@ -2,15 +2,17 @@
 //! unified diffs, files, and stdin. Zero-Trace: never emits secret bytes or snippets.
 
 pub(super) mod git_ops;
+mod hooks;
 mod vault_client;
+use hooks::print_hook_snippet;
 
 use super::{endpoint::Endpoint, io::Terminal};
 use crate::domain::args::{CheckArgs, CheckFormat, CheckSource};
 use broxy_ast::{CommitIndexScope, GitCommitIntent};
 use broxy_ops::read_bounded;
 use broxy_scanner::{
-    CheckReport, PrivacyMode, ScannerEngine, check_parsed_diff, check_text,
-    parse_unified_diff, strip_git_commit_comments,
+    CheckReport, PrivacyMode, ScannerEngine, check_parsed_diff, check_text, parse_unified_diff,
+    strip_git_commit_comments,
 };
 use git_ops::{
     BlobInspection, MAX_CHECK_INPUT_BYTES, effective_hooks_dir, has_broxy_hook,
@@ -21,7 +23,9 @@ use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use vault_client::{VaultChannel, VaultQuery, append_diff_vault_findings, append_plain_vault_findings};
+use vault_client::{
+    VaultChannel, VaultQuery, append_diff_vault_findings, append_plain_vault_findings,
+};
 
 pub(super) fn run(terminal: &mut dyn Terminal, args: CheckArgs) -> Result<ExitCode, String> {
     let CheckArgs {
@@ -126,7 +130,11 @@ pub(super) fn pre_exec_git_commit_check(
         .iter()
         .map(|f| {
             let loc = f.path.as_deref().unwrap_or("<stdin>");
-            format!("BLOCKED [GitLeakGuard]: {loc}:{} [{}]", f.line, f.kind.label())
+            format!(
+                "BLOCKED [GitLeakGuard]: {loc}:{} [{}]",
+                f.line,
+                f.kind.label()
+            )
         })
         .collect();
     Err(lines.join("\n"))
@@ -221,7 +229,9 @@ fn check_plain_inputs(
         let text = String::from_utf8_lossy(&bytes);
         let label = path.map(Path::to_string_lossy);
         let file_report = check_text(engine, &text, label.as_deref(), privacy);
-        report.scanned_hunks = report.scanned_hunks.saturating_add(file_report.scanned_hunks);
+        report.scanned_hunks = report
+            .scanned_hunks
+            .saturating_add(file_report.scanned_hunks);
         report.findings.extend(file_report.findings);
         if let Some(q) = vault {
             append_plain_vault_findings(q, &text, label.as_deref(), &mut report)?;
@@ -257,7 +267,12 @@ fn render_report(
     match format {
         CheckFormat::Json => {
             let payload = JsonReport {
-                status: if report.is_clean() { "clean" } else { "blocked" }.to_owned(),
+                status: if report.is_clean() {
+                    "clean"
+                } else {
+                    "blocked"
+                }
+                .to_owned(),
                 findings_count: report.findings.len(),
                 scanned_hunks: report.scanned_hunks,
                 skipped_binaries: report.skipped_binaries,
@@ -294,32 +309,4 @@ fn render_report(
         }
     }
     Ok(())
-}
-
-fn print_hook_snippet(terminal: &mut dyn Terminal) {
-    terminal.out_line(format_args!(
-        concat!(
-            "# .git/hooks/pre-commit\n",
-            "#!/usr/bin/env sh\n",
-            "exec broxy check --staged\n\n",
-            "# .git/hooks/commit-msg\n",
-            "#!/usr/bin/env sh\n",
-            "exec broxy check --commit-msg \"$1\"\n\n",
-            "# .git/hooks/pre-push (public repo privacy check)\n",
-            "#!/usr/bin/env sh\n",
-            "set -eu\n",
-            "ZERO=0000000000000000000000000000000000000000\n",
-            "TMP=$(mktemp)\n",
-            "trap 'rm -f \"$TMP\"' EXIT\n",
-            "while read -r _ local_sha _ remote_sha; do\n",
-            "  [ \"$local_sha\" = \"$ZERO\" ] && continue\n",
-            "  if [ \"$remote_sha\" = \"$ZERO\" ]; then\n",
-            "    git log -p --no-color \"$local_sha\" --not --remotes > \"$TMP\"\n",
-            "  else\n",
-            "    git diff --no-color \"$remote_sha..$local_sha\" > \"$TMP\"\n",
-            "  fi\n",
-            "  broxy check --diff --privacy \"$TMP\"\n",
-            "done"
-        )
-    ));
 }

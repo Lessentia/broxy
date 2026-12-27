@@ -80,7 +80,13 @@ pub fn render_labs_aliased(
         String::from("pt\tday\tmarker\tval\tunit\tflag\n")
     };
     for s in samples.iter().filter(|x| x.batch == batch) {
-        let pt = assign_synth(aliaser, AliasKind::Patient, RefKind::Env, &s.patient_tag, turn)?;
+        let pt = assign_synth(
+            aliaser,
+            AliasKind::Patient,
+            RefKind::Env,
+            &s.patient_tag,
+            turn,
+        )?;
         let val = format_tenths(s.value_tenths);
         if columnar {
             out.push_str(&format!(
@@ -110,7 +116,13 @@ pub fn render_labs_coproc(
     let prev_len = aliaser.ledger().len();
     let mut out = format!("COPROC mis_batch{batch} (T+Nd vs first observed baseline):\n");
     for s in samples.iter().filter(|x| x.batch == batch) {
-        let pt = assign_synth(aliaser, AliasKind::Patient, RefKind::Env, &s.patient_tag, turn)?;
+        let pt = assign_synth(
+            aliaser,
+            AliasKind::Patient,
+            RefKind::Env,
+            &s.patient_tag,
+            turn,
+        )?;
         let val = format_tenths(s.value_tenths);
         let baseline = samples
             .iter()

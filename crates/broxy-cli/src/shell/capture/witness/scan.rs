@@ -100,9 +100,7 @@ impl QuoteState {
             } else if let Some((hashes, next_i)) = rust_raw_opener(bytes, i) {
                 *self = Self::RawRust(hashes);
                 i = next_i;
-            } else if matches!(b, b'"' | b'`')
-                || (b == b'\'' && is_single_quote_opener(bytes, i))
-            {
+            } else if matches!(b, b'"' | b'`') || (b == b'\'' && is_single_quote_opener(bytes, i)) {
                 *self = Self::Delimited {
                     quote: b,
                     escaped: false,
@@ -182,11 +180,7 @@ pub(super) enum PemStep {
 
 /// Scans `-----BEGIN ` and `-----END ` markers in byte order, rejecting stray `-----END `.
 /// When `stop_at_zero` is true and `pem_depth` drops to 0, returns the byte offset after the footer.
-pub(super) fn scan_pem_markers(
-    pem_depth: &mut usize,
-    text: &str,
-    stop_at_zero: bool,
-) -> PemStep {
+pub(super) fn scan_pem_markers(pem_depth: &mut usize, text: &str, stop_at_zero: bool) -> PemStep {
     if !text.contains("-----BEGIN ") && !text.contains("-----END ") {
         return PemStep::Ok;
     }

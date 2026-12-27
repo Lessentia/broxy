@@ -41,8 +41,10 @@ impl BlockPlan {
         let (head, trace_lines) = lines.get(block.rows.clone())?.split_first()?;
         let source_line = map.source(block.rows.start + 1);
         let (rendered_head, head_cut) = truncate_error_head(head, max_chars);
-        let mut head_rendered =
-            format!("L{source_line} [occurrences={}] {rendered_head}\n", block.count);
+        let mut head_rendered = format!(
+            "L{source_line} [occurrences={}] {rendered_head}\n",
+            block.count
+        );
         if let Some(evidence) = extract_long_line_evidence(head, head_cut, max_chars) {
             head_rendered.push_str(&format!("  … {evidence}\n"));
         }
@@ -66,14 +68,31 @@ impl BlockPlan {
 
     pub(super) fn measure(&self, map: &LineMap) -> usize {
         self.head_rendered.len()
-            + measure_span_with_gaps(map, SpanKind::Before, &self.before_entries, &self.before_keep)
+            + measure_span_with_gaps(
+                map,
+                SpanKind::Before,
+                &self.before_entries,
+                &self.before_keep,
+            )
             + measure_span_with_gaps(map, SpanKind::Trace, &self.trace_entries, &self.trace_keep)
     }
 
     pub(super) fn render(&self, map: &LineMap, out: &mut String) {
         out.push_str(&self.head_rendered);
-        render_span_with_gaps(map, SpanKind::Before, &self.before_entries, &self.before_keep, out);
-        render_span_with_gaps(map, SpanKind::Trace, &self.trace_entries, &self.trace_keep, out);
+        render_span_with_gaps(
+            map,
+            SpanKind::Before,
+            &self.before_entries,
+            &self.before_keep,
+            out,
+        );
+        render_span_with_gaps(
+            map,
+            SpanKind::Trace,
+            &self.trace_entries,
+            &self.trace_keep,
+            out,
+        );
     }
 
     pub(super) fn select_tier(&mut self, tier: LineTier) {

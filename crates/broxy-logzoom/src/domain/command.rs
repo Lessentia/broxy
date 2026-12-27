@@ -1,7 +1,7 @@
 //! Execution evidence supplied by callers after redaction.
 
-use super::window::LineMap;
 use super::digest::{DigestConfig, DigestResult};
+use super::window::LineMap;
 
 mod evidence;
 
@@ -95,7 +95,9 @@ pub enum Presentation {
 /// Selects a digest only when the final rendering saves bytes.
 #[must_use]
 pub fn select_presentation(
-    transcript: &RedactedTranscript, handle: Option<&str>, cfg: &DigestConfig,
+    transcript: &RedactedTranscript,
+    handle: Option<&str>,
+    cfg: &DigestConfig,
 ) -> Presentation {
     let evidence = transcript.evidence();
     let digest = evidence.digest(handle.unwrap_or(""), cfg);
@@ -128,7 +130,11 @@ pub(super) struct Evidence<T = String> {
 /// Plain keeps the established LogZoom contract. Agent can fold complete diagnostic runs.
 #[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ReportMode { Plain, Agent, Triage }
+pub enum ReportMode {
+    Plain,
+    Agent,
+    Triage,
+}
 
 /// Rendered command presentation paired with the proven log handle retained in [`super::store::LogStore`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -154,7 +160,8 @@ impl RedactedTranscript {
         store: Option<(&mut super::store::LogStore, broxy_vault::RefHandle, u64)>,
         mode: ReportMode,
     ) -> String {
-        self.report_partial_stored(map, omitted_lines, store, mode).text
+        self.report_partial_stored(map, omitted_lines, store, mode)
+            .text
     }
 
     /// Renders the transcript and returns the proven stored handle if and only if
@@ -209,7 +216,11 @@ impl RedactedTranscript {
         }
     }
 
-    pub fn render(&self, map: LineMap, store: Option<(&mut super::store::LogStore, broxy_vault::RefHandle, u64)>) -> String {
+    pub fn render(
+        &self,
+        map: LineMap,
+        store: Option<(&mut super::store::LogStore, broxy_vault::RefHandle, u64)>,
+    ) -> String {
         self.report(map, store, ReportMode::Plain)
     }
 
@@ -220,7 +231,9 @@ impl RedactedTranscript {
                 evidence.raw_bytes = text.len();
                 evidence
             }
-            TranscriptCapture::Separated { stdout, stderr } => Evidence::new(stdout, stderr, self.outcome),
+            TranscriptCapture::Separated { stdout, stderr } => {
+                Evidence::new(stdout, stderr, self.outcome)
+            }
         };
         evidence.with_capture_truncation(self.truncated)
     }

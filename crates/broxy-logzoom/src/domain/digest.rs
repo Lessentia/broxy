@@ -119,7 +119,8 @@ impl<T: AsRef<str>> Evidence<T> {
         let errors = classify_errors(&self.map, &lines, &error_rows, config, boundary);
         let unique_errors = errors.len();
         let failure = self.outcome.and_then(ExitOutcome::failure);
-        let tail_window = effective_tail_window(failure.is_some(), unique_errors, config.tail_lines);
+        let tail_window =
+            effective_tail_window(failure.is_some(), unique_errors, config.tail_lines);
 
         let (mut digest, percent_start) = build_header(
             failure.as_deref(),
@@ -134,9 +135,21 @@ impl<T: AsRef<str>> Evidence<T> {
 
         match target {
             RenderTarget::Plain => {
-                render_errors(&self.map, &errors, &lines, config.max_line_chars, &mut digest);
+                render_errors(
+                    &self.map,
+                    &errors,
+                    &lines,
+                    config.max_line_chars,
+                    &mut digest,
+                );
                 render_repeats(&self.map, &lines, &error_rows, config, &mut digest);
-                render_tail(&self.map, &lines, tail_window, config.max_line_chars, &mut digest);
+                render_tail(
+                    &self.map,
+                    &lines,
+                    tail_window,
+                    config.max_line_chars,
+                    &mut digest,
+                );
                 if failure.is_some() && !stderr.is_empty() {
                     digest.push_str("[STDERR]\n");
                     digest.push_str(stderr);
@@ -310,7 +323,10 @@ fn render_tail(
         let trimmed = raw_line.trim_end_matches('\r');
         if !trimmed.is_empty() {
             let line_no = map.source(start + offset + 1);
-            out.push_str(&format!("L{line_no} {}\n", truncate_line(trimmed, max_chars)));
+            out.push_str(&format!(
+                "L{line_no} {}\n",
+                truncate_line(trimmed, max_chars)
+            ));
         }
     }
 }

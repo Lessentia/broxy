@@ -163,7 +163,10 @@ fn per_shard_per_day_parity_blocks_cross_day_cross_shard_and_trigger_cancellatio
     let rep_days = RecoveryDay::report(
         [
             (
-                &History::from([(100, build_day(&[(Child::ExitZero, Stage::Ok, Delivery::ReaderClosed)]))]),
+                &History::from([(
+                    100,
+                    build_day(&[(Child::ExitZero, Stage::Ok, Delivery::ReaderClosed)]),
+                )]),
                 &RecoveryHistory::from([(99, rec_day.clone())]),
             ),
             (&empty_eff, &empty_rec),
@@ -190,7 +193,10 @@ fn per_shard_per_day_parity_blocks_cross_day_cross_shard_and_trigger_cancellatio
     //    recovery claims DeliveryLoss -> MUST be Partial!
     let rep_trig = RecoveryDay::report(
         [
-            (&History::from([(100, eff_refusal)]), &RecoveryHistory::from([(100, rec_day)])),
+            (
+                &History::from([(100, eff_refusal)]),
+                &RecoveryHistory::from([(100, rec_day)]),
+            ),
             (&empty_eff, &empty_rec),
         ],
         100,
@@ -225,7 +231,10 @@ fn trigger_totals_must_agree_with_overlaps_in_the_legacy_day() {
     );
     let report = RecoveryDay::report(
         [
-            (&History::from([(100, day)]), &RecoveryHistory::from([(100, observed)])),
+            (
+                &History::from([(100, day)]),
+                &RecoveryHistory::from([(100, observed)]),
+            ),
             (&History::new(), &RecoveryHistory::new()),
         ],
         100,
@@ -317,7 +326,10 @@ fn a_spawn_failure_cannot_cover_a_post_spawn_processing_refusal() {
         );
         let report = RecoveryDay::report(
             [
-                (&History::from([(100, day)]), &RecoveryHistory::from([(100, observed)])),
+                (
+                    &History::from([(100, day)]),
+                    &RecoveryHistory::from([(100, observed)]),
+                ),
                 (&History::new(), &RecoveryHistory::new()),
             ],
             100,

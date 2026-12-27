@@ -23,7 +23,9 @@ fn find_ipv4(
     out: &mut Vec<DetectedSpan>,
 ) {
     for range in candidates(bytes, 7, |b| b.is_ascii_digit() || b == b'.') {
-        let Some(run) = text.get(range.clone()) else { continue };
+        let Some(run) = text.get(range.clone()) else {
+            continue;
+        };
         let mut cursor = range.start;
         for seg in run.split("..") {
             let lead = if cursor > range.start {
@@ -34,14 +36,21 @@ fn find_ipv4(
             let start = cursor + lead;
             let raw = seg.get(lead..).unwrap_or("").trim_end_matches('.');
             cursor += seg.len() + 2;
-            let Ok(ip) = raw.parse::<Ipv4Addr>() else { continue };
+            let Ok(ip) = raw.parse::<Ipv4Addr>() else {
+                continue;
+            };
             let end = start + raw.len();
             // Exempt only an explicit adjacent version/OID label, never a bare IP or a host value.
-            let version = text[..start].strip_suffix(['=', ':']).is_some_and(|prefix| {
-                let key = prefix.rsplit(|ch: char| !ch.is_alphanumeric() && ch != '_').next();
-                matches!(key, Some("version" | "oid" | "release"))
-            });
-            if version || ip.is_loopback()
+            let version = text[..start]
+                .strip_suffix(['=', ':'])
+                .is_some_and(|prefix| {
+                    let key = prefix
+                        .rsplit(|ch: char| !ch.is_alphanumeric() && ch != '_')
+                        .next();
+                    matches!(key, Some("version" | "oid" | "release"))
+                });
+            if version
+                || ip.is_loopback()
                 || ip.is_unspecified()
                 || bytes.get(end).is_some_and(&word)
                 || (start == 0 && left.word())
@@ -56,7 +65,12 @@ fn find_ipv4(
                 } else {
                     RefKind::Secret
                 };
-            out.push(DetectedSpan { start, end, context_start: start, kind });
+            out.push(DetectedSpan {
+                start,
+                end,
+                context_start: start,
+                kind,
+            });
         }
     }
 }
@@ -68,7 +82,9 @@ fn find_ipv6(
     word: impl Fn(&u8) -> bool,
     out: &mut Vec<DetectedSpan>,
 ) {
-    for range in candidates(bytes, 3, |b| b.is_ascii_hexdigit() || matches!(b, b':' | b'.')) {
+    for range in candidates(bytes, 3, |b| {
+        b.is_ascii_hexdigit() || matches!(b, b':' | b'.')
+    }) {
         let mut start = range.start;
         let mut end = range.end;
         while end > start && bytes.get(end - 1) == Some(&b'.') {
@@ -78,7 +94,9 @@ fn find_ipv6(
         if end > start
             && bytes.get(end - 1) == Some(&b':')
             && (end.checked_sub(2).and_then(|i| bytes.get(i)) != Some(&b':')
-                || end.checked_sub(3).is_some_and(|i| i >= start && bytes.get(i) == Some(&b':')))
+                || end
+                    .checked_sub(3)
+                    .is_some_and(|i| i >= start && bytes.get(i) == Some(&b':')))
         {
             end -= 1;
         }
@@ -86,26 +104,37 @@ fn find_ipv6(
             start += 1;
         }
         let left_word = start == 0 && left.word()
-            || start.checked_sub(1).and_then(|i| bytes.get(i)).is_some_and(&word);
+            || start
+                .checked_sub(1)
+                .and_then(|i| bytes.get(i))
+                .is_some_and(&word);
         if left_word {
-            let Some(rel) = text.get(start..end).and_then(|s| s.find(':')) else { continue };
+            let Some(rel) = text.get(start..end).and_then(|s| s.find(':')) else {
+                continue;
+            };
             if bytes.get(start + rel + 1) == Some(&b':') {
                 continue;
             }
             start += rel + 1;
         }
         if bytes.get(end).is_some_and(&word) {
-            let Some(rel) = text.get(start..end).and_then(|s| s.rfind(':')) else { continue };
+            let Some(rel) = text.get(start..end).and_then(|s| s.rfind(':')) else {
+                continue;
+            };
             if rel > 0 && bytes.get(start + rel - 1) == Some(&b':') {
                 continue;
             }
             end = start + rel;
         }
-        let Some(raw) = text.get(start..end) else { continue };
+        let Some(raw) = text.get(start..end) else {
+            continue;
+        };
         if !raw.contains(':') {
             continue;
         }
-        let Ok(ip) = raw.parse::<Ipv6Addr>() else { continue };
+        let Ok(ip) = raw.parse::<Ipv6Addr>() else {
+            continue;
+        };
         if ip.is_loopback() || ip.is_unspecified() || is_scoped_ident(raw, ip) {
             continue;
         }
@@ -114,7 +143,12 @@ fn find_ipv6(
                 .trim_start_matches(|c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | '-'));
             end += 1 + zone.len() - rest.len();
         }
-        out.push(DetectedSpan { start, end, context_start: start, kind: RefKind::Secret });
+        out.push(DetectedSpan {
+            start,
+            end,
+            context_start: start,
+            kind: RefKind::Secret,
+        });
     }
 }
 

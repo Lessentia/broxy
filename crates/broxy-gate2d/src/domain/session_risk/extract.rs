@@ -41,11 +41,7 @@ pub(super) fn extract_turn_signals(
             );
         }
     }
-    extract_shared_signals(
-        text,
-        |category, key| keyed_bucket(salt, category, key),
-        out,
-    );
+    extract_shared_signals(text, |category, key| keyed_bucket(salt, category, key), out);
 }
 
 fn keyed_bucket(salt: &[u8; 32], category: QuasiCategory, feature_key: &str) -> u64 {

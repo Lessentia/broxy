@@ -16,7 +16,10 @@ pub fn normalize_error_identity(line: &str) -> String {
         {
             out.push_str("0x#");
         } else if let Some((k, _)) = word.split_once('=')
-            && matches!(k, "req_id" | "request_id" | "trace_id" | "pid" | "tid" | "latency")
+            && matches!(
+                k,
+                "req_id" | "request_id" | "trace_id" | "pid" | "tid" | "latency"
+            )
         {
             out.push_str(k);
             out.push_str("=#");

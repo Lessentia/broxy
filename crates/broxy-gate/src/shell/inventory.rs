@@ -254,12 +254,21 @@ pub fn expected_ignored(package: &str, target: &str) -> &'static [&'static str] 
 
 pub fn budget(name: &str) -> &'static str {
     match name {
-        "v02_cli" | "terminal_output" | "check_git_e2e" | "certificates" | "proxy_e2e"
-        | "stream_policy" | "tx_nodes" | "store_history" | "streaming" | "ru_contour_proxy"
-        | "contour_gateway_e2e" | "ru_compliance_e2e" | "proxy_session_scope_e2e"
-        | "doctor_egress_e2e" | "adversary_matrix" => {
-            "bounded_io_exception"
-        }
+        "v02_cli"
+        | "terminal_output"
+        | "check_git_e2e"
+        | "certificates"
+        | "proxy_e2e"
+        | "stream_policy"
+        | "tx_nodes"
+        | "store_history"
+        | "streaming"
+        | "ru_contour_proxy"
+        | "contour_gateway_e2e"
+        | "ru_compliance_e2e"
+        | "proxy_session_scope_e2e"
+        | "doctor_egress_e2e"
+        | "adversary_matrix" => "bounded_io_exception",
         _ => "gate_cases",
     }
 }

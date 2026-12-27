@@ -10,7 +10,12 @@ pub(super) fn scope(lane: usize) -> SessionScope {
     }
 }
 
-pub(super) fn call(sessions: &mut Sessions, lane: usize, request: IpcRequest, now: u64) -> IpcResponse {
+pub(super) fn call(
+    sessions: &mut Sessions,
+    lane: usize,
+    request: IpcRequest,
+    now: u64,
+) -> IpcResponse {
     sessions.sweep(now);
     let (reply, rx) = mpsc::sync_channel(1);
     assert!(sessions.dispatch(scope(lane), ActorCommand::Ipc { request, reply }, now));
@@ -75,10 +80,7 @@ fn active_clean_record<'a>(
     // Clean handles carry a 16-bit (4-hex) salted tag; after expiry within the same
     // (namespace, generation), a later live entry in the SAME lane may reuse that lookup key.
     records.iter().rev().find(|other| {
-        !other.log
-            && other.lane == lane
-            && other.expires > now
-            && lookup_key(&other.handle) == key
+        !other.log && other.lane == lane && other.expires > now && lookup_key(&other.handle) == key
     })
 }
 
@@ -328,10 +330,17 @@ fn active_clean_record_never_confuses_cross_lane_matching_lookup_key() {
         expires,
         log: false,
     };
-    let records = [rec(1, "lane1-old", 5), rec(2, "lane2-live", 20), rec(1, "lane1-new", 25)];
+    let records = [
+        rec(1, "lane1-old", 5),
+        rec(2, "lane2-live", 20),
+        rec(1, "lane1-new", 25),
+    ];
     // Reading lane 1's record from lane 2 MUST NEVER resolve via lane 2's matching lookup key.
     assert!(active_clean_record(2, &records[0], &records, 10).is_none());
     assert!(active_clean_record(2, &records[2], &records, 10).is_none());
     // Reading lane 1's expired record from lane 1 DOES allow same-lane key reuse.
-    assert_eq!(active_clean_record(1, &records[0], &records, 10).map(|r| r.value.as_str()), Some("lane1-new"));
+    assert_eq!(
+        active_clean_record(1, &records[0], &records, 10).map(|r| r.value.as_str()),
+        Some("lane1-new")
+    );
 }

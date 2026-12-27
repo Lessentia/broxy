@@ -67,7 +67,10 @@ impl ToolGuardPolicy {
 }
 
 fn blocked_text_part() -> JsonNode {
-    JsonNode::obj([("type", JsonNode::from("text")), ("text", JsonNode::from(NOTICE))])
+    JsonNode::obj([
+        ("type", JsonNode::from("text")),
+        ("text", JsonNode::from(NOTICE)),
+    ])
 }
 
 fn blocked_output_item() -> JsonNode {
@@ -182,7 +185,10 @@ impl Limits {
                 if let Some(parts) = message.get_mut("content").and_then(JsonNode::as_array_mut) {
                     parts.push(blocked_text_part());
                 } else {
-                    let text = message.get("content").and_then(JsonNode::as_str).unwrap_or("");
+                    let text = message
+                        .get("content")
+                        .and_then(JsonNode::as_str)
+                        .unwrap_or("");
                     let merged = format!("{text}{NOTICE}");
                     message.set_field("content", JsonNode::from(merged));
                 }
@@ -309,7 +315,10 @@ fn inspect(value: &JsonNode, guard: &AstGuard) -> bool {
         .any(|needle| s.contains(needle)),
         JsonNode::Array(items) => items.iter().all(|v| inspect(v, guard)),
         JsonNode::Object(fields) => fields.iter().all(|(key, v)| {
-            if matches!(key.to_ascii_lowercase().as_str(), "cmd" | "command" | "script") {
+            if matches!(
+                key.to_ascii_lowercase().as_str(),
+                "cmd" | "command" | "script"
+            ) {
                 let Some(script) = v.as_str() else {
                     return false;
                 };

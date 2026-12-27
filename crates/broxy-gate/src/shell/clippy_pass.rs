@@ -100,7 +100,11 @@ pub fn exec_wrapper(driver: OsString) -> ExitCode {
 }
 
 fn resolve_clippy_driver(root: &Path) -> Result<PathBuf> {
-    if let Ok(out) = checked(Command::new("rustc").current_dir(root).args(["--print", "sysroot"])) {
+    if let Ok(out) = checked(
+        Command::new("rustc")
+            .current_dir(root)
+            .args(["--print", "sysroot"]),
+    ) {
         let sysroot = String::from_utf8(out.stdout)?;
         let candidate = Path::new(sysroot.trim()).join("bin/clippy-driver");
         if candidate.is_file() {

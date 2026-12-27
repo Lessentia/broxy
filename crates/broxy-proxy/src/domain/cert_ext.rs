@@ -16,7 +16,8 @@ pub(crate) const KEY_USAGE_OID: &[u8] = &[85, 29, 15];
 pub(crate) const SKI_OID: &[u8] = &[85, 29, 14];
 pub(crate) const NAME_CONSTRAINTS_OID: &[u8] = &[85, 29, 30];
 
-const BASE36: &[u8; 36] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+mod labels;
+use labels::{alpha_tld, encode_base36_label};
 
 /// Parse and strictly validate `BasicConstraints ::= SEQUENCE { cA BOOLEAN DEFAULT FALSE, pathLenConstraint INTEGER OPTIONAL }`.
 pub(crate) fn validate_basic_constraints(ext_val: &[u8]) -> Result<bool, ProxyError> {
@@ -120,7 +121,9 @@ fn wrap_der_tlv(tag: u8, body: &[u8]) -> Vec<u8> {
 fn filter_non_dn_subtrees(mut seq: &[u8]) -> Vec<u8> {
     let mut kept = Vec::new();
     while !seq.is_empty() {
-        let Some((subtree, rest)) = expect_tag(seq, 0x30) else { break };
+        let Some((subtree, rest)) = expect_tag(seq, 0x30) else {
+            break;
+        };
         let raw_len = seq.len().saturating_sub(rest.len());
         if let Some((base_tag, _, _)) = read_der_tlv(subtree)
             && !base_tag.is_short(0xa4)
@@ -153,7 +156,9 @@ pub(crate) fn strip_directory_name_constraints(mut nc_inner: &[u8]) -> Option<Ve
 fn collect_subtrees(mut seq: &[u8]) -> (Vec<String>, Vec<&[u8]>) {
     let (mut dns, mut dn) = (Vec::new(), Vec::new());
     while !seq.is_empty() {
-        let Some((subtree, rest)) = expect_tag(seq, 0x30) else { break };
+        let Some((subtree, rest)) = expect_tag(seq, 0x30) else {
+            break;
+        };
         seq = rest;
         if let Some((dns_bytes, _)) = expect_tag(subtree, 0x82)
             && let Ok(text) = core::str::from_utf8(dns_bytes)
@@ -173,7 +178,11 @@ fn usable_probe_dns(host: &str) -> bool {
 }
 
 fn leaf_cn_for_host(host: &str) -> &str {
-    if host.len() <= 64 { host } else { "Broxy TLS endpoint" }
+    if host.len() <= 64 {
+        host
+    } else {
+        "Broxy TLS endpoint"
+    }
 }
 
 fn dns_matches_constraint(host: &str, constraint: &str) -> bool {
@@ -186,28 +195,6 @@ fn dns_matches_constraint(host: &str, constraint: &str) -> bool {
     } else {
         host == trimmed || host.ends_with(&format!(".{trimmed}"))
     }
-}
-
-fn encode_base36_label(mut idx: usize, len: usize) -> String {
-    let mut out = vec![b'a'; len];
-    for slot in out.iter_mut().rev() {
-        *slot = BASE36.get(idx % 36).copied().unwrap_or(b'a');
-        idx /= 36;
-    }
-    String::from_utf8(out).unwrap_or_else(|_| "a".into())
-}
-
-fn alpha_tld(mut n: usize) -> String {
-    let mut out = Vec::new();
-    for _ in 0..2 {
-        out.push(b'a' + u8::try_from(n % 26).unwrap_or(0));
-        n /= 26;
-    }
-    while n > 0 {
-        out.push(b'a' + u8::try_from(n % 26).unwrap_or(0));
-        n /= 26;
-    }
-    String::from_utf8(out).unwrap_or_else(|_| "aa".into())
 }
 
 fn probe_in_permitted(
@@ -229,13 +216,18 @@ fn probe_in_permitted(
             return Some(suffix.to_owned());
         }
         if suffix.is_empty() {
-            if let Some(host) = probe_without_permitted(excluded, extra_budget, require_long, dn_ok) {
+            if let Some(host) = probe_without_permitted(excluded, extra_budget, require_long, dn_ok)
+            {
                 return Some(host);
             }
             continue;
         }
         let max_label = 253usize.saturating_sub(suffix.len() + 1).min(63);
-        let min_label = if require_long { 65usize.saturating_sub(suffix.len() + 1).max(1) } else { 1 };
+        let min_label = if require_long {
+            65usize.saturating_sub(suffix.len() + 1).max(1)
+        } else {
+            1
+        };
         let mut budget = excluded.len() + extra_budget + 1;
         for len in min_label..=max_label {
             let space = 36usize
@@ -269,7 +261,11 @@ fn probe_without_permitted(
             && !excluded.iter().any(|ex| dns_matches_constraint(h, ex))
             && dn_ok(h)
     };
-    let prefix = if require_long { format!("{}.", "a".repeat(60)) } else { String::new() };
+    let prefix = if require_long {
+        format!("{}.", "a".repeat(60))
+    } else {
+        String::new()
+    };
     for tld in ["invalid", "test", "org", "net", "com", "local", "example"] {
         for base in [format!("{prefix}broxy.{tld}"), format!("{prefix}a.{tld}")] {
             if allowed(&base) {
@@ -303,8 +299,13 @@ pub(crate) fn probe_dns_from_name_constraints(nc_val: &[u8]) -> Option<String> {
     }
     let dn_ok = |host: &str| {
         let cn = leaf_cn_for_host(host);
-        (perm_dn.is_empty() || perm_dn.iter().any(|dn| dn_permitted_match(dn, cn).is_match()))
-            && excl_dn.iter().all(|dn| dn_excluded_match(dn, cn).is_clear())
+        (perm_dn.is_empty()
+            || perm_dn
+                .iter()
+                .any(|dn| dn_permitted_match(dn, cn).is_match()))
+            && excl_dn
+                .iter()
+                .all(|dn| dn_excluded_match(dn, cn).is_clear())
     };
     for dn in &perm_dn {
         if let Some((tag, val)) = single_rdn_cn_parts(dn)
@@ -325,7 +326,10 @@ pub(crate) fn probe_dns_from_name_constraints(nc_val: &[u8]) -> Option<String> {
     if short.is_some() {
         return short;
     }
-    if !perm_dn.iter().any(|dn| dn_permitted_match(dn, "Broxy TLS endpoint").is_match()) {
+    if !perm_dn
+        .iter()
+        .any(|dn| dn_permitted_match(dn, "Broxy TLS endpoint").is_match())
+    {
         return None;
     }
     if !perm_dns.is_empty() {

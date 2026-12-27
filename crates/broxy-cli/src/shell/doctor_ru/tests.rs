@@ -133,7 +133,8 @@ fn runtime_parity_refuses_query_on_authority_and_userinfo_without_leaking() -> U
 
     // 4. Foreign URL with userinfo + path + query + fragment (no explicit port): runtime `ParsedUpstream::parse`
     //    returns Err -> `InvalidUpstream` (REFUSED), display strips userinfo, path, query, and fragment.
-    let foreign_url = synthetic_secret_url("https", "api.openai.com", &synthetic_query_suffix("#frag"));
+    let foreign_url =
+        synthetic_secret_url("https", "api.openai.com", &synthetic_query_suffix("#frag"));
     let mut foreign_cfg = BroxyConfig::parse_toml("[compliance.ru_152fz]\nenabled = true\n")?;
     foreign_cfg.proxy.upstream = foreign_url;
     let foreign_report = evaluate_egress_route(&foreign_cfg, UpstreamOrigin::Explicit);

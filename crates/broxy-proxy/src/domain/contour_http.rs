@@ -72,7 +72,11 @@ struct RawSqlBody {
 /// Prevents SSRF / accidental plaintext rehydration toward public internet destinations (`P0-06`).
 #[must_use]
 pub const fn is_local_perimeter_ipv4([a, b, _, _]: [u8; 4]) -> bool {
-    a == 127 || a == 10 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168) || (a == 169 && b == 254)
+    a == 127
+        || a == 10
+        || (a == 172 && b >= 16 && b <= 31)
+        || (a == 192 && b == 168)
+        || (a == 169 && b == 254)
 }
 
 /// Pure IPv6 local-perimeter predicate (loopback `::1`, IPv4-mapped local, ULA `fc00::/7`, link-local `fe80::/10`).
@@ -83,7 +87,8 @@ pub const fn is_local_perimeter_ipv6([s0, s1, s2, s3, s4, s5, s6, s7]: [u16; 8])
         let [c, d] = s7.to_be_bytes();
         return is_local_perimeter_ipv4([a, b, c, d]);
     }
-    let loopback = s0 == 0 && s1 == 0 && s2 == 0 && s3 == 0 && s4 == 0 && s5 == 0 && s6 == 0 && s7 == 1;
+    let loopback =
+        s0 == 0 && s1 == 0 && s2 == 0 && s3 == 0 && s4 == 0 && s5 == 0 && s6 == 0 && s7 == 1;
     loopback || (s0 & 0xfe00) == 0xfc00 || (s0 & 0xffc0) == 0xfe80
 }
 

@@ -33,8 +33,8 @@ pub fn json_frame(text: &str, eof: bool) -> Result<JsonFrame, ProxyError> {
                 let trimmed = tail.get(1..).unwrap_or("").trim_start();
                 // The first array element says nothing about the roles of later
                 // elements. Inspect to its matching bracket even for a bad scalar.
-                let looks_json = tail.starts_with('[')
-                    || (trimmed.starts_with('"') && fragment.contains(':'));
+                let looks_json =
+                    tail.starts_with('[') || (trimmed.starts_with('"') && fragment.contains(':'));
                 let inspect = if looks_json {
                     // A syntax error can precede a protected field on a later
                     // line. Keep the original frame until its boundary or EOF.

@@ -62,11 +62,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             entity_equivalences: vec![
                 EntityEquivalence {
                     logical_id: "patient_1".to_string(),
-                    accepted_forms: vec!["@M1".to_string(), "env_c301".to_string(), "c1000000-0000-4000-8000-000000000101".to_string()],
+                    accepted_forms: vec![
+                        "@M1".to_string(),
+                        "env_c301".to_string(),
+                        "c1000000-0000-4000-8000-000000000101".to_string(),
+                    ],
                 },
                 EntityEquivalence {
                     logical_id: "patient_2".to_string(),
-                    accepted_forms: vec!["@M2".to_string(), "env_c302".to_string(), "c1000000-0000-4000-8000-000000000102".to_string()],
+                    accepted_forms: vec![
+                        "@M2".to_string(),
+                        "env_c302".to_string(),
+                        "c1000000-0000-4000-8000-000000000102".to_string(),
+                    ],
                 },
             ],
         },
@@ -143,8 +151,10 @@ fn build_cache_trap() -> Result<CacheTrapExport, Box<dyn std::error::Error>> {
         }
         append_prompts.push(cumulative.clone());
     }
-    let naive_m = compute_prefix_cache_metrics(&naive_prompts, TokenizationProfile::O200kCalibrated)?;
-    let append_m = compute_prefix_cache_metrics(&append_prompts, TokenizationProfile::O200kCalibrated)?;
+    let naive_m =
+        compute_prefix_cache_metrics(&naive_prompts, TokenizationProfile::O200kCalibrated)?;
+    let append_m =
+        compute_prefix_cache_metrics(&append_prompts, TokenizationProfile::O200kCalibrated)?;
     let naive_dict_only_prefix_bytes = naive_m.per_turn.iter().map(|s| s.byte_lcp).collect();
     let append_only_prefix_bytes = append_m.per_turn.iter().map(|s| s.byte_lcp).collect();
     Ok(CacheTrapExport {

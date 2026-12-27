@@ -180,7 +180,8 @@ impl WindowParity {
             && obs_cz == exp.child_zero_failed
             && obs.is_none_or(|day| {
                 exp.permits_spawned_processing(day)
-                    && day.by_trigger
+                    && day
+                        .by_trigger
                         .iter()
                         .all(|(&trigger, &n)| exp.permits(trigger, u128::from(n)))
             });
@@ -233,8 +234,7 @@ fn build_metrics(parity: WindowParity, exact: ExactRecovery) -> RecoveryMetrics 
         cz.write_total(RecoveryWrite::ReaderClosed) + cz.write_total(RecoveryWrite::WriteFault);
     RecoveryMetrics {
         unattributed_events: fit_u64(parity.unattributed).unwrap_or(u64::MAX),
-        child_zero_unattributed_events: fit_u64(parity.child_zero_unattributed)
-            .unwrap_or(u64::MAX),
+        child_zero_unattributed_events: fit_u64(parity.child_zero_unattributed).unwrap_or(u64::MAX),
         safe_summary_prepared: fit_u64(all.artifact_total(RecoveryArtifact::SafeSummary)),
         safe_summary_written: fit_u64(
             all.cell(RecoveryArtifact::SafeSummary, RecoveryWrite::Written),
@@ -260,7 +260,9 @@ fn build_metrics(parity: WindowParity, exact: ExactRecovery) -> RecoveryMetrics 
         child_zero_safe_summary_written: fit_u64(
             cz.cell(RecoveryArtifact::SafeSummary, RecoveryWrite::Written),
         ),
-        child_zero_safe_summary_write_lost: fit_u64(cz.artifact_lost(RecoveryArtifact::SafeSummary)),
+        child_zero_safe_summary_write_lost: fit_u64(
+            cz.artifact_lost(RecoveryArtifact::SafeSummary),
+        ),
         child_zero_log_ref_prepared: fit_u64(cz.artifact_total(RecoveryArtifact::LogRef)),
         child_zero_log_ref_written: fit_u64(
             cz.cell(RecoveryArtifact::LogRef, RecoveryWrite::Written),

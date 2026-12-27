@@ -34,10 +34,12 @@ impl RunnerConfig {
         let chaos_samples = parse_env("BROXY_ADV_CHAOS", 512_usize)?;
         let replay_case = match env::var("BROXY_ADV_CASE") {
             Ok(raw) => {
-                let parsed = raw.parse::<u128>().map_err(|e| AdversaryError::InvalidEnvVar {
-                    name: "BROXY_ADV_CASE",
-                    detail: e.to_string(),
-                })?;
+                let parsed = raw
+                    .parse::<u128>()
+                    .map_err(|e| AdversaryError::InvalidEnvVar {
+                        name: "BROXY_ADV_CASE",
+                        detail: e.to_string(),
+                    })?;
                 Some(CaseId::try_new(parsed)?)
             }
             Err(env::VarError::NotPresent) => None,
@@ -160,7 +162,9 @@ pub fn format_summary_table(report: &MatrixSuiteReport) -> String {
     ));
     out.push_str(&format!(
         "Dual-Boundary Invariant: cases={} | disk_leaks={} | wire_leaks={}\n",
-        report.dual_boundary_cases, report.dual_boundary_disk_leaks, report.dual_boundary_wire_leaks
+        report.dual_boundary_cases,
+        report.dual_boundary_disk_leaks,
+        report.dual_boundary_wire_leaks
     ));
     let c = &report.control_experiment;
     out.push_str(&format!(

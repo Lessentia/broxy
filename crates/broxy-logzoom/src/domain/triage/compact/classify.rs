@@ -80,15 +80,24 @@ pub(super) fn classify_progress(raw: &str) -> Option<ParsedProgress> {
     }
     let trimmed = line.trim_start_matches(' ');
     if let Some(kind) = classify_cargo_or_rust(trimmed) {
-        return Some(ParsedProgress { kind, duration_ns: None });
+        return Some(ParsedProgress {
+            kind,
+            duration_ns: None,
+        });
     }
     if let Some(parsed) = classify_go_pkg_ok(trimmed) {
         return Some(parsed);
     }
     if let Some(kind) = classify_pytest(trimmed) {
-        return Some(ParsedProgress { kind, duration_ns: None });
+        return Some(ParsedProgress {
+            kind,
+            duration_ns: None,
+        });
     }
-    classify_js_test_pass(trimmed).map(|kind| ParsedProgress { kind, duration_ns: None })
+    classify_js_test_pass(trimmed).map(|kind| ParsedProgress {
+        kind,
+        duration_ns: None,
+    })
 }
 
 fn classify_cargo_or_rust(trimmed: &str) -> Option<ProgressKind> {
@@ -140,7 +149,10 @@ fn classify_go_pkg_ok(trimmed: &str) -> Option<ParsedProgress> {
         return None;
     }
     if time == "(cached)" {
-        return Some(ParsedProgress { kind: ProgressKind::GoPkgOk, duration_ns: None });
+        return Some(ParsedProgress {
+            kind: ProgressKind::GoPkgOk,
+            duration_ns: None,
+        });
     }
     let duration_ns = parse_decimal_scaled(time.strip_suffix('s')?, DurationUnit::Sec)?;
     Some(ParsedProgress {
@@ -190,31 +202,51 @@ fn classify_js_test_pass(trimmed: &str) -> Option<ProgressKind> {
         return None;
     }
     const SUFFIXES: &[&str] = &[
-        ".test.ts", ".test.tsx", ".test.js", ".test.jsx", ".test.mjs", ".test.cjs",
-        ".spec.ts", ".spec.tsx", ".spec.js", ".spec.jsx", ".spec.mjs", ".spec.cjs",
+        ".test.ts",
+        ".test.tsx",
+        ".test.js",
+        ".test.jsx",
+        ".test.mjs",
+        ".test.cjs",
+        ".spec.ts",
+        ".spec.tsx",
+        ".spec.js",
+        ".spec.jsx",
+        ".spec.mjs",
+        ".spec.cjs",
     ];
-    SUFFIXES.iter().any(|ext| path.ends_with(ext)).then_some(ProgressKind::JsTestPass)
+    SUFFIXES
+        .iter()
+        .any(|ext| path.ends_with(ext))
+        .then_some(ProgressKind::JsTestPass)
 }
 
 fn is_safe_go_test_name(name: &str) -> bool {
     !name.is_empty()
         && !name.contains("..")
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'/' | b'.'))
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'/' | b'.'))
 }
 
 fn is_safe_go_pkg_path(pkg: &str) -> bool {
-    is_safe_rel_path(pkg) && (pkg.contains('/') || pkg.contains('.') || pkg == "command-line-arguments")
+    is_safe_rel_path(pkg)
+        && (pkg.contains('/') || pkg.contains('.') || pkg == "command-line-arguments")
 }
 
 fn is_safe_rel_path(path: &str) -> bool {
     !path.is_empty()
         && !path.starts_with('/')
         && !path.contains("..")
-        && path.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'/' | b'.'))
+        && path
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'/' | b'.'))
 }
 
 fn is_safe_pytest_node(node: &str) -> bool {
     !node.is_empty()
         && !node.contains("..")
-        && node.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b':' | b'.'))
+        && node
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b':' | b'.'))
 }

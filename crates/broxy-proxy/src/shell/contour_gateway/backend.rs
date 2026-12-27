@@ -31,7 +31,9 @@ pub(super) fn resolve_and_verify_local_perimeter(
         .map_err(|e| ProxyError::InvalidUpstream(format!("resolve local sink host: {e}")))?
         .collect();
     let Some(&first) = addrs.first() else {
-        return Err(ProxyError::InvalidUpstream("upstream host resolved to no addresses".into()));
+        return Err(ProxyError::InvalidUpstream(
+            "upstream host resolved to no addresses".into(),
+        ));
     };
     if !addrs.iter().all(|a| is_local_perimeter_addr(*a)) {
         return Err(ProxyError::InvalidHttp(
@@ -44,7 +46,10 @@ pub(super) fn resolve_and_verify_local_perimeter(
 
 pub(super) fn check_caller_bearer(req: &HttpRequest, expected: &ContourToken) -> bool {
     header_value(&req.headers, "authorization")
-        .and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")))
+        .and_then(|v| {
+            v.strip_prefix("Bearer ")
+                .or_else(|| v.strip_prefix("bearer "))
+        })
         .and_then(|raw| ContourToken::parse(raw).ok())
         .is_some_and(|tok| tok.ct_eq(expected))
 }
@@ -81,7 +86,10 @@ pub(super) fn write_ok(
 #[derive(Clone)]
 pub enum ContourBackend {
     InProcess(RuGuardClient),
-    DaemonIpc { socket: PathBuf, token: ContourToken },
+    DaemonIpc {
+        socket: PathBuf,
+        token: ContourToken,
+    },
 }
 
 impl ContourBackend {
@@ -122,7 +130,11 @@ impl ContourBackend {
         }
     }
 
-    pub(super) fn rehydrate_for_sink(&self, text: &str, sink: &SinkId) -> Result<String, ProxyError> {
+    pub(super) fn rehydrate_for_sink(
+        &self,
+        text: &str,
+        sink: &SinkId,
+    ) -> Result<String, ProxyError> {
         match self {
             Self::InProcess(c) => c.rehydrate_for_sink(text.to_owned(), sink.clone()),
             Self::DaemonIpc { socket, token } => send_contour_rpc(

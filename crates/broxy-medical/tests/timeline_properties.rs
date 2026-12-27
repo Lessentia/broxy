@@ -8,8 +8,9 @@ use broxy_medical::{
 use proptest::prelude::*;
 
 fn valid_date_strategy() -> impl Strategy<Value = ClinicalDate> {
-    (1900i32..=2199, 1u8..=12, 1u8..=28)
-        .prop_filter_map("valid calendar date", |(y, m, d)| ClinicalDate::new(y, m, d).ok())
+    (1900i32..=2199, 1u8..=12, 1u8..=28).prop_filter_map("valid calendar date", |(y, m, d)| {
+        ClinicalDate::new(y, m, d).ok()
+    })
 }
 
 proptest! {

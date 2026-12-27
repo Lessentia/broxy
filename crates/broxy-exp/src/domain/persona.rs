@@ -297,7 +297,10 @@ impl PersonaScrubber {
             ) => {
                 let (banded, sample_band) = band_large_numbers(text);
                 let decision = match sample_band {
-                    Some(band) => NumericDecision::BandedForTaxThreshold { trigger_keyword, band },
+                    Some(band) => NumericDecision::BandedForTaxThreshold {
+                        trigger_keyword,
+                        band,
+                    },
                     None => NumericDecision::PreservedForTaxThreshold { trigger_keyword },
                 };
                 (banded, decision)

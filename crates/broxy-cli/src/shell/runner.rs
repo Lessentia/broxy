@@ -24,8 +24,8 @@ mod redact;
 use ipc::{run_ipc, run_log_facts, run_log_grep};
 pub(super) use policy::{load_config, user_config_policy_path};
 use precision::{run_diff, run_eq, run_project, run_validate, run_verify_file};
-pub(super) use redact::{local_redact, local_redact_mixed};
 use redact::run_scan;
+pub(super) use redact::{local_redact, local_redact_mixed};
 
 const MAX_TEXT_INPUT_BYTES: usize = 16 * 1024 * 1024;
 
@@ -92,7 +92,8 @@ fn dispatch(terminal: &mut dyn Terminal, cmd: Command) -> Result<ExitCode, Strin
         ),
         Command::AstCheck { command } => run_ast_check(terminal, &command),
         Command::Handoff => {
-            let input = read_bounded(io::stdin(), 256 * 1024).map_err(|_| "handoff input unavailable or too large")?;
+            let input = read_bounded(io::stdin(), 256 * 1024)
+                .map_err(|_| "handoff input unavailable or too large")?;
             super::efficiency::local_input(terminal, input.len());
             let output = crate::domain::handoff::project(&input)?;
             terminal.out_line(format_args!("{output}"));
@@ -125,7 +126,11 @@ fn dispatch(terminal: &mut dyn Terminal, cmd: Command) -> Result<ExitCode, Strin
             path_b,
             summary,
         } => run_diff(terminal, &path_a, &path_b, summary),
-        Command::Reconcile { before, after, spec } => reconcile::run(terminal, &before, &after, &spec),
+        Command::Reconcile {
+            before,
+            after,
+            spec,
+        } => reconcile::run(terminal, &before, &after, &spec),
         Command::Validate { format, path } => run_validate(terminal, &format, path.as_deref()),
         Command::Snapshot { path, store } => {
             transactions::validate(std::slice::from_ref(&path))?;
@@ -208,7 +213,9 @@ fn compiled_features_label() -> &'static str {
     }
 }
 
-pub(super) fn session_daemon(cfg: &crate::domain::config::BroxyConfig) -> Result<SessionDaemon, String> {
+pub(super) fn session_daemon(
+    cfg: &crate::domain::config::BroxyConfig,
+) -> Result<SessionDaemon, String> {
     let vault_cfg = VaultConfig {
         ttl_ms: cfg.vault.ttl_seconds.saturating_mul(1000),
         max_entries: cfg.vault.max_entries,
@@ -230,8 +237,15 @@ fn run_guarded_command(
     output: OutputMode,
     command: Invocation,
 ) -> Result<ExitCode, String> {
-    let result =
-        super::guarded::run(terminal, config_path, socket, snapshots, store, output, command);
+    let result = super::guarded::run(
+        terminal,
+        config_path,
+        socket,
+        snapshots,
+        store,
+        output,
+        command,
+    );
     // Always consume and zeroize any buffered raw candidate before returning.
     let (raw_candidate, daemon_socket) = {
         let rec = terminal.recovery();
@@ -266,7 +280,10 @@ fn run_ast_check(terminal: &mut dyn Terminal, command: &Invocation) -> Result<Ex
                 if crate::shell::io::agent_mode() {
                     terminal.out_line(format_args!("BLOCK [{:?}]: {}", v.kind, v.reason));
                 } else {
-                    terminal.out_line(format_args!("BLOCK [{:?}]: {} | {}", v.kind, v.reason, v.snippet));
+                    terminal.out_line(format_args!(
+                        "BLOCK [{:?}]: {} | {}",
+                        v.kind, v.reason, v.snippet
+                    ));
                 }
             }
             Ok(ExitCode::from(2))

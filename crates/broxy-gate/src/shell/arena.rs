@@ -56,7 +56,11 @@ fn proc_mem_available_bytes() -> u64 {
 }
 
 fn df_avail_bytes(path: &Path) -> u64 {
-    let Ok(out) = Command::new("df").args(["-B1", "--output=avail"]).arg(path).output() else {
+    let Ok(out) = Command::new("df")
+        .args(["-B1", "--output=avail"])
+        .arg(path)
+        .output()
+    else {
         return 0;
     };
     if !out.status.success() {

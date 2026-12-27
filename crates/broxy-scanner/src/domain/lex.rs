@@ -13,9 +13,9 @@ use Letters::{Alnum, Github, Slack, Upper, Url};
 use Rule::{Auth, Key, Run};
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder, AhoCorasickKind};
 use broxy_vault::RefKind;
+use field::is_cjk;
 pub(super) use field::is_code_receiver;
 use grammar::{Letters, MANY, RULES, Rule};
-use regex_automata::util::look::{Look, LookMatcher};
 use std::ops::Range;
 pub(super) use structured::Ends;
 use structured::structured;
@@ -30,10 +30,17 @@ pub(super) enum Space {
     Json,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum FieldKind { Normal, Short, Auth }
+pub(super) enum FieldKind {
+    Normal,
+    Short,
+    Auth,
+}
 impl FieldKind {
     pub(super) const fn min_len(self) -> u8 {
-        match self { Self::Normal | Self::Auth => 8, Self::Short => 1 }
+        match self {
+            Self::Normal | Self::Auth => 8,
+            Self::Short => 1,
+        }
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,7 +100,13 @@ pub(super) struct Lexeme {
     pub checkpoint: Option<(usize, Lead)>,
 }
 impl Lexeme {
-    fn value(context: usize, range: Range<usize>, kind: RefKind, token: Token, accepted: bool) -> Self {
+    fn value(
+        context: usize,
+        range: Range<usize>,
+        kind: RefKind,
+        token: Token,
+        accepted: bool,
+    ) -> Self {
         Self {
             body_start: Some(range.start),
             missing: 0,
@@ -211,11 +224,15 @@ impl Rules {
                 Auth if field::scheme_metadata(text, m.start(), m.end()) => None,
                 Auth => Lead::Auth.read(text, m.start(), m.end(), handles, &mut ends),
                 Rule::Uri => uri(text, m.start(), m.end(), handles, &mut ends),
-                Rule::Run(..) | Rule::Jwt | Rule::Sendgrid if text[m.start()..m.end()] == **literal => {
-                    structured(*rule, text, m.start(), m.end(), handles, &mut ends).map(|mut hit| {
-                        hit.body_start = None;
-                        hit
-                    })
+                Rule::Run(..) | Rule::Jwt | Rule::Sendgrid
+                    if text[m.start()..m.end()] == **literal =>
+                {
+                    structured(*rule, text, m.start(), m.end(), handles, &mut ends).map(
+                        |mut hit| {
+                            hit.body_start = None;
+                            hit
+                        },
+                    )
                 }
                 Rule::Run(..) | Rule::Jwt | Rule::Sendgrid => None,
             };
@@ -265,66 +282,9 @@ impl Rules {
     }
 }
 
-/// The first scalar of a retained window has the same word boundary as in the input.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::domain) enum Left {
-    Boundary,
-    AsciiWord,
-    AsciiLower,
-    Underscore,
-    UnicodeWord,
-    UnicodeCjk,
-    Punctuation(u8),
-}
-
-impl Left {
-    pub fn word(self) -> bool {
-        matches!(
-            self,
-            Self::AsciiWord | Self::AsciiLower | Self::Underscore | Self::UnicodeWord | Self::UnicodeCjk
-        )
-    }
-
-    pub fn ascii_word(self) -> bool {
-        matches!(self, Self::AsciiWord | Self::AsciiLower | Self::Underscore)
-    }
-
-    pub fn before(self, text: &str, start: usize) -> Self {
-        if start == 0 {
-            self
-        } else {
-            Self::after(&text[..start])
-        }
-    }
-    pub fn after(text: &str) -> Self {
-        match text.as_bytes().last().copied() {
-            Some(b @ (b'+' | b'-' | b'/' | b'.' | b'=')) => Self::Punctuation(b),
-            Some(b'_') => Self::Underscore,
-            Some(b'a'..=b'z') => Self::AsciiLower,
-            _ if !boundary(text, text.len()) => Self::Boundary,
-            Some(b) if b.is_ascii() => Self::AsciiWord,
-            _ if text.chars().next_back().is_some_and(is_cjk) => Self::UnicodeCjk,
-            _ => Self::UnicodeWord,
-        }
-    }
-}
-
-use field::is_cjk;
-
-fn boundary(text: &str, pos: usize) -> bool {
-    let bytes = text.as_bytes();
-    let before = pos
-        .checked_sub(1)
-        .and_then(|i| bytes.get(i))
-        .copied()
-        .unwrap_or(0);
-    let after = bytes.get(pos).copied().unwrap_or(0);
-    if before.is_ascii() && after.is_ascii() {
-        let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
-        return word(before) != word(after);
-    }
-    LookMatcher::new().matches(Look::WordUnicode, bytes, pos)
-}
+mod boundary;
+pub(super) use boundary::Left;
+use boundary::boundary;
 
 /// '=' between a field and its value is public. Padding on either end of that
 /// decision stays with its encoding. A field name can itself supply entropy evidence.
@@ -340,7 +300,8 @@ pub(super) fn assignment_parts(token: &[u8]) -> impl Iterator<Item = Range<usize
 }
 
 pub(super) fn is_field_name(key: &[u8]) -> bool {
-    key.first().is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+    key.first()
+        .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
         && key
             .iter()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))

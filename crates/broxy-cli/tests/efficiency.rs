@@ -662,7 +662,16 @@ fn streaming_abort_is_distinct_from_child_signal_and_empty_scan() -> Result {
     // A short-lived cat can exit (or receive SIGPIPE) before the refusal.
     // Keep the direct child alive so this specifically measures a stop request.
     let refused = cli(dir)
-        .args(["run", "--raw", "--stdin", "--exec", "--", "sh", "-c", "cat; exec sleep 5"])
+        .args([
+            "run",
+            "--raw",
+            "--stdin",
+            "--exec",
+            "--",
+            "sh",
+            "-c",
+            "cat; exec sleep 5",
+        ])
         .stdin(fs::File::open(&bytes)?)
         .output()?;
     assert_eq!(refused.status.code(), Some(2));

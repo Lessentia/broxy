@@ -60,8 +60,8 @@ fn query_gate2_v1_with_limits(
     wire.push(b'\n');
 
     let _ = remaining_until(deadline, "gate2")?;
-    let mut stream = UnixStream::connect(socket)
-        .map_err(|e| ProxyError::Io(format!("gate2 connect: {e}")))?;
+    let mut stream =
+        UnixStream::connect(socket).map_err(|e| ProxyError::Io(format!("gate2 connect: {e}")))?;
     // Authenticate connected peer UID via kernel SO_PEERCRED before writing a single byte.
     verify_owner_peer_credentials(&stream, "gate2")?;
 

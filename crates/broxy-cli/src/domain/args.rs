@@ -10,28 +10,17 @@ use std::{
 
 mod command;
 mod log;
-pub use log::LogFactsArgs;
 pub use command::{
     CaAction, CheckArgs, CheckFormat, CheckSource, Command, ContourArgs, Execution, InstallArgs,
     Level, Operation, OutputMode, ProxyArgs, Store,
 };
-use command::{
-    RawContourOpts, RawProxyOpts, parse_check, parse_contour, parse_proxy, parse_range, parse_scan,
-};
+use command::{RawContourOpts, RawProxyOpts, parse_check, parse_contour, parse_proxy, parse_scan};
+pub use log::LogFactsArgs;
 mod syntax;
+mod values;
 pub use syntax::GRAMMAR;
 use syntax::{Syntax, option_error};
-
-fn text(value: &OsStr) -> Result<String, String> {
-    value
-        .to_str()
-        .map(str::to_owned)
-        .ok_or_else(|| "expected UTF-8 text".into())
-}
-
-fn help(word: &OsStr) -> bool {
-    word == "--help" || word == "-h"
-}
+use values::{help, parse_range, text};
 
 pub fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Command, String> {
     let Some(first) = args.next() else {
@@ -261,7 +250,10 @@ impl Options {
         let socket = self.path("--socket");
         let config_path = self.path("--config");
         let store = self.store()?;
-        if matches!(spec.name, "log slice" | "log grep" | "log facts" | "log triage") {
+        if matches!(
+            spec.name,
+            "log slice" | "log grep" | "log facts" | "log triage"
+        ) {
             return self
                 .log_command(spec.name, socket, &words)?
                 .ok_or_else(|| format!("usage: {spec}"));
@@ -275,11 +267,26 @@ impl Options {
             ("--help", []) => Command::Help(None),
             ("session", []) => Command::Session(config_path),
             ("proxy", []) => parse_proxy(RawProxyOpts {
-                config_path, socket, listen: self.string("--listen")?,
-                upstream: self.string("--upstream")?, profile: self.string("--profile")?,
-                session_scope: self.string("--session-scope")?.map(broxy_vault::Zeroizing::new),
+                config_path,
+                socket,
+                listen: self.string("--listen")?,
+                upstream: self.string("--upstream")?,
+                profile: self.string("--profile")?,
+                session_scope: self
+                    .string("--session-scope")?
+                    .map(broxy_vault::Zeroizing::new),
             })?,
-            ("contour serve", []) => parse_contour(RawContourOpts { config_path, socket, listen: self.string("--listen")?, upstream: self.string("--upstream")?, sink: self.string("--sink")?, mode: self.string("--mode")?, max_rows: self.string("--max-rows")?, dict_path: self.path("--dict"), clinical: self.0.contains_key("--clinical") })?,
+            ("contour serve", []) => parse_contour(RawContourOpts {
+                config_path,
+                socket,
+                listen: self.string("--listen")?,
+                upstream: self.string("--upstream")?,
+                sink: self.string("--sink")?,
+                mode: self.string("--mode")?,
+                max_rows: self.string("--max-rows")?,
+                dict_path: self.path("--dict"),
+                clinical: self.0.contains_key("--clinical"),
+            })?,
             ("run", _) => return self.run(config_path, socket, store, words),
             ("ast check", _) => Command::AstCheck {
                 command: self.invocation(words)?,

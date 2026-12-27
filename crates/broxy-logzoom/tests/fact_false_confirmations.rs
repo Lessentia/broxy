@@ -18,7 +18,12 @@ fn store_with(text: &str, jumps: Vec<(usize, usize)>, omitted: usize) -> Result<
         truncated: !jumps.is_empty(),
     };
     let map = LineMap::new(jumps, text.lines().count())?;
-    capture.report_partial(map, omitted, Some((&mut store, handle, 0)), ReportMode::Plain);
+    capture.report_partial(
+        map,
+        omitted,
+        Some((&mut store, handle, 0)),
+        ReportMode::Plain,
+    );
     Ok(store)
 }
 
@@ -32,7 +37,14 @@ fn query_with_ctx(key: &str, fields: &[&str], context: Option<usize>) -> Result<
         Some(n) => Some(Context::try_from(n)?),
         None => None,
     };
-    Ok(FactQuery::try_new(fk, parsed_fields, None, None, ctx, None)?)
+    Ok(FactQuery::try_new(
+        fk,
+        parsed_fields,
+        None,
+        None,
+        ctx,
+        None,
+    )?)
 }
 
 fn run_both(store: &mut LogStore, q: &FactQuery) -> Result<RawSlice> {
@@ -1117,10 +1129,7 @@ fn empirical_false_confirmation_matrix_proves_over_10x_reduction_without_recall_
         let mut store = store_with(case.log, vec![], 0)?;
         let q = query_with_ctx(case.key, case.fields, case.context)?;
         let page = run_both(&mut store, &q)?;
-        let all_req = case
-            .required_snippets
-            .iter()
-            .all(|s| page.text.contains(s));
+        let all_req = case.required_snippets.iter().all(|s| page.text.contains(s));
         let no_forb = case
             .forbidden_snippets
             .iter()
@@ -1173,7 +1182,10 @@ fn multiline_json_duplicate_and_tricky_field_coordinates_are_exact() -> Result {
     );
     let mut store = store_with(dup_conflict, vec![], 0)?;
     let page = run_both(&mut store, &query_with_ctx("01", &["amount"], None)?)?;
-    println!("COORD conflict out={:?} note={:?}", page.text, page.truncation_notice);
+    println!(
+        "COORD conflict out={:?} note={:?}",
+        page.text, page.truncation_notice
+    );
     assert!(
         page.text.contains("amount=100 (@3)") && page.text.contains("amount=420 (@4)"),
         "expected distinct @3 and @4: {:?}",
@@ -1285,7 +1297,9 @@ fn documents_measured_irreducible_false_confirmation_floor() -> Result {
     let p3 = run_both(&mut s3, &query_with_ctx("01", &["amount"], None)?)?;
     assert!(p3.text.contains("amount=420 (@2)"));
 
-    println!("IRREDUCIBLE_FLOOR documented=3 (domain_id_collision, ctx0_missing_opener, omitted_header)");
+    println!(
+        "IRREDUCIBLE_FLOOR documented=3 (domain_id_collision, ctx0_missing_opener, omitted_header)"
+    );
     Ok(())
 }
 
@@ -1293,7 +1307,11 @@ fn documents_measured_irreducible_false_confirmation_floor() -> Result {
 fn closed_trailing_json_seals_record_even_in_key_only_mode() -> Result {
     let mut store = store_with("proof 01 {\"id\":\"02\"}\n  amount=420\n", vec![], 0)?;
     let page = run_both(&mut store, &query_with_ctx("01", &[], None)?)?;
-    assert!(page.text.contains("proof 01 {\"id\":\"02\"}"), "{:?}", page.text);
+    assert!(
+        page.text.contains("proof 01 {\"id\":\"02\"}"),
+        "{:?}",
+        page.text
+    );
     assert!(!page.text.contains("amount=420"), "{:?}", page.text);
     assert_eq!(page.truncation_notice, None);
     Ok(())

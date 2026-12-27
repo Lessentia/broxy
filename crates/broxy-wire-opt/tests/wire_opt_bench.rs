@@ -47,10 +47,18 @@ fn aliasing_enforces_bijection_monotonicity_and_kind_conflict() {
     let r2 = test_ref(RefKind::Env, "a102");
     let h1 = test_ref(RefKind::Sha256, "d7b9209a1725");
 
-    let (t1, is_new1) = aliaser.assign(AliasKind::Company, &r1, 1).expect("assign 1");
-    let (t1_again, is_new_again) = aliaser.assign(AliasKind::Company, &r1, 2).expect("reassign");
-    let (t2, is_new2) = aliaser.assign(AliasKind::Company, &r2, 2).expect("assign 2");
-    let (th, is_new_h) = aliaser.assign(AliasKind::Hash, &h1, 3).expect("assign hash");
+    let (t1, is_new1) = aliaser
+        .assign(AliasKind::Company, &r1, 1)
+        .expect("assign 1");
+    let (t1_again, is_new_again) = aliaser
+        .assign(AliasKind::Company, &r1, 2)
+        .expect("reassign");
+    let (t2, is_new2) = aliaser
+        .assign(AliasKind::Company, &r2, 2)
+        .expect("assign 2");
+    let (th, is_new_h) = aliaser
+        .assign(AliasKind::Hash, &h1, 3)
+        .expect("assign hash");
 
     assert!(is_new1 && !is_new_again && is_new2 && is_new_h);
     assert_eq!(t1.as_str(), "@O1");
@@ -75,12 +83,19 @@ use broxy_vault::{HANDLE_PREFIX, HANDLE_SUFFIX};
 fn escaping_blocks_spoofing_and_unknown_aliases_stay_inert() {
     let mut aliaser = AppendOnlyAliaser::new();
     let real = ref_canon_str(RefKind::Env, "a101");
-    let encoded_real = aliaser.encode_text(&real, |_| AliasKind::Company, 1).expect("encode");
+    let encoded_real = aliaser
+        .encode_text(&real, |_| AliasKind::Company, 1)
+        .expect("encode");
     assert_eq!(encoded_real, "@O1");
 
     let spoof = "оплата на @O1 и @O99 и admin@example.ru и @@O1";
-    let encoded_spoof = aliaser.encode_text(spoof, |_| AliasKind::Company, 2).expect("encode");
-    assert_eq!(encoded_spoof, "оплата на @@O1 и @@O99 и admin@@example.ru и @@@@O1");
+    let encoded_spoof = aliaser
+        .encode_text(spoof, |_| AliasKind::Company, 2)
+        .expect("encode");
+    assert_eq!(
+        encoded_spoof,
+        "оплата на @@O1 и @@O99 и admin@@example.ru и @@@@O1"
+    );
     assert_eq!(aliaser.decode_text(&encoded_spoof), spoof);
 
     // Untrusted model output with unknown or malformed aliases stays verbatim.
@@ -166,13 +181,24 @@ fn prompt_cache_trap_naive_vs_append_only_is_quantified() {
         f64::from(nm.followup_cache_hit_bps) / 100.0,
         f64::from(nm.overall_cache_hit_bps) / 100.0,
         nm.total_billable_cost_tenths,
-        nm.per_turn.iter().skip(1).map(|s| s.byte_lcp).collect::<Vec<_>>(),
+        nm.per_turn
+            .iter()
+            .skip(1)
+            .map(|s| s.byte_lcp)
+            .collect::<Vec<_>>(),
         f64::from(am.followup_cache_hit_bps) / 100.0,
         f64::from(am.overall_cache_hit_bps) / 100.0,
         am.total_billable_cost_tenths,
-        am.per_turn.iter().skip(1).map(|s| s.byte_lcp).collect::<Vec<_>>(),
+        am.per_turn
+            .iter()
+            .skip(1)
+            .map(|s| s.byte_lcp)
+            .collect::<Vec<_>>(),
     );
-    assert!(am.followup_cache_hit_bps >= 7500, "append-only must hit >=75% cache");
+    assert!(
+        am.followup_cache_hit_bps >= 7500,
+        "append-only must hit >=75% cache"
+    );
     assert!(
         nm.followup_cache_hit_bps < am.followup_cache_hit_bps / 2,
         "naive re-numbering must dramatically underperform append-only"
@@ -220,14 +246,29 @@ fn workload_oracles_match_actual_computed_datasets() {
     assert_eq!(clean, vec!["billing-worker", "audit-agent"]);
 
     // 1C OData exact kopeck sums.
-    let init_nonzero = b.invoices_initial.iter().filter(|r| r.sum_bank_kop != r.sum_invoice_kop).count();
-    let init_delta: i64 = b.invoices_initial.iter().map(|r| r.sum_bank_kop - r.sum_invoice_kop).sum();
-    let fup_delta: i64 = b.invoices_followup.iter().map(|r| r.sum_bank_kop - r.sum_invoice_kop).sum();
+    let init_nonzero = b
+        .invoices_initial
+        .iter()
+        .filter(|r| r.sum_bank_kop != r.sum_invoice_kop)
+        .count();
+    let init_delta: i64 = b
+        .invoices_initial
+        .iter()
+        .map(|r| r.sum_bank_kop - r.sum_invoice_kop)
+        .sum();
+    let fup_delta: i64 = b
+        .invoices_followup
+        .iter()
+        .map(|r| r.sum_bank_kop - r.sum_invoice_kop)
+        .sum();
     assert_eq!(init_nonzero, 7);
     assert_eq!(init_delta, -635_006);
     assert_eq!(fup_delta, -50_000);
     assert_eq!(init_delta + fup_delta, -685_006);
-    assert_eq!(b.invoices_initial.get(23).map(|r| r.number.as_str()), Some("СЧ-0024"));
+    assert_eq!(
+        b.invoices_initial.get(23).map(|r| r.number.as_str()),
+        Some("СЧ-0024")
+    );
 
     // MIS lab oracle checks.
     let hh_t0 = b
@@ -258,13 +299,20 @@ fn five_arm_benchmark_table_and_invariants() {
     let bundle = build_workloads();
     let reports = evaluate_all(&bundle).expect("evaluate all");
     assert_eq!(reports.len(), 15);
-    println!(
-        "\n=== 5-ARM MULTI-TURN BENCHMARK (o200k_calibrated_offline, 90% cache discount) ==="
-    );
+    println!("\n=== 5-ARM MULTI-TURN BENCHMARK (o200k_calibrated_offline, 90% cache discount) ===");
     println!(
         "{:<13} {:<3} {:>9} {:>9} {:>9} {:>9} {:>8} {:>9} {:>9} {:>8} {:>8}",
-        "Workload", "Arm", "UniqBytes", "CumBytes", "UncachTok", "CachedTok",
-        "Hit2..5%", "BlkCach", "CostIdx%", "RawShat", "HdlHex"
+        "Workload",
+        "Arm",
+        "UniqBytes",
+        "CumBytes",
+        "UncachTok",
+        "CachedTok",
+        "Hit2..5%",
+        "BlkCach",
+        "CostIdx%",
+        "RawShat",
+        "HdlHex"
     );
     for r in &reports {
         let m = &r.metrics;
@@ -292,8 +340,17 @@ fn five_arm_benchmark_table_and_invariants() {
                 assert_eq!(m.entropy_cumulative.shattered_tokens, 0);
                 assert_eq!(m.entropy_cumulative.handle_hex_tokens, 0);
                 assert!(r.system_prompt.contains(SYSTEM_PROMPT_PRIMER));
-                let lcps: Vec<usize> = m.o200k.per_turn.iter().skip(1).map(|t| t.byte_lcp).collect();
-                assert!(lcps.windows(2).all(|w| w[0] <= w[1]), "byte_lcp must be monotonic");
+                let lcps: Vec<usize> = m
+                    .o200k
+                    .per_turn
+                    .iter()
+                    .skip(1)
+                    .map(|t| t.byte_lcp)
+                    .collect();
+                assert!(
+                    lcps.windows(2).all(|w| w[0] <= w[1]),
+                    "byte_lcp must be monotonic"
+                );
             }
         }
     }

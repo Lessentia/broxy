@@ -129,8 +129,14 @@ fn linux_ancestor_cleanup_stays_bound_to_parent_fd_after_rename_in_live_and_stag
         remove_verified_in_dir(&target, &receipt, &config_lock, &expected)?;
         cleanup.execute(&target, &recorded)?;
         drop(restore);
-        assert!(!moved.join("broxy").try_exists()?, "original parent's child must be removed");
-        assert!(parent.join("broxy").is_dir(), "swapped decoy directory must remain untouched");
+        assert!(
+            !moved.join("broxy").try_exists()?,
+            "original parent's child must be removed"
+        );
+        assert!(
+            parent.join("broxy").is_dir(),
+            "swapped decoy directory must remain untouched"
+        );
     }
     Ok(())
 }
@@ -149,7 +155,10 @@ fn preflight_rejects_empty_ancestor_without_removing_it_and_unlink_rejects_missi
         plan_receipt_ancestor_cleanup(&Target::Live, &missing_receipt, &config_lock, &recorded)
             .is_err()
     );
-    assert!(broxy.is_dir(), "empty directory must not be deleted by preflight probe");
+    assert!(
+        broxy.is_dir(),
+        "empty directory must not be deleted by preflight probe"
+    );
     let expected = InstalledFile {
         digest: "0".repeat(64),
         mode: 0o600,
@@ -157,7 +166,9 @@ fn preflight_rejects_empty_ancestor_without_removing_it_and_unlink_rejects_missi
         device: None,
         inode: None,
     };
-    assert!(remove_verified_in_dir(&Target::Live, &missing_receipt, &config_lock, &expected).is_err());
+    assert!(
+        remove_verified_in_dir(&Target::Live, &missing_receipt, &config_lock, &expected).is_err()
+    );
     Ok(())
 }
 
@@ -186,7 +197,10 @@ fn linux_ancestor_cleanup_preserves_replaced_child_directory_inode() -> Outcome 
     fs::rename(&replacement, &child)?;
     let replacement_ino = fs::symlink_metadata(&child)?.ino();
     cleanup.execute(&Target::Live, &recorded)?;
-    assert!(child.is_dir(), "replacement directory at child name must be preserved");
+    assert!(
+        child.is_dir(),
+        "replacement directory at child name must be preserved"
+    );
     assert_eq!(fs::symlink_metadata(&child)?.ino(), replacement_ino);
     Ok(())
 }
@@ -205,7 +219,10 @@ fn remove_created_dirs_preserves_replaced_empty_directory_inode() -> Outcome {
     fs::rename(&replacement, &dir)?;
     let replacement_ino = fs::symlink_metadata(&dir)?.ino();
     super::remove_created_dirs(&target, created)?;
-    assert!(dir.is_dir(), "replacement directory must not be removed by rollback");
+    assert!(
+        dir.is_dir(),
+        "replacement directory must not be removed by rollback"
+    );
     assert_eq!(fs::symlink_metadata(&dir)?.ino(), replacement_ino);
     Ok(())
 }

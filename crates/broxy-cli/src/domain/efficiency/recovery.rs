@@ -52,7 +52,9 @@ impl RecoveryDenominator {
         // Only some belong to spawned commands, so each disjoint group sets
         // an upper bound for its corresponding recovery trigger.
         let limit = match trigger {
-            RecoveryTrigger::ProcessingRefusal => self.failed_total.checked_sub(self.delivery_failed_upper),
+            RecoveryTrigger::ProcessingRefusal => {
+                self.failed_total.checked_sub(self.delivery_failed_upper)
+            }
             RecoveryTrigger::DeliveryLoss => self.failed_total.checked_sub(self.stage_failed_upper),
             RecoveryTrigger::Both => (self.stage_failed_upper + self.delivery_failed_upper)
                 .checked_sub(self.failed_total),
@@ -191,10 +193,7 @@ fn child_zero_nested(
     for (art, row) in child_zero {
         let all_row = all.get(art);
         for (write, &cz) in row {
-            let total = all_row
-                .and_then(|map| map.get(write))
-                .copied()
-                .unwrap_or(0);
+            let total = all_row.and_then(|map| map.get(write)).copied().unwrap_or(0);
             if cz > total {
                 return false;
             }

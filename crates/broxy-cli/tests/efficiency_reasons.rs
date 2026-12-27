@@ -103,9 +103,7 @@ fn old_new_old_new_transition_preserves_legacy_schema_and_reports_reason_coverag
     let broken = serde_json::json!({"token": Value::Null})
         .to_string()
         .replace("null", "NaN");
-    let mixed = format!(
-        "src/lib.rs:42:13: error[E0308]: mismatched types\nexample {broken}\n"
-    );
+    let mixed = format!("src/lib.rs:42:13: error[E0308]: mismatched types\nexample {broken}\n");
     fs::write(dir.join("broken"), &broken)?;
     fs::write(dir.join("mixed"), &mixed)?;
 
@@ -116,7 +114,10 @@ fn old_new_old_new_transition_preserves_legacy_schema_and_reports_reason_coverag
     // Step 1 (OLD f64a194 build): seeds legacy 0.2.7-efficiency1.json with 1 child-zero failure,
     // leaving no companion reasons file.
     fs::create_dir_all(feedback_dir(dir))?;
-    fs::set_permissions(dir.join(".local/state/broxy"), fs::Permissions::from_mode(0o700))?;
+    fs::set_permissions(
+        dir.join(".local/state/broxy"),
+        fs::Permissions::from_mode(0o700),
+    )?;
     fs::set_permissions(feedback_dir(dir), fs::Permissions::from_mode(0o700))?;
     let old_day = json!({
         "operations": {"run": {"calls": 1, "complete": 0, "input_bytes": 0, "output_bytes": 0, "expanded_bytes": 0}},
@@ -150,15 +151,31 @@ fn old_new_old_new_transition_preserves_legacy_schema_and_reports_reason_coverag
         after_old["last_7_days"]["counts"]["child_zero_and_output_failed"],
         1
     );
-    assert_eq!(after_old["last_7_days"]["metrics"]["reasons_status"], "unavailable");
-    assert_eq!(after_old["last_7_days"]["metrics"]["child_zero_unattributed"], 1);
+    assert_eq!(
+        after_old["last_7_days"]["metrics"]["reasons_status"],
+        "unavailable"
+    );
+    assert_eq!(
+        after_old["last_7_days"]["metrics"]["child_zero_unattributed"],
+        1
+    );
 
     // Step 2 (NEW build): records 1 child-zero refusal + 1 mixed partial recovery.
     assert_eq!(
-        cli(dir).args(["run", "--", "cat", "broken"]).output()?.status.code(),
+        cli(dir)
+            .args(["run", "--", "cat", "broken"])
+            .output()?
+            .status
+            .code(),
         Some(2)
     );
-    assert!(cli(dir).args(["run", "--", "cat", "mixed"]).output()?.status.success());
+    assert!(
+        cli(dir)
+            .args(["run", "--", "cat", "mixed"])
+            .output()?
+            .status
+            .success()
+    );
 
     // Strict f64a194 parser MUST still parse 0.2.7-efficiency1.json with ZERO unknown fields!
     let mut legacy_map = parse_strict_legacy(&legacy_active(dir))?;
@@ -166,14 +183,26 @@ fn old_new_old_new_transition_preserves_legacy_schema_and_reports_reason_coverag
     assert_eq!(fs::metadata(reasons_active(dir))?.mode() & 0o077, 0);
 
     let after_new = report(dir)?;
-    assert_eq!(after_new["last_7_days"]["counts"]["child_zero_and_output_failed"], 2);
+    assert_eq!(
+        after_new["last_7_days"]["counts"]["child_zero_and_output_failed"],
+        2
+    );
     assert_eq!(
         after_new["last_7_days"]["reasons"]["child_zero_failure_reasons"]["malformed_json"],
         1
     );
-    assert_eq!(after_new["last_7_days"]["reasons"]["partial_redaction_omissions"], 1);
-    assert_eq!(after_new["last_7_days"]["metrics"]["reasons_status"], "partial");
-    assert_eq!(after_new["last_7_days"]["metrics"]["child_zero_unattributed"], 1);
+    assert_eq!(
+        after_new["last_7_days"]["reasons"]["partial_redaction_omissions"],
+        1
+    );
+    assert_eq!(
+        after_new["last_7_days"]["metrics"]["reasons_status"],
+        "partial"
+    );
+    assert_eq!(
+        after_new["last_7_days"]["metrics"]["child_zero_unattributed"],
+        1
+    );
 
     // Step 3 (OLD f64a194 build again): reads, increments 1 more exit-0 failure, and writes back
     // ONLY 0.2.7-efficiency1.json without touching 0.2.7-efficiency1-reasons.json.
@@ -188,23 +217,42 @@ fn old_new_old_new_transition_preserves_legacy_schema_and_reports_reason_coverag
 
     // Step 4 (NEW build again): records 1 more child-zero refusal, merges cleanly with zero loss/dups.
     assert_eq!(
-        cli(dir).args(["run", "--", "cat", "broken"]).output()?.status.code(),
+        cli(dir)
+            .args(["run", "--", "cat", "broken"])
+            .output()?
+            .status
+            .code(),
         Some(2)
     );
     let final_legacy = parse_strict_legacy(&legacy_active(dir))?;
     assert_eq!(final_legacy[&now].child_zero_and_output_failed, 4);
 
     let final_rep = report(dir)?;
-    assert_eq!(final_rep["last_7_days"]["counts"]["child_zero_and_output_failed"], 4);
+    assert_eq!(
+        final_rep["last_7_days"]["counts"]["child_zero_and_output_failed"],
+        4
+    );
     assert_eq!(
         final_rep["last_7_days"]["reasons"]["child_zero_failure_reasons"]["malformed_json"],
         2
     );
     assert_eq!(final_rep["last_7_days"]["reasons"]["child_zero_calls"], 2);
-    assert_eq!(final_rep["last_7_days"]["reasons"]["partial_redaction_omissions"], 1);
-    assert_eq!(final_rep["last_7_days"]["metrics"]["child_zero_protection_refusals"], 2);
-    assert_eq!(final_rep["last_7_days"]["metrics"]["child_zero_unattributed"], 2);
-    assert_eq!(final_rep["last_7_days"]["metrics"]["reasons_status"], "partial");
+    assert_eq!(
+        final_rep["last_7_days"]["reasons"]["partial_redaction_omissions"],
+        1
+    );
+    assert_eq!(
+        final_rep["last_7_days"]["metrics"]["child_zero_protection_refusals"],
+        2
+    );
+    assert_eq!(
+        final_rep["last_7_days"]["metrics"]["child_zero_unattributed"],
+        2
+    );
+    assert_eq!(
+        final_rep["last_7_days"]["metrics"]["reasons_status"],
+        "partial"
+    );
     Ok(())
 }
 
@@ -233,7 +281,11 @@ fn companion_reasons_store_saturates_within_bounds_rejects_duplicates_and_stays_
 
     // Seed once so directory exists, then verify 30 saturated companion days fit within limits.
     assert_eq!(
-        cli(dir).args(["run", "--", "cat", "broken"]).output()?.status.code(),
+        cli(dir)
+            .args(["run", "--", "cat", "broken"])
+            .output()?
+            .status
+            .code(),
         Some(2)
     );
     let now = report(dir)?["utc_day"].as_u64().ok_or("utc_day")?;
@@ -264,13 +316,21 @@ fn companion_reasons_store_saturates_within_bounds_rejects_duplicates_and_stays_
     }
     let days: BTreeMap<_, _> = (0..30).map(|age| (now - age, &full)).collect();
     let packed = serde_json::to_vec(&days)?;
-    assert!(packed.len() <= 48 * 1024, "saturated reasons size {}", packed.len());
+    assert!(
+        packed.len() <= 48 * 1024,
+        "saturated reasons size {}",
+        packed.len()
+    );
     fs::write(reasons_active(dir), &packed)?;
     fs::set_permissions(reasons_active(dir), fs::Permissions::from_mode(0o600))?;
 
     // Next refusal rolls companion history into archive and writes bounded single-day active file.
     assert_eq!(
-        cli(dir).args(["run", "--", "cat", "broken"]).output()?.status.code(),
+        cli(dir)
+            .args(["run", "--", "cat", "broken"])
+            .output()?
+            .status
+            .code(),
         Some(2)
     );
     assert!(fs::metadata(reasons_active(dir))?.len() <= 4 * 1024);

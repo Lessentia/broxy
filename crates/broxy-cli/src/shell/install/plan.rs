@@ -76,7 +76,12 @@ pub(super) fn validate_receipt_parents(
         .files
         .keys()
         .map(PathBuf::as_path)
-        .chain(receipt.pending.iter().flat_map(|p| [p.file.as_path(), p.scratch.path.as_path()]))
+        .chain(
+            receipt
+                .pending
+                .iter()
+                .flat_map(|p| [p.file.as_path(), p.scratch.path.as_path()]),
+        )
         .chain(receipt.ca_stage.iter().map(|s| s.path.as_path()));
     for entry in file_parents {
         let parent = entry.parent().ok_or("missing parent")?;
@@ -95,7 +100,11 @@ pub(super) fn validate_receipt_parents(
                     if err
                         .downcast_ref::<std::io::Error>()
                         .is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
-                        && dirs::blocked_by_recorded_ancestor(target, &receipt.directories, anc)? =>
+                        && dirs::blocked_by_recorded_ancestor(
+                            target,
+                            &receipt.directories,
+                            anc,
+                        )? =>
                 {
                     continue;
                 }

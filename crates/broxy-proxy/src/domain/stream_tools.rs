@@ -80,7 +80,9 @@ impl StreamTools {
         }
         let function = if slot.is_some() {
             super::tool_guard::function_fragment(raw)?;
-            raw.get_mut("function").map(JsonNode::take).unwrap_or(JsonNode::Null)
+            raw.get_mut("function")
+                .map(JsonNode::take)
+                .unwrap_or(JsonNode::Null)
         } else if raw.is_object() {
             raw.take()
         } else {
@@ -109,12 +111,20 @@ impl StreamTools {
                 .iter_mut()
                 .zip(sources)
             {
-                let slot = c.get("index").and_then(JsonNode::as_u64).ok_or_else(malformed)?;
+                let slot = c
+                    .get("index")
+                    .and_then(JsonNode::as_u64)
+                    .ok_or_else(malformed)?;
                 self.fragment(index, Some(slot), c, source)?;
             }
         }
         if let Some(mut f) = delta.remove("function_call").filter(|v| !v.is_null()) {
-            self.fragment(index, None, &mut f, raw.function_call.ok_or_else(malformed)?)?;
+            self.fragment(
+                index,
+                None,
+                &mut f,
+                raw.function_call.ok_or_else(malformed)?,
+            )?;
         }
         Ok(())
     }
@@ -181,7 +191,12 @@ impl StreamTools {
                 delta.get("tool_calls").is_some() || delta.get("function_call").is_some()
             })
         });
-        let mut sources = if has_tools { raw_delta::deltas(raw)? } else { Vec::new() }.into_iter();
+        let mut sources = if has_tools {
+            raw_delta::deltas(raw)?
+        } else {
+            Vec::new()
+        }
+        .into_iter();
         for choice in choices {
             if has_tools {
                 self.choice(choice, sources.next().ok_or_else(malformed)?)?;
@@ -216,7 +231,10 @@ impl StreamTools {
         if !start && !stop && !partial {
             return Ok(false);
         }
-        let i = event.get("index").and_then(JsonNode::as_u64).ok_or_else(malformed)?;
+        let i = event
+            .get("index")
+            .and_then(JsonNode::as_u64)
+            .ok_or_else(malformed)?;
         let key = SlotKey::Anthropic(i);
         if start {
             if self.calls.contains_key(&key) || self.closed.contains(&key) {
@@ -228,7 +246,10 @@ impl StreamTools {
             if tool.get("type").and_then(JsonNode::as_str) != Some("tool_use") {
                 return Ok(false);
             }
-            let input = tool.get_mut("input").map(JsonNode::take).unwrap_or(JsonNode::Null);
+            let input = tool
+                .get_mut("input")
+                .map(JsonNode::take)
+                .unwrap_or(JsonNode::Null);
             let initial_bytes = if input.as_object().is_some_and(|o| o.is_empty()) {
                 0
             } else {
@@ -236,7 +257,11 @@ impl StreamTools {
             };
             let call = Call {
                 initial_bytes,
-                name: tool.get("name").and_then(JsonNode::as_str).unwrap_or("").into(),
+                name: tool
+                    .get("name")
+                    .and_then(JsonNode::as_str)
+                    .unwrap_or("")
+                    .into(),
                 initial_input: Some(input),
                 ..Call::default()
             };
@@ -254,7 +279,10 @@ impl StreamTools {
             {
                 return Err(malformed());
             }
-            let delta = event.get_mut("delta").map(JsonNode::take).unwrap_or(JsonNode::Null);
+            let delta = event
+                .get_mut("delta")
+                .map(JsonNode::take)
+                .unwrap_or(JsonNode::Null);
             self.transition(key, CallEvent::Append(delta, source))?;
             return Ok(true);
         }
@@ -275,12 +303,24 @@ fn blocked_block(i: u64, out: &mut Vec<u8>) -> Result<(), ProxyError> {
     let start = JsonNode::obj([
         ("type", JsonNode::from("content_block_start")),
         ("index", JsonNode::from(i)),
-        ("content_block", JsonNode::obj([("type", JsonNode::from("text")), ("text", JsonNode::from(""))])),
+        (
+            "content_block",
+            JsonNode::obj([
+                ("type", JsonNode::from("text")),
+                ("text", JsonNode::from("")),
+            ]),
+        ),
     ]);
     let delta = JsonNode::obj([
         ("type", JsonNode::from("content_block_delta")),
         ("index", JsonNode::from(i)),
-        ("delta", JsonNode::obj([("type", JsonNode::from("text_delta")), ("text", JsonNode::from(NOTICE))])),
+        (
+            "delta",
+            JsonNode::obj([
+                ("type", JsonNode::from("text_delta")),
+                ("text", JsonNode::from(NOTICE)),
+            ]),
+        ),
     ]);
     super::sse::write_provider_event(
         Some("content_block_start"),

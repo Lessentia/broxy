@@ -40,7 +40,9 @@ impl fmt::Display for WireOptError {
                 "canonical ref {lookup_key} already bound as @{existing_prefix}, cannot rebind as @{requested_prefix}"
             ),
             Self::CounterExhausted(ch) => write!(f, "alias counter exhausted for @{ch}"),
-            Self::EmptyTranscript => f.write_str("cannot compute prefix-cache metrics for empty transcript"),
+            Self::EmptyTranscript => {
+                f.write_str("cannot compute prefix-cache metrics for empty transcript")
+            }
         }
     }
 }

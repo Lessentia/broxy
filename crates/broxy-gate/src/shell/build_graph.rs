@@ -49,9 +49,11 @@ pub struct WorkspaceGraph {
 
 impl WorkspaceGraph {
     pub fn load(root: &Path, target_dir: &Path) -> Result<Self> {
-        let metadata = checked(
-            cargo(root, target_dir, "metadata").args(["--format-version", "1", "--no-deps"]),
-        )?;
+        let metadata = checked(cargo(root, target_dir, "metadata").args([
+            "--format-version",
+            "1",
+            "--no-deps",
+        ]))?;
         let raw: RawWorkspace = serde_json::from_slice(&metadata.stdout)?;
         let canon_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
         let mut packages = BTreeMap::new();
@@ -272,7 +274,11 @@ fn parse_artifacts(
                 bin_test_bins.insert((pkg_name.clone(), target_name.to_owned()), exe_path.clone());
             }
             unit_map.insert(
-                (pkg_name.clone(), kind_tag.to_owned(), target_name.to_owned()),
+                (
+                    pkg_name.clone(),
+                    kind_tag.to_owned(),
+                    target_name.to_owned(),
+                ),
                 UnitBin {
                     package: pkg_name.clone(),
                     target: target_name.to_owned(),

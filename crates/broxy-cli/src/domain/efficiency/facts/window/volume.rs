@@ -59,7 +59,9 @@ impl LogTotals {
             }
             totals.bytes = purpose.or(drill);
             if let Some(total) = totals.bytes {
-                let floor: u128 = day.operations.iter()
+                let floor: u128 = day
+                    .operations
+                    .iter()
                     .filter(|(op, _)| op.is_log())
                     .map(|(_, row)| u128::from(row.output_bytes))
                     .sum();
@@ -78,11 +80,7 @@ impl LogTotals {
 
     // Only one clipped view may receive the excess. The caller must
     // establish that there are no other unaccounted complete reads.
-    pub(super) fn correction(
-        self,
-        day: &Day,
-        facts: &LogViewDay,
-    ) -> Option<KnownBytes> {
+    pub(super) fn correction(self, day: &Day, facts: &LogViewDay) -> Option<KnownBytes> {
         let mut available = self.bytes?;
         for (&op, row) in &day.operations {
             if op.is_log() && op != Operation::GrepView {

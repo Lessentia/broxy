@@ -4,13 +4,41 @@ use super::super::kv::lex::{LexItem, LexedLine};
 use super::super::kv::roles::{FieldRole, RECORD_HEADER_WORDS, classify_field_role};
 
 const CROSS_REF_WORDS: &[&str] = &[
-    "see", "after", "from", "for", "replaces", "supersedes", "related", "ref", "refs",
-    "duplicate", "of", "was", "like", "vs", "prev", "previous", "retry", "following", "to",
+    "see",
+    "after",
+    "from",
+    "for",
+    "replaces",
+    "supersedes",
+    "related",
+    "ref",
+    "refs",
+    "duplicate",
+    "of",
+    "was",
+    "like",
+    "vs",
+    "prev",
+    "previous",
+    "retry",
+    "following",
+    "to",
 ];
 
 const STRONG_CROSS_REF_WORDS: &[&str] = &[
-    "see", "replaces", "supersedes", "related", "ref", "refs", "duplicate", "was", "like", "vs",
-    "prev", "previous", "following",
+    "see",
+    "replaces",
+    "supersedes",
+    "related",
+    "ref",
+    "refs",
+    "duplicate",
+    "was",
+    "like",
+    "vs",
+    "prev",
+    "previous",
+    "following",
 ];
 
 const CROSS_REF_BRIDGE_WORDS: &[&str] = &["the", "a", "an", "also"];

@@ -79,14 +79,23 @@ fn vault_zero_trace_debug_ttl_and_burn() {
     assert_eq!(handle, handle2);
 
     // Verify before TTL succeeds without exposing plaintext bytes
-    assert!(vault.verify_stored_eq(&handle, secret, 500).expect("verify"));
+    assert!(
+        vault
+            .verify_stored_eq(&handle, secret, 500)
+            .expect("verify")
+    );
 
     // Verify after TTL automatically evicts and returns NotFound
-    assert!(matches!(vault.verify_stored_eq(&handle, secret, 1_500), Err(VaultError::NotFound(_))));
+    assert!(matches!(
+        vault.verify_stored_eq(&handle, secret, 1_500),
+        Err(VaultError::NotFound(_))
+    ));
     assert_eq!(vault.stats().live_entries, 0);
 
     // Put again and explicitly burn -> seals vault until reseed
-    let h3 = vault.put(RefKind::Pem, b"-----BEGIN KEY-----", 2_000).expect("put pem");
+    let h3 = vault
+        .put(RefKind::Pem, b"-----BEGIN KEY-----", 2_000)
+        .expect("put pem");
     let burned = vault.burn();
     assert_eq!(burned, 1);
     assert!(vault.stats().sealed);
@@ -101,7 +110,9 @@ fn vault_zero_trace_debug_ttl_and_burn() {
     // Single-transition burn_and_reseed re-activates with fresh session salt
     let _b2 = vault.burn_and_reseed().expect("burn and reseed");
     assert!(!vault.stats().sealed);
-    let _h4 = vault.put(RefKind::Secret, b"fresh-session", 2_002).expect("put fresh");
+    let _h4 = vault
+        .put(RefKind::Secret, b"fresh-session", 2_002)
+        .expect("put fresh");
 }
 
 #[test]
@@ -119,12 +130,19 @@ fn sha256_passport_format_and_cross_session_salting() {
         "passport preview mismatch: got {}",
         h1.as_str()
     );
-    assert_ne!(h1.lookup_key(), h2.lookup_key(), "cross-session handles must differ");
-    let c1 = broxy_vault::CleanResolveCap::try_new(RefHandle::parse(h1.as_str()).expect("parse")).expect("clean");
+    assert_ne!(
+        h1.lookup_key(),
+        h2.lookup_key(),
+        "cross-session handles must differ"
+    );
+    let c1 = broxy_vault::CleanResolveCap::try_new(RefHandle::parse(h1.as_str()).expect("parse"))
+        .expect("clean");
     assert_eq!(v1.resolve_clean(c1, 20).expect("resolve"), hash);
 
     // Extraction & taint check
-    let s1 = v1.put(RefKind::Secret, b"sk-1234567890abcdef", 10).expect("sec");
+    let s1 = v1
+        .put(RefKind::Secret, b"sk-1234567890abcdef", 10)
+        .expect("sec");
     let combined = format!("hash={} secret={}", h1.as_str(), s1.as_str());
     let spans = extract_handles(&combined);
     assert_eq!(spans.len(), 2);
@@ -141,7 +159,7 @@ fn malformed_handles_are_rejected() {
         "{{ref:sec}}",
         "{{ref:unknown_abcd}}",
         "{{ref:sec_abcd|len=10|ab..cd}}", // secrets cannot carry passport previews
-        "{{ref:sec_ZZZZ}}",              // non-hex
+        "{{ref:sec_ZZZZ}}",               // non-hex
         "ref:sec_abcd",
     ] {
         assert!(RefHandle::parse(bad).is_err(), "should fail: {bad}");
@@ -231,22 +249,33 @@ fn sri_digests_with_plus_or_slash_in_preview_round_trip_cleanly() {
     let sri_hello = "sha256-LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ=";
 
     for sri in [sri_slash_tail.as_str(), sri_plus_tail.as_str(), sri_hello] {
-        let handle = vault.put(RefKind::Sha256, sri.as_bytes(), 10).expect("put sri");
+        let handle = vault
+            .put(RefKind::Sha256, sri.as_bytes(), 10)
+            .expect("put sri");
         assert!(!handle.is_tainted());
         let reparsed = RefHandle::parse(handle.as_str()).expect("sri handle must parse");
         assert_eq!(reparsed, handle);
         let extracted = extract_handles(handle.as_str());
         assert_eq!(extracted.len(), 1);
         let cap = broxy_vault::CleanResolveCap::try_new(reparsed).expect("clean");
-        assert_eq!(vault.resolve_clean(cap, 11).expect("resolve"), sri.as_bytes());
+        assert_eq!(
+            vault.resolve_clean(cap, 11).expect("resolve"),
+            sri.as_bytes()
+        );
     }
-    let slash_handle = vault.put(RefKind::Sha256, sri_slash_tail.as_bytes(), 10).expect("slash");
+    let slash_handle = vault
+        .put(RefKind::Sha256, sri_slash_tail.as_bytes(), 10)
+        .expect("slash");
     assert!(
-        slash_handle.as_str().ends_with(&format!("|len={}}}}}", sri_slash_tail.len())),
+        slash_handle
+            .as_str()
+            .ends_with(&format!("|len={}}}}}", sri_slash_tail.len())),
         "non-passport tail must emit len-only passport, got {}",
         slash_handle.as_str()
     );
-    let hello_handle = vault.put(RefKind::Sha256, sri_hello.as_bytes(), 10).expect("hello");
+    let hello_handle = vault
+        .put(RefKind::Sha256, sri_hello.as_bytes(), 10)
+        .expect("hello");
     assert!(
         hello_handle.as_str().ends_with("|len=51|sha2..mCQ=}}"),
         "safe head/tail SRI keeps preview, got {}",
@@ -261,21 +290,34 @@ fn scoped_ids_validate_before_use() {
         assert!(SessionId::parse(invalid).is_err());
     }
     let minted = SessionId::mint().expect("OS entropy");
-    assert_eq!(SessionId::parse(minted.as_str()).expect("valid token").as_str(), minted.as_str());
+    assert_eq!(
+        SessionId::parse(minted.as_str())
+            .expect("valid token")
+            .as_str(),
+        minted.as_str()
+    );
 }
 
 #[test]
 fn byte_budget_counts_unique_live_values_only() {
-    let mut vault = broxy_vault::Vault::new(broxy_vault::VaultConfig {ttl_ms: 3, ..Default::default()}).expect("vault");
+    let mut vault = broxy_vault::Vault::new(broxy_vault::VaultConfig {
+        ttl_ms: 3,
+        ..Default::default()
+    })
+    .expect("vault");
     vault.set_storage_limits(10, 4);
     for now in 1..=2 {
-        vault.put(broxy_vault::RefKind::Secret, b"aaaa", now).expect("dedup");
+        vault
+            .put(broxy_vault::RefKind::Secret, b"aaaa", now)
+            .expect("dedup");
         assert_eq!(vault.retained_bytes(), 4);
         assert!(vault.put(broxy_vault::RefKind::Secret, b"b", now).is_err());
     }
     assert_eq!(vault.evict_expired(5), 1);
     assert_eq!(vault.retained_bytes(), 0);
-    vault.put(broxy_vault::RefKind::Secret, b"bbbb", 5).expect("room after expiry");
+    vault
+        .put(broxy_vault::RefKind::Secret, b"bbbb", 5)
+        .expect("room after expiry");
     assert_eq!(vault.burn(), 1);
     assert_eq!(vault.retained_bytes(), 0);
 }

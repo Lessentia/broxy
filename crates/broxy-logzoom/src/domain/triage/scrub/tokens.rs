@@ -232,7 +232,9 @@ pub(in super::super) fn scrub_json_fields(text: &str) -> Option<String> {
             continue;
         };
         tail = tail.get(key.byte_offset()..)?;
-        let Some(rest) = tail.trim_start().strip_prefix(':') else { continue };
+        let Some(rest) = tail.trim_start().strip_prefix(':') else {
+            continue;
+        };
         if !is_private_key(&name) {
             continue;
         }
@@ -240,8 +242,8 @@ pub(in super::super) fn scrub_json_fields(text: &str) -> Option<String> {
         let start = text.len().checked_sub(tail.len())?;
         out.push_str(text.get(copied..start)?);
         out.push_str(r#""<redacted>""#);
-        let mut value = serde_json::Deserializer::from_str(tail)
-            .into_iter::<&serde_json::value::RawValue>();
+        let mut value =
+            serde_json::Deserializer::from_str(tail).into_iter::<&serde_json::value::RawValue>();
         let skip = if matches!(value.next(), Some(Ok(_))) {
             value.byte_offset()
         } else {

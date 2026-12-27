@@ -15,53 +15,8 @@ use std::{
 
 const MAX_SRC_FILE_LOC: i64 = 350;
 
-pub struct GitStamp {
-    pub commit_sha: String,
-    pub tree_sha: String,
-    pub dirty: bool,
-}
-
-fn git_readonly(repo: &Path, args: &[&str]) -> Result<String> {
-    let mut cmd = Command::new("git");
-    cmd.current_dir(repo)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .arg("--no-optional-locks")
-        .args(args);
-    Ok(String::from_utf8(checked(&mut cmd)?.stdout)?)
-}
-
-fn is_valid_git_oid(oid: &str) -> bool {
-    matches!(oid.len(), 40 | 64)
-        && oid.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-impl GitStamp {
-    pub fn capture(repo: &Path) -> Result<Self> {
-        let commit_sha = git_readonly(repo, &["rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"])?
-            .trim()
-            .to_owned();
-        if !is_valid_git_oid(&commit_sha) {
-            return Err(format!("invalid git commit sha: {commit_sha}").into());
-        }
-        let tree_ref = format!("{commit_sha}^{{tree}}");
-        let tree_sha = git_readonly(repo, &["rev-parse", "--verify", "--end-of-options", &tree_ref])?
-            .trim()
-            .to_owned();
-        if !is_valid_git_oid(&tree_sha) {
-            return Err(format!("invalid git tree sha: {tree_sha}").into());
-        }
-        let status = git_readonly(repo, &["status", "--porcelain", "--untracked-files=normal"])?;
-        Ok(Self { commit_sha, tree_sha, dirty: !status.trim().is_empty() })
-    }
-
-    pub fn stamp_into(&self, value: &mut Value) {
-        if let Some(obj) = value.as_object_mut() {
-            obj.insert("git_commit_sha".into(), json!(self.commit_sha));
-            obj.insert("git_tree_sha".into(), json!(self.tree_sha));
-            obj.insert("git_dirty".into(), json!(self.dirty));
-        }
-    }
-}
+mod stamp;
+pub use stamp::GitStamp;
 
 pub struct StandaloneSpec {
     pub name: &'static str,
@@ -130,7 +85,9 @@ fn collect_src_files(dir: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
         let kind = entry.file_type()?;
         let path = entry.path();
         if kind.is_symlink() {
-            return Err(format!("unsupported symlink in standalone src: {}", path.display()).into());
+            return Err(
+                format!("unsupported symlink in standalone src: {}", path.display()).into(),
+            );
         }
         if kind.is_dir() {
             collect_src_files(&path, files)?;
@@ -146,18 +103,34 @@ fn audit_static_inner(root: &Path, spec: &StandaloneSpec) -> Result<StaticAudit>
     let manifest_path = root.join(spec.manifest_rel_path);
     match fs::symlink_metadata(&manifest_path) {
         Ok(m) if m.file_type().is_symlink() => {
-            return Ok(failed_audit(false, format!("unsupported symlink manifest {}", spec.manifest_rel_path)));
+            return Ok(failed_audit(
+                false,
+                format!("unsupported symlink manifest {}", spec.manifest_rel_path),
+            ));
         }
         Ok(m) if m.file_type().is_file() => {}
-        _ => return Ok(failed_audit(false, format!("missing manifest {}", spec.manifest_rel_path))),
+        _ => {
+            return Ok(failed_audit(
+                false,
+                format!("missing manifest {}", spec.manifest_rel_path),
+            ));
+        }
     }
     let src_dir = tool_dir.join("src");
     match fs::symlink_metadata(&src_dir) {
         Ok(m) if m.file_type().is_symlink() => {
-            return Ok(failed_audit(true, format!("unsupported symlink src directory {}/src", spec.rel_dir)));
+            return Ok(failed_audit(
+                true,
+                format!("unsupported symlink src directory {}/src", spec.rel_dir),
+            ));
         }
         Ok(m) if m.file_type().is_dir() => {}
-        _ => return Ok(failed_audit(true, format!("missing src directory {}/src", spec.rel_dir))),
+        _ => {
+            return Ok(failed_audit(
+                true,
+                format!("missing src directory {}/src", spec.rel_dir),
+            ));
+        }
     }
     let mut files = Vec::new();
     collect_src_files(&src_dir, &mut files)?;
@@ -211,7 +184,12 @@ fn resolve_target_dir(tool_dir: &Path) -> PathBuf {
     tool_dir.join("target")
 }
 
-fn run_check_cmd(tool_dir: &Path, target_dir: &Path, program: &Path, args: &[&str]) -> (bool, Value) {
+fn run_check_cmd(
+    tool_dir: &Path,
+    target_dir: &Path,
+    program: &Path,
+    args: &[&str],
+) -> (bool, Value) {
     let start = Instant::now();
     let mut cmd = Command::new(program);
     cmd.current_dir(tool_dir)
@@ -267,15 +245,36 @@ fn run_tool_checks(
                 return (false, json!({"fplint": err, "clippy": err, "test": err}));
             }
             let (fp_bin, cargo) = (fplint_bin(), Path::new("cargo"));
-            let (fp_ok, fp) = run_check_cmd(tool_dir, target_dir, &fp_bin, &["--", "--offline", "--locked"]);
+            let (fp_ok, fp) = run_check_cmd(
+                tool_dir,
+                target_dir,
+                &fp_bin,
+                &["--", "--offline", "--locked"],
+            );
             let (cl_ok, cl) = run_check_cmd(
                 tool_dir,
                 target_dir,
                 cargo,
-                &["clippy", "--offline", "--locked", "--all-targets", "--", "-D", "warnings"],
+                &[
+                    "clippy",
+                    "--offline",
+                    "--locked",
+                    "--all-targets",
+                    "--",
+                    "-D",
+                    "warnings",
+                ],
             );
-            let (ts_ok, ts) = run_check_cmd(tool_dir, target_dir, cargo, &["test", "--offline", "--locked"]);
-            (fp_ok && cl_ok && ts_ok, json!({"fplint": fp, "clippy": cl, "test": ts}))
+            let (ts_ok, ts) = run_check_cmd(
+                tool_dir,
+                target_dir,
+                cargo,
+                &["test", "--offline", "--locked"],
+            );
+            (
+                fp_ok && cl_ok && ts_ok,
+                json!({"fplint": fp, "clippy": cl, "test": ts}),
+            )
         }
     }
 }
@@ -283,7 +282,8 @@ fn run_tool_checks(
 fn verify_one(root: &Path, spec: &StandaloneSpec, mode: StandaloneMode) -> (bool, Value) {
     let tool_dir = root.join(spec.rel_dir);
     let target_dir = resolve_target_dir(&tool_dir);
-    let audit = audit_static_inner(root, spec).unwrap_or_else(|e| failed_audit(false, e.to_string()));
+    let audit =
+        audit_static_inner(root, spec).unwrap_or_else(|e| failed_audit(false, e.to_string()));
     let (checks_ok, checks) = run_tool_checks(root, &tool_dir, &target_dir, mode, audit.fs_ready);
     let passed = audit.static_ok && checks_ok;
     let mut entry = json!({
@@ -300,7 +300,9 @@ fn verify_one(root: &Path, spec: &StandaloneSpec, mode: StandaloneMode) -> (bool
         "target_dir": target_dir.display().to_string(),
         "checks": checks,
     });
-    if let Some(msg) = audit.error && let Some(obj) = entry.as_object_mut() {
+    if let Some(msg) = audit.error
+        && let Some(obj) = entry.as_object_mut()
+    {
         obj.insert("static_error".into(), json!(msg));
     }
     (passed, entry)

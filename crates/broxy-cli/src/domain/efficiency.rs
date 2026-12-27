@@ -19,8 +19,8 @@ mod tests;
 mod totals;
 mod wide;
 pub use action::{EnvValue, SignalEnv};
-pub use facts::{LogViewDay, LogViewHistory};
 use facts::LogViewKind;
+pub use facts::{LogViewDay, LogViewHistory};
 pub use failures::FailureReason;
 pub use reasons::{ReasonDay, ReasonHistory, ReasonsStatus};
 #[cfg(test)]

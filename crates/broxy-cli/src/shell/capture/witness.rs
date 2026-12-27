@@ -112,12 +112,12 @@ impl PrefixWitness {
         if self.is_unproven() {
             return;
         }
-        let cleaned: Cow<'_, str> =
-            if matches!(self.ansi, Ansi::Text) && !raw_line.contains('\x1b') {
-                Cow::Borrowed(raw_line)
-            } else {
-                Cow::Owned(self.ansi.push(raw_line))
-            };
+        let cleaned: Cow<'_, str> = if matches!(self.ansi, Ansi::Text) && !raw_line.contains('\x1b')
+        {
+            Cow::Borrowed(raw_line)
+        } else {
+            Cow::Owned(self.ansi.push(raw_line))
+        };
         let (body, ending) = split_line_ending(&cleaned);
         if ending.is_empty() {
             // An ANSI control string swallowed a physical line separator. A

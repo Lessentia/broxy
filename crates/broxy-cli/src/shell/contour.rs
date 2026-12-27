@@ -46,8 +46,7 @@ pub fn run(terminal: &mut dyn Terminal, args: ContourArgs) -> Outcome {
         max_rows: RowBudget::new(effective_max_rows)?,
     };
 
-    let (backend, owned_actor, owned_daemon, dict_entries) =
-        build_backend(&cfg, &args, clinical)?;
+    let (backend, owned_actor, owned_daemon, dict_entries) = build_backend(&cfg, &args, clinical)?;
     let shared_mode = owned_actor.is_none();
     let gateway = ContourGateway::bind_with_backend(
         ContourGatewayConfig {
@@ -112,10 +111,11 @@ fn build_backend(
 ) -> Outcome<OwnedContourRuntime> {
     // P0-07: If --socket points to an already-running proxy daemon with a 0600 contour key,
     // share its single authoritative Vault, alias ledger, and atomic `broxy burn` lifecycle.
-    let shared_daemon = args
-        .socket
-        .as_deref()
-        .and_then(|sock| read_contour_key_file(sock).ok().map(|tok| (sock.to_path_buf(), tok)));
+    let shared_daemon = args.socket.as_deref().and_then(|sock| {
+        read_contour_key_file(sock)
+            .ok()
+            .map(|tok| (sock.to_path_buf(), tok))
+    });
     if let Some((socket, token)) = shared_daemon {
         return Ok((ContourBackend::DaemonIpc { socket, token }, None, None, 0));
     }
@@ -125,7 +125,11 @@ fn build_backend(
     if clinical {
         ru_guard_cfg.clinical_mode = ContourToggle::On;
     }
-    if !ru_guard_cfg.authorized_sinks.iter().any(|s| s == &args.sink) {
+    if !ru_guard_cfg
+        .authorized_sinks
+        .iter()
+        .any(|s| s == &args.sink)
+    {
         ru_guard_cfg.authorized_sinks.push(args.sink.clone());
     }
     let mut dict_entries = 0usize;
@@ -167,7 +171,10 @@ fn load_dictionary_tsv(path: &Path) -> Outcome<Vec<(RuEntityKind, String)>> {
         let line_no = idx + 1;
         // P2-05: Report line number & category only — never print raw PII lines in errors.
         let Some((tag, value)) = line.split_once('\t') else {
-            return Err(format!("invalid dict TSV format at line {line_no} (expected `<kind>\\t<value>`)").into());
+            return Err(format!(
+                "invalid dict TSV format at line {line_no} (expected `<kind>\\t<value>`)"
+            )
+            .into());
         };
         let kind = match tag.trim() {
             "person" | "employee" => RuEntityKind::EmployeeName,

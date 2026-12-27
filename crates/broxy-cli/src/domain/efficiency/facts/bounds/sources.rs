@@ -6,7 +6,10 @@ use std::collections::BTreeMap;
 use super::super::closure::{AxisGap, TripleGaps};
 use super::super::{LogViewDay, LogViewKind, sum_kind_reasons};
 use super::interval::{Bound, Interval};
-use crate::domain::efficiency::{Day, Drill, Labels, Operation, Purpose, Reason, Switch};
+use crate::domain::efficiency::{Day, Operation, Reason};
+
+mod reasons;
+use reasons::{split_drill_map, unattr_drill_floors, unattr_reason_floor};
 
 pub(super) const P_VERIFY: u8 = 1 << 0;
 pub(super) const P_RETRY: u8 = 1 << 1;
@@ -70,46 +73,6 @@ pub(super) struct Source {
     origin: SourceOrigin,
 }
 
-fn split_drill(iter: impl Iterator<Item = (Reason, u128)>) -> (u128, u128, u128) {
-    let (mut forced, mut other, mut unknown) = (0u128, 0u128, 0u128);
-    for (reason, n) in iter {
-        // Reuse the exact classifier that produced the legacy log histogram.
-        let bucket = Labels { purpose: Purpose::Drill, reason, switch: Switch::Unknown }.drill();
-        match bucket {
-            Drill::Forced => forced += n,
-            Drill::Other => other += n,
-            Drill::Unknown => unknown += n,
-        }
-    }
-    (forced, other, unknown)
-}
-
-fn split_drill_map(row: Option<&BTreeMap<Reason, u64>>) -> (u128, u128, u128) {
-    row.map_or((0, 0, 0), |map| split_drill(map.iter().map(|(&r, &n)| (r, u128::from(n)))))
-}
-
-fn unattr_drill_floors(
-    legacy: Option<&BTreeMap<Reason, u64>>,
-    companion: &BTreeMap<Reason, u128>,
-) -> (u128, u128, u128) {
-    legacy.map_or((0, 0, 0), |map| {
-        split_drill(map.iter().map(|(&r, &lv)| {
-            (r, u128::from(lv).saturating_sub(companion.get(&r).copied().unwrap_or(0)))
-        }))
-    })
-}
-
-fn unattr_reason_floor(
-    legacy: Option<&BTreeMap<Reason, u64>>,
-    companion: &BTreeMap<Reason, u128>,
-) -> u128 {
-    legacy.map_or(0, |map| {
-        map.iter().fold(0u128, |acc, (&r, &lv)| {
-            acc + u128::from(lv).saturating_sub(companion.get(&r).copied().unwrap_or(0))
-        })
-    })
-}
-
 const fn add_if(mask: u8, bit: u8, val: u128) -> u128 {
     if (mask & bit) != 0 { val } else { 0 }
 }
@@ -171,8 +134,17 @@ impl Source {
             AxisGap::Exact(rc) => Interval::exact(rc.checked_sub(follow)?),
             AxisGap::Saturated => Interval::unbounded(),
         };
-        let triples = (any_tag, Interval::from_gap(gaps.complete), Interval::from_gap(gaps.output_bytes));
-        Some(Self::from_follow(retry, dr, triples, SourceOrigin::GrepView))
+        let triples = (
+            any_tag,
+            Interval::from_gap(gaps.complete),
+            Interval::from_gap(gaps.output_bytes),
+        );
+        Some(Self::from_follow(
+            retry,
+            dr,
+            triples,
+            SourceOrigin::GrepView,
+        ))
     }
 
     pub(super) fn from_other_op(day: &Day, op: Operation) -> Option<Self> {
@@ -181,12 +153,24 @@ impl Source {
         let (dr_forced, dr_other, dr_unknown) = split_drill_map(day.drill_reasons.get(&op));
         let follow = retry + dr_forced + dr_other + dr_unknown;
         let any_tag = if totals.calls == u64::MAX {
-            Interval { min: u128::from(u64::MAX).saturating_sub(follow), max: Bound::Unbounded }
+            Interval {
+                min: u128::from(u64::MAX).saturating_sub(follow),
+                max: Bound::Unbounded,
+            }
         } else {
             Interval::exact(u128::from(totals.calls).checked_sub(follow)?)
         };
-        let triples = (any_tag, Interval::from_u64(totals.complete), Interval::from_u64(totals.output_bytes));
-        Some(Self::from_follow(retry, (dr_forced, dr_other, dr_unknown), triples, SourceOrigin::OtherLogOp))
+        let triples = (
+            any_tag,
+            Interval::from_u64(totals.complete),
+            Interval::from_u64(totals.output_bytes),
+        );
+        Some(Self::from_follow(
+            retry,
+            (dr_forced, dr_other, dr_unknown),
+            triples,
+            SourceOrigin::OtherLogOp,
+        ))
     }
 
     pub(super) fn forced_on_all_purpose(self, mask: u8) -> (u128, u128) {
@@ -208,11 +192,15 @@ impl Source {
 
     fn cross_mask(self, axis: PartitionAxis, mask: u8, closure: ClosureState) -> Option<u8> {
         let other_op = matches!(self.origin, SourceOrigin::OtherLogOp);
-        if matches!(axis, PartitionAxis::Purpose) && other_op && matches!(closure.drill, AxisClosure::Open) {
+        if matches!(axis, PartitionAxis::Purpose)
+            && other_op
+            && matches!(closure.drill, AxisClosure::Open)
+        {
             return None;
         }
         if matches!(axis, PartitionAxis::Drill)
-            && ((mask & D_OVERFLOW) != 0 || (other_op && matches!(closure.purpose, AxisClosure::Open)))
+            && ((mask & D_OVERFLOW) != 0
+                || (other_op && matches!(closure.purpose, AxisClosure::Open)))
         {
             return None;
         }
@@ -250,11 +238,19 @@ impl Source {
             PartitionAxis::Purpose => {
                 let drill_calls = self.dr_forced + self.dr_other + self.dr_unknown;
                 let mask = if self.any_tag.max.is_zero() { 0 } else { P_ALL };
-                ([self.verify, self.retry, drill_calls, self.untagged], mask, self.any_tag)
+                (
+                    [self.verify, self.retry, drill_calls, self.untagged],
+                    mask,
+                    self.any_tag,
+                )
             }
             PartitionAxis::Drill => {
-                let fixed =
-                    [self.dr_forced, self.verify + self.retry + self.dr_other, self.dr_unknown, 0];
+                let fixed = [
+                    self.dr_forced,
+                    self.verify + self.retry + self.dr_other,
+                    self.dr_unknown,
+                    0,
+                ];
                 let (mask, flex) = if self.untagged > 0 {
                     (D_OTHER | D_UNKNOWN, Interval::exact(self.untagged))
                 } else if !self.any_tag.max.is_zero() {
@@ -300,6 +296,13 @@ impl Source {
             }
         }
         let (fixed, flex_mask, flex) = self.axis_calls(axis, closure.drill);
-        AxisSource { fixed, flex_mask, flex, complete: self.complete, bytes: self.bytes, cross_byte_caps }
+        AxisSource {
+            fixed,
+            flex_mask,
+            flex,
+            complete: self.complete,
+            bytes: self.bytes,
+            cross_byte_caps,
+        }
     }
 }

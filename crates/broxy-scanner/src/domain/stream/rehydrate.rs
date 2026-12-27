@@ -86,8 +86,9 @@ where
         if allowed {
             match resolve(&span.handle) {
                 Ok(bytes) => {
-                    let s = String::from_utf8(bytes)
-                        .map_err(|_| ScannerError::NonUtf8Replacement(span.handle.as_str().to_string()))?;
+                    let s = String::from_utf8(bytes).map_err(|_| {
+                        ScannerError::NonUtf8Replacement(span.handle.as_str().to_string())
+                    })?;
                     out.push_str(&s);
                 }
                 Err(VaultError::NotFound(_)) => {

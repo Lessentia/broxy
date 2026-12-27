@@ -102,7 +102,11 @@ pub(super) fn open_and_lock_existing(dir: &Path) -> Result<File, ProxyError> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn open_and_lock_ca_dir(dir: &Path, _created: bool, _allowed_mask: u32) -> Result<File, ProxyError> {
+fn open_and_lock_ca_dir(
+    dir: &Path,
+    _created: bool,
+    _allowed_mask: u32,
+) -> Result<File, ProxyError> {
     let lock = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
@@ -280,7 +284,10 @@ pub(super) fn read_private_key(key_path: &Path) -> Result<Zeroizing<Vec<u8>>, Pr
         .open(key_path)
         .map_err(io_err)?;
     let metadata = input.metadata().map_err(io_err)?;
-    if !metadata.is_file() || metadata.permissions().mode() & 0o7777 != 0o600 || metadata.len() > 4096 {
+    if !metadata.is_file()
+        || metadata.permissions().mode() & 0o7777 != 0o600
+        || metadata.len() > 4096
+    {
         return Err(dir_error());
     }
     let mut pem = Zeroizing::new(Vec::with_capacity(4096));

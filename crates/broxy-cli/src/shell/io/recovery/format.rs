@@ -12,7 +12,15 @@ pub(super) fn format_fault(ctx: &RecoveryContext, fault: &OutputError, stderr_ok
     };
     let protection = ctx.protection.map_or("unknown", ProtectionState::as_str);
     let child_label = child.label();
-    if !stderr_ok || matches!(fault, OutputError::Fault { stream: OutputStream::Stderr, .. }) {
+    if !stderr_ok
+        || matches!(
+            fault,
+            OutputError::Fault {
+                stream: OutputStream::Stderr,
+                ..
+            }
+        )
+    {
         return format!(
             "broxy: {fault} (child={child_label}, protection={protection}, output=channel_unavailable)\n"
         );
@@ -78,10 +86,14 @@ pub fn format_refusal_with_stop(receipt: &RefusalReceipt, stop: ChildStop) -> St
         String::new()
     };
     let extra = match receipt.availability {
-        OutputAvailability::SafeTriage { prefix_lines: Some(lines) } => {
+        OutputAvailability::SafeTriage {
+            prefix_lines: Some(lines),
+        } => {
             format!("safe_summary=triage_prefix, safe_prefix_lines={lines}")
         }
-        OutputAvailability::SafeTriage { prefix_lines: None } => "safe_summary=triage_fallback".to_owned(),
+        OutputAvailability::SafeTriage { prefix_lines: None } => {
+            "safe_summary=triage_fallback".to_owned()
+        }
         OutputAvailability::PartialRawStream {
             stdout_bytes,
             stderr_bytes,

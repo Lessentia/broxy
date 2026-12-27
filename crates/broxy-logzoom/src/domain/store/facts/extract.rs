@@ -110,7 +110,15 @@ pub(super) fn extract_records(
             next_hit_line = Some(line_no);
             break;
         }
-        records.push(materialize_hit(rows, idx, line_no, text, hit, &mut cursor, query));
+        records.push(materialize_hit(
+            rows,
+            idx,
+            line_no,
+            text,
+            hit,
+            &mut cursor,
+            query,
+        ));
     }
     (records, next_hit_line)
 }

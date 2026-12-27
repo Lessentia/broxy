@@ -1,11 +1,18 @@
 //! Only complete, positively identified progress rows can become a group.
 //! An online group points to its original lines. Offline it carries each name and version.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Progress { Compile, Check, Passed }
+enum Progress {
+    Compile,
+    Check,
+    Passed,
+}
 
 fn row(line: &str) -> Option<(Progress, &str)> {
     let line = line.strip_suffix('\n')?;
-    let line = line.strip_suffix('\r').unwrap_or(line).trim_start_matches(' ');
+    let line = line
+        .strip_suffix('\r')
+        .unwrap_or(line)
+        .trim_start_matches(' ');
     let (prefix, rest) = line.split_once(' ')?;
     let valid = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-');
     let kind = match prefix {
@@ -19,11 +26,15 @@ fn row(line: &str) -> Option<(Progress, &str)> {
         _ => return None,
     };
     let (name, version) = rest.split_once(" v")?;
-    if name.is_empty() || !name.bytes().all(valid) { return None; }
+    if name.is_empty() || !name.bytes().all(valid) {
+        return None;
+    }
     let mut parts = version.split('.');
     for _ in 0..3 {
         let n = parts.next()?;
-        if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) { return None; }
+        if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
     }
     parts.next().is_none().then_some((kind, rest))
 }
@@ -40,11 +51,15 @@ pub(super) fn group(text: &str, retained: bool) -> Option<String> {
         let range = text.substr_range(line)?;
         let mut end = range.end;
         let mut count = 1;
-        while let Some((_, more)) = lines.next_if(|(_, s)| row(s).is_some_and(|(next, _)| next == kind)) {
+        while let Some((_, more)) =
+            lines.next_if(|(_, s)| row(s).is_some_and(|(next, _)| next == kind))
+        {
             end += more.len();
             count += 1;
         }
-        if count < 3 { continue; }
+        if count < 3 {
+            continue;
+        }
         let label = match kind {
             Progress::Compile => "Compiling",
             Progress::Check => "Checking",
@@ -52,7 +67,11 @@ pub(super) fn group(text: &str, retained: bool) -> Option<String> {
         };
         out.push_str(&text[copied..range.start]);
         if retained {
-            out.push_str(&format!("L{}..{} {label} [x{count}]", index + 1, index + count));
+            out.push_str(&format!(
+                "L{}..{} {label} [x{count}]",
+                index + 1,
+                index + count
+            ));
         } else {
             out.push_str(label);
             for part in text[range.start..end].split_inclusive('\n') {
@@ -63,7 +82,9 @@ pub(super) fn group(text: &str, retained: bool) -> Option<String> {
         out.push('\n');
         copied = end;
     }
-    if copied == 0 { return None; }
+    if copied == 0 {
+        return None;
+    }
     out.push_str(&text[copied..]);
     Some(out)
 }

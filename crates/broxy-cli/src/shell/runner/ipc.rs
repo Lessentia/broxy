@@ -23,21 +23,48 @@ pub(super) fn run_ipc(
         err.message
     })?;
     match (&request, reply) {
-        (IpcRequest::LogSlice { .. }, IpcResponse::Text { text }) => { terminal.out(format_args!("{text}")); }
-        (IpcRequest::LogTriage { .. }, IpcResponse::Text { text }) => { terminal.out_line(format_args!("{text}")); }
+        (IpcRequest::LogSlice { .. }, IpcResponse::Text { text }) => {
+            terminal.out(format_args!("{text}"));
+        }
+        (IpcRequest::LogTriage { .. }, IpcResponse::Text { text }) => {
+            terminal.out_line(format_args!("{text}"));
+        }
         (IpcRequest::LogView { view, .. }, IpcResponse::Presented { text, notice, .. }) => {
-            terminal.log_page(view, broxy_logzoom::RawSlice { text, truncation_notice: notice });
+            terminal.log_page(
+                view,
+                broxy_logzoom::RawSlice {
+                    text,
+                    truncation_notice: notice,
+                },
+            );
         }
         (IpcRequest::LogSliceRaw { .. }, IpcResponse::Presented { text, notice, .. }) => {
             terminal.out(format_args!("{text}"));
-            if let Some(note) = notice { terminal.err_line(format_args!("broxy: {note}")); }
+            if let Some(note) = notice {
+                terminal.err_line(format_args!("broxy: {note}"));
+            }
         }
-        (IpcRequest::Burn, IpcResponse::Burned { vault_entries, log_entries }) => {
-            terminal.out_line(format_args!("BURNED vault_entries={vault_entries} log_entries={log_entries}"));
+        (
+            IpcRequest::Burn,
+            IpcResponse::Burned {
+                vault_entries,
+                log_entries,
+            },
+        ) => {
+            terminal.out_line(format_args!(
+                "BURNED vault_entries={vault_entries} log_entries={log_entries}"
+            ));
         }
-        (IpcRequest::Stats, IpcResponse::Stats {
-            live_entries, tainted_entries, mlocked_entries, burned_total, logs_stored,
-        }) => {
+        (
+            IpcRequest::Stats,
+            IpcResponse::Stats {
+                live_entries,
+                tainted_entries,
+                mlocked_entries,
+                burned_total,
+                logs_stored,
+            },
+        ) => {
             terminal.out_line(format_args!(
                 "live={live_entries} tainted={tainted_entries} mlocked={mlocked_entries} burned={burned_total} logs={logs_stored}"
             ));
@@ -94,8 +121,12 @@ pub(super) fn run_log_grep(
             SliceFormat::Numbered => {
                 let start = hit.line_number;
                 let mut end = start;
-                while agent && hits.next_if(|next| next.text == hit.text
-                    && end.checked_add(1) == Some(next.line_number)).is_some()
+                while agent
+                    && hits
+                        .next_if(|next| {
+                            next.text == hit.text && end.checked_add(1) == Some(next.line_number)
+                        })
+                        .is_some()
                 {
                     end += 1;
                 }

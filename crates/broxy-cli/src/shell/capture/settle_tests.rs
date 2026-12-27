@@ -9,11 +9,11 @@ use std::{
     time::Duration,
 };
 
-use super::outcome::{ManagedChild, RefusalWait, WaitClock, WaitPolicy, settle_child};
 use super::super::io::{
     ChildState, ChildStop, OutputAvailability, OutputStream, RefusalReceipt, ShellIo, Terminal,
     format_refusal_with_stop,
 };
+use super::outcome::{ManagedChild, RefusalWait, WaitClock, WaitPolicy, settle_child};
 use crate::domain::efficiency::{FailureReason, Stage};
 use broxy_proxy::IpcTermination;
 
@@ -125,18 +125,25 @@ fn complete_waits_ordinarily_and_after_eof_preserves_status_within_grace() -> io
         run_virtual(FakeChild::new(None, exit_status(0)), RefusalWait::Complete)?;
     assert_eq!(status.and_then(|s| s.code()), Some(0));
     assert_eq!(stop, ChildStop::NotRequested);
-    assert_eq!((child.wait_calls, child.kill_calls, elapsed), (1, 0, Duration::ZERO));
+    assert_eq!(
+        (child.wait_calls, child.kill_calls, elapsed),
+        (1, 0, Duration::ZERO)
+    );
 
     // Immediate exit on AfterEof: zero sleep, zero kill.
-    let (status, stop, child, elapsed) =
-        run_virtual(FakeChild::new(Some(1), exit_status(7)), RefusalWait::AfterEof)?;
+    let (status, stop, child, elapsed) = run_virtual(
+        FakeChild::new(Some(1), exit_status(7)),
+        RefusalWait::AfterEof,
+    )?;
     assert_eq!(status.and_then(|s| s.code()), Some(7));
     assert_eq!(stop, ChildStop::NotRequested);
     assert_eq!((child.kill_calls, elapsed), (0, Duration::ZERO));
 
     // Delayed exit at 75ms (poll #4: 0ms, 25ms, 50ms, 75ms < 250ms grace): zero kill.
-    let (status, stop, child, elapsed) =
-        run_virtual(FakeChild::new(Some(4), exit_status(42)), RefusalWait::AfterEof)?;
+    let (status, stop, child, elapsed) = run_virtual(
+        FakeChild::new(Some(4), exit_status(42)),
+        RefusalWait::AfterEof,
+    )?;
     assert_eq!(status.and_then(|s| s.code()), Some(42));
     assert_eq!(stop, ChildStop::NotRequested);
     assert_eq!((child.kill_calls, elapsed), (0, Duration::from_millis(75)));
@@ -161,7 +168,10 @@ fn mid_stream_checks_try_wait_first_and_separates_external_sigkill_from_stop() -
     let (status, stop, child, elapsed) = run_virtual(dead, RefusalWait::MidStream)?;
     assert_eq!(status.and_then(|s| s.signal()), Some(9));
     assert_eq!(stop, ChildStop::NotRequested);
-    assert_eq!((child.polls, child.kill_calls, elapsed), (1, 0, Duration::ZERO));
+    assert_eq!(
+        (child.polls, child.kill_calls, elapsed),
+        (1, 0, Duration::ZERO)
+    );
 
     let receipt = format_refusal_with_stop(
         &RefusalReceipt {
@@ -240,7 +250,10 @@ fn kill_failure_race_and_unkillable_child_are_bounded_and_honest() -> io::Result
         },
         stop,
     );
-    assert!(receipt.contains("child=still_running, stop_requested=true"), "{receipt}");
+    assert!(
+        receipt.contains("child=still_running, stop_requested=true"),
+        "{receipt}"
+    );
     assert!(!receipt.contains("child status "), "{receipt}");
     Ok(())
 }

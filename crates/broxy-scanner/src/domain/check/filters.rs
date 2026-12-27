@@ -61,7 +61,11 @@ fn is_complete_placeholder(value: &str) -> bool {
         return true;
     }
     if value.starts_with('<')
-        && (value.ends_with('>') || value.bytes().skip(1).all(|b| b.is_ascii_alphabetic() || matches!(b, b'_' | b'-')))
+        && (value.ends_with('>')
+            || value
+                .bytes()
+                .skip(1)
+                .all(|b| b.is_ascii_alphabetic() || matches!(b, b'_' | b'-')))
     {
         return true;
     }

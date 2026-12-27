@@ -5,6 +5,9 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+mod fixtures;
+use fixtures::build_self_signed_ec_ca;
+
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn create_dir_700(path: &Path) -> std::io::Result<()> {
@@ -105,8 +108,8 @@ fn unreadable_repair_rejects_nonempty_dir_and_restores_mode()
 }
 
 #[test]
-fn unreadable_repair_rejects_inode_swap_and_restores_mode()
--> Result<(), Box<dyn std::error::Error>> {
+fn unreadable_repair_rejects_inode_swap_and_restores_mode() -> Result<(), Box<dyn std::error::Error>>
+{
     let mut scratch = ScratchDir::new("ino")?;
     let dir = scratch.root.join("ca");
     let decoy = scratch.root.join("decoy");
@@ -149,58 +152,6 @@ fn pem_publication_and_reload_stay_in_locked_dir_after_rename()
     Ok(())
 }
 
-fn der_tlv(tag: u8, body: &[u8]) -> Vec<u8> {
-    let mut out = vec![tag];
-    if let Ok(short) = u8::try_from(body.len()) && short < 128 {
-        out.push(short);
-    } else {
-        let raw = body.len().to_be_bytes();
-        let bytes: Vec<u8> = raw.into_iter().skip_while(|&b| b == 0).collect();
-        out.push(0x80 | u8::try_from(bytes.len()).unwrap_or(0));
-        out.extend(bytes);
-    }
-    out.extend_from_slice(body);
-    out
-}
-
-fn build_self_signed_ec_ca(
-    alg: &'static ring::signature::EcdsaSigningAlgorithm,
-    curve_oid: &[u8],
-    sig_oid: &[u8],
-    cn: &str,
-    is_ca: bool,
-    not_after_utc: &[u8],
-) -> Result<(Vec<u8>, Vec<u8>), Box<dyn std::error::Error>> {
-    use ring::{rand::SystemRandom, signature::{EcdsaKeyPair, KeyPair}};
-    let rng = SystemRandom::new();
-    let pkcs8 = EcdsaKeyPair::generate_pkcs8(alg, &rng).map_err(|_| "ec keygen failed")?;
-    let pair = EcdsaKeyPair::from_pkcs8(alg, pkcs8.as_ref(), &rng).map_err(|_| "ec parse failed")?;
-    let sig_alg = der_tlv(0x30, &der_tlv(6, sig_oid));
-    let dn = der_tlv(0x30, &der_tlv(0x31, &der_tlv(0x30, &[der_tlv(6, &[85, 4, 3]), der_tlv(12, cn.as_bytes())].concat())));
-    let mut pub_bits = vec![0];
-    pub_bits.extend_from_slice(pair.public_key().as_ref());
-    let spki = der_tlv(0x30, &[
-        der_tlv(0x30, &[der_tlv(6, &[42, 134, 72, 206, 61, 2, 1]), der_tlv(6, curve_oid)].concat()),
-        der_tlv(3, &pub_bits),
-    ].concat());
-    let validity = der_tlv(0x30, &[der_tlv(23, b"200101000000Z"), der_tlv(23, not_after_utc)].concat());
-    let bc_inner = if is_ca { der_tlv(0x30, &der_tlv(1, &[255])) } else { der_tlv(0x30, &[]) };
-    let bc = der_tlv(0x30, &[der_tlv(6, &[85, 29, 19]), der_tlv(1, &[255]), der_tlv(4, &bc_inner)].concat());
-    let ski = der_tlv(0x30, &[der_tlv(6, &[85, 29, 14]), der_tlv(4, &der_tlv(4, &[0x11; 20]))].concat());
-    let tbs = der_tlv(0x30, &[
-        der_tlv(0xa0, &der_tlv(2, &[2])), der_tlv(2, &[1]), sig_alg.clone(),
-        dn.clone(), validity, dn, spki, der_tlv(0xa3, &der_tlv(0x30, &[bc, ski].concat())),
-    ].concat());
-    let sig = pair.sign(&rng, &tbs).map_err(|_| "ec sign failed")?;
-    let mut sig_bits = vec![0];
-    sig_bits.extend_from_slice(sig.as_ref());
-    let cert_der = der_tlv(0x30, &[tbs, sig_alg, der_tlv(3, &sig_bits)].concat());
-    Ok((
-        crate::domain::pem::encode_pem("PRIVATE KEY", pkcs8.as_ref())?,
-        crate::domain::pem::encode_pem("CERTIFICATE", &cert_der)?,
-    ))
-}
-
 #[test]
 fn load_existing_rejects_p384_ca_and_accepts_p256_for_signer()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -223,9 +174,18 @@ fn load_existing_rejects_p384_ca_and_accepts_p256_for_signer()
     fs::write(p384_dir.join(KEY_FILE), &p384_key)?;
     fs::set_permissions(p384_dir.join(KEY_FILE), fs::Permissions::from_mode(0o600))?;
     fs::write(p384_dir.join(CA_CERT_FILENAME), &p384_cert)?;
-    fs::set_permissions(p384_dir.join(CA_CERT_FILENAME), fs::Permissions::from_mode(0o600))?;
-    assert!(CaAuthority::load_existing(&p384_dir).is_err(), "load_existing must reject P-384");
-    assert!(CaAuthority::load_or_create(&p384_dir).is_err(), "load_or_create must reject P-384");
+    fs::set_permissions(
+        p384_dir.join(CA_CERT_FILENAME),
+        fs::Permissions::from_mode(0o600),
+    )?;
+    assert!(
+        CaAuthority::load_existing(&p384_dir).is_err(),
+        "load_existing must reject P-384"
+    );
+    assert!(
+        CaAuthority::load_or_create(&p384_dir).is_err(),
+        "load_or_create must reject P-384"
+    );
 
     // 2. Custom-subject P-256 CA completes an in-memory rustls TLS handshake with CaSigner.
     let custom_dir = scratch.root.join("custom_p256");
@@ -241,7 +201,10 @@ fn load_existing_rejects_p384_ca_and_accepts_p256_for_signer()
     fs::write(custom_dir.join(KEY_FILE), &c_key)?;
     fs::set_permissions(custom_dir.join(KEY_FILE), fs::Permissions::from_mode(0o600))?;
     fs::write(custom_dir.join(CA_CERT_FILENAME), &c_cert)?;
-    fs::set_permissions(custom_dir.join(CA_CERT_FILENAME), fs::Permissions::from_mode(0o600))?;
+    fs::set_permissions(
+        custom_dir.join(CA_CERT_FILENAME),
+        fs::Permissions::from_mode(0o600),
+    )?;
     let ca = CaAuthority::load_existing(&custom_dir)?;
     let mut signer = crate::CaSigner::new();
     let server_cfg = signer.config_for(&ca, "example.test")?;
@@ -274,7 +237,10 @@ fn load_existing_rejects_p384_ca_and_accepts_p256_for_signer()
             break;
         }
     }
-    assert!(!client.is_handshaking() && !server.is_handshaking(), "TLS handshake must succeed for custom-subject CA");
+    assert!(
+        !client.is_handshaking() && !server.is_handshaking(),
+        "TLS handshake must succeed for custom-subject CA"
+    );
 
     // 3. Multi-cert and truncated-PEM root.pem rejected by both load_existing and load_or_create.
     let mut multi = c_cert.clone();
@@ -295,12 +261,20 @@ fn load_existing_rejects_p384_ca_and_accepts_p256_for_signer()
     crate::verify_roots_pem(&bundle)?;
     crate::verify_trust_bundle_pem(&bundle, ca.certificate().as_ref(), false)?;
     let mut bad_der = ca.certificate_pem()?;
-    bad_der.extend_from_slice(b"-----BEGIN CERTIFICATE-----\nbm90LXg1MDk=\n-----END CERTIFICATE-----\n");
+    bad_der.extend_from_slice(
+        b"-----BEGIN CERTIFICATE-----\nbm90LXg1MDk=\n-----END CERTIFICATE-----\n",
+    );
     assert!(crate::verify_trust_bundle_pem(&bad_der, ca.certificate().as_ref(), false).is_err());
-    assert!(crate::verify_trust_bundle_pem(&ca.certificate_pem()?, ca.certificate().as_ref(), true).is_ok());
+    assert!(
+        crate::verify_trust_bundle_pem(&ca.certificate_pem()?, ca.certificate().as_ref(), true)
+            .is_ok()
+    );
 
     // 5. Rejects v3 non-CA (CA:FALSE) and expired P-256 certificates at load time.
-    for (label, is_ca, not_after) in [("non_ca", false, b"491231235959Z".as_slice()), ("expired", true, b"210101000000Z".as_slice())] {
+    for (label, is_ca, not_after) in [
+        ("non_ca", false, b"491231235959Z".as_slice()),
+        ("expired", true, b"210101000000Z".as_slice()),
+    ] {
         let dir = scratch.root.join(label);
         create_dir_700(&dir)?;
         let (k, c) = build_self_signed_ec_ca(
@@ -314,8 +288,14 @@ fn load_existing_rejects_p384_ca_and_accepts_p256_for_signer()
         fs::write(dir.join(KEY_FILE), &k)?;
         fs::set_permissions(dir.join(KEY_FILE), fs::Permissions::from_mode(0o600))?;
         fs::write(dir.join(CA_CERT_FILENAME), &c)?;
-        fs::set_permissions(dir.join(CA_CERT_FILENAME), fs::Permissions::from_mode(0o600))?;
-        assert!(CaAuthority::load_existing(&dir).is_err(), "{label} must be rejected");
+        fs::set_permissions(
+            dir.join(CA_CERT_FILENAME),
+            fs::Permissions::from_mode(0o600),
+        )?;
+        assert!(
+            CaAuthority::load_existing(&dir).is_err(),
+            "{label} must be rejected"
+        );
     }
     Ok(())
 }

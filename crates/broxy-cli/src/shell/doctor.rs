@@ -1,18 +1,19 @@
 //! Read-only checks. Kernel rules require sufficient permission to inspect.
-use super::io::Terminal;
-use super::{Outcome, ca, runner};
+use super::{Outcome, ca, io::Terminal, runner};
 use broxy_proxy::{
     CA_CERT_FILENAME, IpcRequest, IpcResponse, send_ipc_capabilities, send_ipc_request,
 };
 use broxy_vault::{MlockPolicy, MlockedBuffer};
 use std::{
-    env, fs,
+    fs,
     net::{SocketAddr, TcpStream},
     os::unix::fs::{FileTypeExt, MetadataExt},
     path::{Path, PathBuf},
     process::Command,
     time::Duration,
 };
+
+mod executables;
 
 fn connect_enabled(listen: SocketAddr) -> bool {
     use std::io::{Read, Write};
@@ -37,9 +38,6 @@ fn connect_enabled(listen: SocketAddr) -> bool {
                 )))
     };
     matches!(probe(), Ok(true))
-}
-fn executable(path: &Path) -> bool {
-    fs::metadata(path).is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0)
 }
 fn system_policy() -> bool {
     let path = Path::new("/etc/broxy/broxy.toml");
@@ -178,20 +176,13 @@ pub fn run(
     let cfg = runner::load_config(config, None)
         .map_err(|err| super::doctor_ru::sanitize_config_load_error(&err))?;
     let listen = cfg.proxy.listen.parse::<SocketAddr>()?;
-    let path = env::var_os("PATH").and_then(|v| {
-        env::split_paths(&v)
-            .map(|d| d.join("broxy"))
-            .find(|p| executable(p))
-    });
-    let local = env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/bin/broxy"));
-    terminal.out_line(format_args!(
-        "PATH executable={} ~/.local/bin/broxy={}",
-        path.as_deref()
-            .map_or_else(|| "missing".into(), |p| p.display().to_string()),
-        local.as_deref().is_some_and(executable)
-    ));
-    if override_socket.is_none() && cfg.proxy.ipc_socket.is_empty()
-        && matches!(broxy_proxy::SessionBinding::from_env()?, broxy_proxy::SessionBinding::Legacy)
+    executables::report(terminal);
+    if override_socket.is_none()
+        && cfg.proxy.ipc_socket.is_empty()
+        && matches!(
+            broxy_proxy::SessionBinding::from_env()?,
+            broxy_proxy::SessionBinding::Legacy
+        )
         && let Some(ws) = super::session::Workspace::automatic()?
     {
         let status = match ws.lease(super::session::Access::Read) {

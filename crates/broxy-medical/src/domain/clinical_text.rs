@@ -13,23 +13,8 @@ pub struct TextScrubStats {
     pub occupation_marker_seen: bool,
 }
 
-const LINE_REDACT_RULES: &[(&[&str], &str, bool, bool)] = &[
-    (&["пациент:", "фио пациента:", "фио:", "больной:", "больная:"], "[PATIENT_REDACTED]", false, false),
-    (&["родственник:", "контактное лицо:"], "[RELATIVE_REDACTED]", false, false),
-    (&["лечащий врач:", "врач:", "исполнитель:", "зав. отделением:", "медсестра:"], "[CLINICIAN_REDACTED]", false, false),
-    (&["клиника:", "медорганизация:", "организация:", "больница:", "поликлиника:"], "[ORG_REDACTED]", false, false),
-    (&["отделение:", "корпус:", "палата:", "койка:"], "[UNIT_REDACTED]", false, false),
-    (&["адрес:", "проживает:", "населенный пункт:", "населённый пункт:", "город:", "село:", "деревня:", "район:"], "[GEO_REDACTED]", true, false),
-    (&["место работы:", "место учебы:", "место учёбы:", "профессия:", "должность:", "работает:"], "[OCCUPATION_REDACTED]", false, true),
-    (&["иб №", "иб:", "история болезни:", "амб. карта:", "амбулаторная карта:", "карта №", "номер карты:"], "[RECORD_ID_REDACTED]", false, false),
-];
-
-const DOB_PREFIXES: &[&str] = &[
-    "дата рождения:",
-    "др:",
-    "д.р.:",
-    "рожд.:",
-];
+mod labels;
+use labels::{DOB_PREFIXES, LINE_REDACT_RULES};
 
 /// Scrubs direct identifiers, institutional markers, DOBs, and calendar dates from Russian clinical text.
 #[must_use]
@@ -104,7 +89,11 @@ fn scrub_single_line(
     after_dates
 }
 
-fn match_prefix<'a>(lower: &str, original: &'a str, prefixes: &[&str]) -> Option<(&'a str, &'a str)> {
+fn match_prefix<'a>(
+    lower: &str,
+    original: &'a str,
+    prefixes: &[&str],
+) -> Option<(&'a str, &'a str)> {
     for &p in prefixes {
         if lower.starts_with(p) {
             let byte_len = p.len();
@@ -135,8 +124,12 @@ fn scrub_inline_identifiers(input: &str) -> (String, usize) {
 fn replace_email(text: &str) -> (String, usize) {
     let mut out = String::with_capacity(text.len());
     let mut count = 0usize;
-    for part in text.split_inclusive(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '"' | '<' | '>' | '(' | ')')) {
-        let trimmed_end = part.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '"' | '<' | '>' | '(' | ')'));
+    for part in text.split_inclusive(|c: char| {
+        c.is_whitespace() || matches!(c, ',' | ';' | '"' | '<' | '>' | '(' | ')')
+    }) {
+        let trimmed_end = part.trim_end_matches(|c: char| {
+            c.is_whitespace() || matches!(c, ',' | ';' | '"' | '<' | '>' | '(' | ')')
+        });
         let suffix = part.get(trimmed_end.len()..).unwrap_or("");
         if is_email_token(trimmed_end) {
             out.push_str("[EMAIL_REDACTED]");
@@ -159,7 +152,10 @@ fn replace_pattern(
     let mut count = 0usize;
     let mut idx = 0usize;
     while idx < text.len() {
-        let left_ok = idx == 0 || bytes.get(idx - 1).is_none_or(|b| !b.is_ascii_alphanumeric());
+        let left_ok = idx == 0
+            || bytes
+                .get(idx - 1)
+                .is_none_or(|b| !b.is_ascii_alphanumeric());
         if left_ok && let Some(len) = matcher(bytes, idx) {
             let end = idx + len;
             let right_ok = bytes.get(end).is_none_or(|b| !b.is_ascii_alphanumeric());
@@ -270,5 +266,7 @@ fn is_email_token(tok: &str) -> bool {
 }
 
 fn digits(slice: &[u8], range: std::ops::Range<usize>) -> bool {
-    slice.get(range).is_some_and(|s| s.iter().all(u8::is_ascii_digit))
+    slice
+        .get(range)
+        .is_some_and(|s| s.iter().all(u8::is_ascii_digit))
 }

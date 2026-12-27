@@ -31,7 +31,8 @@ fn test_via_cargo(
 ) -> Result<Output> {
     let mut cmd = cargo_with_target(root, target_dir, "test", linker_flag);
     cmd.env("CARGO_BUILD_JOBS", cargo_jobs.to_string())
-        .arg("-p").arg(m.package);
+        .arg("-p")
+        .arg(m.package);
     if m.target == "bin" {
         cmd.args(["--bin", "broxy"]);
     } else {
@@ -48,11 +49,7 @@ fn test_via_cargo(
         .output()?)
 }
 
-fn baseline_direct(
-    m: &Mutant,
-    graph: &WorkspaceGraph,
-    compiled: &CompiledSuite,
-) -> Result<Output> {
+fn baseline_direct(m: &Mutant, graph: &WorkspaceGraph, compiled: &CompiledSuite) -> Result<Output> {
     let exe = if m.target == "bin" {
         compiled
             .bin_test_bins
@@ -62,7 +59,12 @@ fn baseline_direct(
             .integration_bins
             .get(&(m.package.to_owned(), m.target.to_owned()))
     }
-    .ok_or_else(|| format!("missing compiled baseline binary for {}/{}", m.package, m.target))?;
+    .ok_or_else(|| {
+        format!(
+            "missing compiled baseline binary for {}/{}",
+            m.package, m.target
+        )
+    })?;
     let pkg_dir = &graph
         .packages
         .get(m.package)

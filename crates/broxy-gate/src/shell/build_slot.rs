@@ -131,12 +131,7 @@ fn valid_pool_origin(origin_path: &Path, slot: &Path, repo: Option<&Path>, uid: 
     }
 }
 
-fn is_valid_pool_lease(
-    arena_owner: &Path,
-    tmp: &Path,
-    cargo: &Path,
-    repo: Option<&Path>,
-) -> bool {
+fn is_valid_pool_lease(arena_owner: &Path, tmp: &Path, cargo: &Path, repo: Option<&Path>) -> bool {
     let Some(uid) = current_uid() else {
         return false;
     };
@@ -166,8 +161,8 @@ pub(super) fn managed_tmp(repo: Option<&Path>) -> Result<Option<PathBuf>> {
         return Err(RUN_IN_POOL.into());
     }
     let tmp = env::temp_dir();
-    let in_scope = fs::read_to_string("/proc/self/cgroup")
-        .is_ok_and(|text| in_ramshift_cgroup(&text));
+    let in_scope =
+        fs::read_to_string("/proc/self/cgroup").is_ok_and(|text| in_ramshift_cgroup(&text));
     let arena_owner = Path::new(ARENA_ROOT).join(ARENA_OWNER_NAME);
     if in_scope
         && env::var("VINT_ARENA_SHIM_ACTIVE").as_deref() == Ok("1")
@@ -185,7 +180,11 @@ mod tests {
     use super::*;
     use std::os::unix::fs::{PermissionsExt, symlink};
 
-    fn make_slot(parent: &Path, name: &str, repo: &Path) -> Result<(PathBuf, PathBuf, PathBuf, File)> {
+    fn make_slot(
+        parent: &Path,
+        name: &str,
+        repo: &Path,
+    ) -> Result<(PathBuf, PathBuf, PathBuf, File)> {
         let slot = parent.join(name);
         let tmp = slot.join("tmp");
         let cargo = slot.join("cargo");
@@ -219,10 +218,20 @@ mod tests {
 
         let (slot, tmp, cargo, holder) = make_slot(&owner, "broxy-slot-0", &repo)?;
         assert!(is_valid_pool_lease(&owner, &tmp, &cargo, Some(&repo)));
-        assert!(!is_valid_pool_lease(&owner, &tmp, &cargo, Some(&other_repo)));
+        assert!(!is_valid_pool_lease(
+            &owner,
+            &tmp,
+            &cargo,
+            Some(&other_repo)
+        ));
         let nested_copy = tmp.join("clean-copy");
         fs::create_dir(&nested_copy)?;
-        assert!(is_valid_pool_lease(&owner, &tmp, &cargo, Some(&nested_copy)));
+        assert!(is_valid_pool_lease(
+            &owner,
+            &tmp,
+            &cargo,
+            Some(&nested_copy)
+        ));
 
         // Idle unlocked slot must be rejected; explicit unlock precedes drop so a
         // concurrent fork() cannot inherit the open file description's flock, and
@@ -264,9 +273,15 @@ mod tests {
         symlink(&target_origin, sym_slot.join(".pool-origin"))?;
         assert!(!is_valid_pool_lease(&owner, &s_tmp, &s_cargo, Some(&repo)));
 
-        assert!(in_ramshift_cgroup("0::/user.slice/user-1002.slice/user@1002.service/vintbuild.slice/vintbuild-1.scope\n"));
-        assert!(in_ramshift_cgroup("0::/user.slice/user-1002.slice/user@1002.service/vintcheck.slice/run.scope\n"));
-        assert!(!in_ramshift_cgroup("0::/user.slice/user-1002.slice/user@1002.service/app.slice/t3code.service\n"));
+        assert!(in_ramshift_cgroup(
+            "0::/user.slice/user-1002.slice/user@1002.service/vintbuild.slice/vintbuild-1.scope\n"
+        ));
+        assert!(in_ramshift_cgroup(
+            "0::/user.slice/user-1002.slice/user@1002.service/vintcheck.slice/run.scope\n"
+        ));
+        assert!(!in_ramshift_cgroup(
+            "0::/user.slice/user-1002.slice/user@1002.service/app.slice/t3code.service\n"
+        ));
 
         fs::remove_dir_all(base)?;
         Ok(())

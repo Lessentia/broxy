@@ -34,7 +34,14 @@ pub fn find_high_entropy_spans(
             syntax.finish();
         }
     }
-    collect_entropy_spans(text, min_len, threshold_milli, excluded, &syntax.breaks, |_| {})
+    collect_entropy_spans(
+        text,
+        min_len,
+        threshold_milli,
+        excluded,
+        &syntax.breaks,
+        |_| {},
+    )
 }
 
 /// Structural separators split tokens *before* scoring. Protected handles and detected
@@ -190,7 +197,8 @@ fn is_entropy_secret_candidate(token: &str, threshold_milli: u32) -> bool {
     if bytes.iter().all(u8::is_ascii_hexdigit) {
         // Hex carries at most four bits per symbol. Express its score on the
         // six-bit base64 scale used for general tokens.
-        return bytes.len() >= 32 && shannon_entropy_milli(bytes) * 3 >= threshold_milli.saturating_mul(2);
+        return bytes.len() >= 32
+            && shannon_entropy_milli(bytes) * 3 >= threshold_milli.saturating_mul(2);
     }
     if is_metadata_slug(token) || is_camel_case_words(token) || is_screaming_snake(token) {
         return false;

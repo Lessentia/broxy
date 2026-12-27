@@ -63,11 +63,17 @@ pub(super) struct Interval {
 
 impl Interval {
     pub(super) const fn exact(n: u128) -> Self {
-        Self { min: n, max: Bound::Exact(n) }
+        Self {
+            min: n,
+            max: Bound::Exact(n),
+        }
     }
 
     pub(super) const fn unbounded() -> Self {
-        Self { min: 0, max: Bound::Unbounded }
+        Self {
+            min: 0,
+            max: Bound::Unbounded,
+        }
     }
 
     pub(super) const fn from_gap(gap: AxisGap) -> Self {
@@ -78,11 +84,17 @@ impl Interval {
     }
 
     pub(super) fn from_u64(value: u64) -> Self {
-        Self { min: u128::from(value), max: Bound::from_u64(value) }
+        Self {
+            min: u128::from(value),
+            max: Bound::from_u64(value),
+        }
     }
 
     pub(super) const fn add(self, other: Self) -> Self {
-        Self { min: self.min + other.min, max: self.max.add(other.max) }
+        Self {
+            min: self.min + other.min,
+            max: self.max.add(other.max),
+        }
     }
 
     pub(super) const fn is_exact(self) -> bool {

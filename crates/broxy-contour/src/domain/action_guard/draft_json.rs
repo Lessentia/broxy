@@ -36,7 +36,10 @@ pub enum DraftNode {
 impl DraftNode {
     /// Rewrites string leaves in place via `f` without ever altering object keys, booleans,
     /// or structural JSON grammar (e.g. quotes inside a resolved person name are safely escaped).
-    pub fn map_strings<E>(&mut self, f: &mut impl FnMut(&str) -> Result<String, E>) -> Result<(), E> {
+    pub fn map_strings<E>(
+        &mut self,
+        f: &mut impl FnMut(&str) -> Result<String, E>,
+    ) -> Result<(), E> {
         match self {
             Self::Str(s) => {
                 *s = f(s)?;

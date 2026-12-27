@@ -116,13 +116,8 @@ impl StreamRedactor {
                 probe: 0,
                 return_to_mixed_at_nl: true,
             };
-            let tail = self.push_strict_slice(
-                (&oversized, false),
-                rules,
-                ctx,
-                (store, redact_doc),
-                out,
-            )?;
+            let tail =
+                self.push_strict_slice((&oversized, false), rules, ctx, (store, redact_doc), out)?;
             return Ok((input.len(), tail));
         }
         line_buf.push_str(input);
@@ -199,9 +194,8 @@ impl StreamRedactor {
                     return Err(err);
                 }
                 // Route the fixed marker through StreamScanner so FIFO line order is preserved.
-                let mut marker = String::with_capacity(
-                    OMITTED_MALFORMED_JSON_LINE.len() + line_ending.len(),
-                );
+                let mut marker =
+                    String::with_capacity(OMITTED_MALFORMED_JSON_LINE.len() + line_ending.len());
                 marker.push_str(OMITTED_MALFORMED_JSON_LINE);
                 marker.push_str(line_ending);
                 self.scan_into(&marker, rules, ctx, store, out)?;

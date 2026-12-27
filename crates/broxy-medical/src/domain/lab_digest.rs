@@ -141,7 +141,12 @@ pub fn format_lab_digest(
         let formatted_points: Vec<String> = points
             .iter()
             .map(|(rel, value, flag)| {
-                format!("{} {}{}", rel.format_marker(), format_number(*value), flag.glyph())
+                format!(
+                    "{} {}{}",
+                    rel.format_marker(),
+                    format_number(*value),
+                    flag.glyph()
+                )
             })
             .collect();
         let header = if unit.is_empty() {

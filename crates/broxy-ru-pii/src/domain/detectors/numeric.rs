@@ -13,10 +13,28 @@ use crate::domain::detectors::formatted::{
 use crate::domain::types::{DetectedRuSpan, DetectionBasis, RuEntityKind};
 
 const BANK_CONTEXT: &[&str] = &[
-    "бик", "bik", "банк", "р/с", "к/с", "расчетн", "корр", "счет", "реквизит", "account",
+    "бик",
+    "bik",
+    "банк",
+    "р/с",
+    "к/с",
+    "расчетн",
+    "корр",
+    "счет",
+    "реквизит",
+    "account",
 ];
-const KPP_CONTEXT: &[&str] = &["кпп", "kpp", "инн", "огрн", "организац", "контрагент", "реквизит"];
-pub(crate) const OMS_CONTEXT: &[&str] = &["омс", "полис", "енп", "смо", "oms", "медицин", "пациент"];
+const KPP_CONTEXT: &[&str] = &[
+    "кпп",
+    "kpp",
+    "инн",
+    "огрн",
+    "организац",
+    "контрагент",
+    "реквизит",
+];
+pub(crate) const OMS_CONTEXT: &[&str] =
+    &["омс", "полис", "енп", "смо", "oms", "медицин", "пациент"];
 pub(crate) const SNILS_CONTEXT: &[&str] = &["снилс", "snils", "пфр", "сфр", "страхов"];
 const TIMESTAMP_CONTEXT: &[&str] = &["timestamp", "epoch", "created_at", "updated_at", "unix_ts"];
 
@@ -87,7 +105,13 @@ fn scan_contiguous_tokens(
 
     for (&(start, end), &paired) in candidate_biks.iter().zip(paired_biks.iter()) {
         if paired {
-            push(out, start, end, RuEntityKind::Bik, DetectionBasis::ChecksumVerified);
+            push(
+                out,
+                start,
+                end,
+                RuEntityKind::Bik,
+                DetectionBasis::ChecksumVerified,
+            );
         }
     }
 }
@@ -137,11 +161,23 @@ fn classify_card_or_oms(
 ) {
     let win = context_window(text, start, end, 48, 16);
     if window_has_any(&win, OMS_CONTEXT) && is_valid_oms_enp(token) {
-        push(out, start, end, RuEntityKind::OmsPolicy, DetectionBasis::ChecksumVerified);
+        push(
+            out,
+            start,
+            end,
+            RuEntityKind::OmsPolicy,
+            DetectionBasis::ChecksumVerified,
+        );
         return;
     }
     if let Some(network) = validate_card_number(token) {
-        push(out, start, end, card_kind(network), DetectionBasis::ChecksumVerified);
+        push(
+            out,
+            start,
+            end,
+            card_kind(network),
+            DetectionBasis::ChecksumVerified,
+        );
     }
 }
 
@@ -158,12 +194,24 @@ fn classify_contiguous_11(
             let looks_like_phone = token.starts_with("79") || token.starts_with("89");
             let explicit_snils = window_has_any(&win, SNILS_CONTEXT);
             if explicit_snils || !looks_like_phone {
-                push(out, start, end, RuEntityKind::Snils, DetectionBasis::ChecksumVerified);
+                push(
+                    out,
+                    start,
+                    end,
+                    RuEntityKind::Snils,
+                    DetectionBasis::ChecksumVerified,
+                );
             }
         }
         SnilsCheck::LegacyRangeUnchecked => {
             if window_has_any(&win, SNILS_CONTEXT) {
-                push(out, start, end, RuEntityKind::Snils, DetectionBasis::ContextVerified);
+                push(
+                    out,
+                    start,
+                    end,
+                    RuEntityKind::Snils,
+                    DetectionBasis::ContextVerified,
+                );
             }
         }
         SnilsCheck::Invalid => {}
@@ -184,7 +232,13 @@ fn classify_contiguous_10(
     if window_has_any(&win, TIMESTAMP_CONTEXT) {
         return;
     }
-    push(out, start, end, RuEntityKind::InnOrg, DetectionBasis::ChecksumVerified);
+    push(
+        out,
+        start,
+        end,
+        RuEntityKind::InnOrg,
+        DetectionBasis::ChecksumVerified,
+    );
 }
 
 fn classify_contiguous_9(
@@ -196,11 +250,23 @@ fn classify_contiguous_9(
 ) {
     let win = context_window(text, start, end, 48, 16);
     if is_valid_bik(token) && window_has_any(&win, BANK_CONTEXT) {
-        push(out, start, end, RuEntityKind::Bik, DetectionBasis::ContextVerified);
+        push(
+            out,
+            start,
+            end,
+            RuEntityKind::Bik,
+            DetectionBasis::ContextVerified,
+        );
         return;
     }
     if is_valid_kpp(token) && window_has_any(&win, KPP_CONTEXT) {
-        push(out, start, end, RuEntityKind::Kpp, DetectionBasis::ContextVerified);
+        push(
+            out,
+            start,
+            end,
+            RuEntityKind::Kpp,
+            DetectionBasis::ContextVerified,
+        );
     }
 }
 

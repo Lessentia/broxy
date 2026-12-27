@@ -58,13 +58,23 @@ impl LineBuffer {
         emit: &mut impl FnMut(LineKind, &str) -> io::Result<()>,
     ) -> io::Result<&'a str> {
         let Some(nl) = chunk.find('\n') else {
-            emit(LineKind::OversizedChunk { completed_line: false }, chunk)?;
+            emit(
+                LineKind::OversizedChunk {
+                    completed_line: false,
+                },
+                chunk,
+            )?;
             return Ok("");
         };
         let finish = chunk
             .get(..=nl)
             .ok_or_else(|| io::Error::other("invalid oversized line end"))?;
-        emit(LineKind::OversizedChunk { completed_line: true }, finish)?;
+        emit(
+            LineKind::OversizedChunk {
+                completed_line: true,
+            },
+            finish,
+        )?;
         self.mid_oversized_line = false;
         chunk
             .get(nl + 1..)
@@ -90,14 +100,24 @@ impl LineBuffer {
             } else {
                 let pending = Zeroizing::new(std::mem::take(&mut *self.buf));
                 emit(LineKind::OversizedStart, &pending)?;
-                emit(LineKind::OversizedChunk { completed_line: true }, first)?;
+                emit(
+                    LineKind::OversizedChunk {
+                        completed_line: true,
+                    },
+                    first,
+                )?;
             }
             return Ok(rest);
         }
         if self.buf.len().saturating_add(chunk.len()) > MAX_RECOVERY_LINE_BYTES {
             let pending = Zeroizing::new(std::mem::take(&mut *self.buf));
             emit(LineKind::OversizedStart, &pending)?;
-            emit(LineKind::OversizedChunk { completed_line: false }, chunk)?;
+            emit(
+                LineKind::OversizedChunk {
+                    completed_line: false,
+                },
+                chunk,
+            )?;
             self.mid_oversized_line = true;
         } else {
             self.buf.push_str(chunk);

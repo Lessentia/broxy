@@ -40,10 +40,7 @@ fn odata_blocks_adversarial_draft_bypasses_and_privileged_actions() {
     let guard = ActionGuard::draft_only(RowBudget::new(100).unwrap());
 
     // 1–2. Literal and Unicode-escaped field names must enforce the same rule.
-    for payload_json in [
-        r#"{"Posted": true}"#,
-        r#"{"\u0050osted": true}"#,
-    ] {
+    for payload_json in [r#"{"Posted": true}"#, r#"{"\u0050osted": true}"#] {
         let err = guard
             .authorize_odata(ODataOperation::CreateDraft {
                 entity: "Document_Реализация".into(),
@@ -51,7 +48,8 @@ fn odata_blocks_adversarial_draft_bypasses_and_privileged_actions() {
             })
             .unwrap_err();
         assert!(
-            err.iter().any(|v| matches!(v, ActionViolation::PostedFlagForbidden(_))),
+            err.iter()
+                .any(|v| matches!(v, ActionViolation::PostedFlagForbidden(_))),
             "expected PostedFlagForbidden for {payload_json}"
         );
     }
@@ -90,29 +88,37 @@ fn odata_blocks_adversarial_draft_bypasses_and_privileged_actions() {
     }
 
     // 5. Privileged operations unconditionally forbidden
-    assert!(guard
-        .authorize_odata(ODataOperation::PostDocument {
-            entity: "Document_Реализация".into(),
-            key: "0001".into(),
-        })
-        .is_err());
-    assert!(guard
-        .authorize_odata(ODataOperation::DeleteEntity {
-            entity: "Catalog_Контрагенты".into(),
-            key: "0001".into(),
-        })
-        .is_err());
-    assert!(guard
-        .authorize_odata(ODataOperation::UpdatePermissions {
-            target: "agent".into(),
-            role: "ПолныеПрава".into(),
-        })
-        .is_err());
-    assert!(guard
-        .authorize_odata(ODataOperation::BankPaymentExecute {
-            payment_ref: "PAY-991".into(),
-        })
-        .is_err());
+    assert!(
+        guard
+            .authorize_odata(ODataOperation::PostDocument {
+                entity: "Document_Реализация".into(),
+                key: "0001".into(),
+            })
+            .is_err()
+    );
+    assert!(
+        guard
+            .authorize_odata(ODataOperation::DeleteEntity {
+                entity: "Catalog_Контрагенты".into(),
+                key: "0001".into(),
+            })
+            .is_err()
+    );
+    assert!(
+        guard
+            .authorize_odata(ODataOperation::UpdatePermissions {
+                target: "agent".into(),
+                role: "ПолныеПрава".into(),
+            })
+            .is_err()
+    );
+    assert!(
+        guard
+            .authorize_odata(ODataOperation::BankPaymentExecute {
+                payment_ref: "PAY-991".into(),
+            })
+            .is_err()
+    );
 
     // 6. Draft targeting privileged entity (users / permissions / bank execution)
     for bad_entity in [
@@ -120,12 +126,14 @@ fn odata_blocks_adversarial_draft_bypasses_and_privileged_actions() {
         "InformationRegister_ПраваДоступа",
         "Document_ПлатежноеПоручениеНаИсполнение",
     ] {
-        assert!(guard
-            .authorize_odata(ODataOperation::CreateDraft {
-                entity: bad_entity.into(),
-                payload_json: r#"{"Posted": false}"#.into(),
-            })
-            .is_err());
+        assert!(
+            guard
+                .authorize_odata(ODataOperation::CreateDraft {
+                    entity: bad_entity.into(),
+                    payload_json: r#"{"Posted": false}"#.into(),
+                })
+                .is_err()
+        );
     }
 
     // 7. Raw HTTP smuggling: /Post(), DELETE, $batch, path traversal, unbounded GET
@@ -250,10 +258,17 @@ fn sql_guard_allows_safe_bounded_queries_and_blocks_adversarial_bypasses() {
 
     // Verify allow_select_star policy works when explicitly chosen
     let permissive_star = ActionGuard::new(
-        broxy_contour::ODataPolicy::new(broxy_contour::GuardProfile::ReadOnly, RowBudget::new(50).unwrap()),
+        broxy_contour::ODataPolicy::new(
+            broxy_contour::GuardProfile::ReadOnly,
+            RowBudget::new(50).unwrap(),
+        ),
         SqlGuardPolicy::allow_select_star(RowBudget::new(50).unwrap()),
     );
-    assert!(permissive_star.authorize_sql("SELECT * FROM gl_codes LIMIT 10").is_ok());
+    assert!(
+        permissive_star
+            .authorize_sql("SELECT * FROM gl_codes LIMIT 10")
+            .is_ok()
+    );
 
     // Checked Deserialize for RowBudget rejects 0 and > 10_000
     assert!(serde_json::from_str::<RowBudget>("0").is_err());

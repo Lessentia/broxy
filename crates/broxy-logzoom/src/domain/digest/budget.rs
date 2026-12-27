@@ -7,9 +7,9 @@
 use std::collections::HashMap;
 
 use super::super::window::LineMap;
+use super::DigestConfig;
 use super::causal::ErrorBlock;
 use super::salience::LineTier;
-use super::DigestConfig;
 
 mod plan;
 mod secondary;
@@ -54,7 +54,13 @@ pub(super) fn render_agent_body(
     // For opaque non-zero failures (`unique_errors == 0`), prioritize `[TAIL]` before repeats/stderr.
     let opaque_tail = if plans.is_empty() && spec.is_failure {
         let cap = spec.budget.saturating_sub(out.len());
-        build_bounded_tail(map, lines, spec.tail_window, spec.config.max_line_chars, cap)
+        build_bounded_tail(
+            map,
+            lines,
+            spec.tail_window,
+            spec.config.max_line_chars,
+            cap,
+        )
     } else {
         String::new()
     };
@@ -95,7 +101,8 @@ pub(super) fn render_agent_body(
         // A diagnosed stderr failure must not inherit the end of a different stdout test.
         // Opaque failures retain their wider search for evidence above.
         let window = if spec.is_failure && errors.iter().any(|e| e.rows.start >= spec.boundary) {
-            spec.tail_window.min(lines.len().saturating_sub(spec.boundary))
+            spec.tail_window
+                .min(lines.len().saturating_sub(spec.boundary))
         } else {
             spec.tail_window
         };
@@ -146,7 +153,8 @@ fn admit_tier_zero(
     budget: usize,
 ) -> usize {
     let total = plans.len();
-    let max_notice = format!("... (+{total} omitted error blocks, L{max_line}..{max_line})\n").len();
+    let max_notice =
+        format!("... (+{total} omitted error blocks, L{max_line}..{max_line})\n").len();
     let mut admitted_count = 0usize;
     for &idx in order {
         let reserve = if admitted_count + 1 < total {

@@ -60,11 +60,7 @@ impl DaemonCapabilities {
     /// Optional disclosed grep ensures partial logs never drop omission notices on old clients.
     #[must_use]
     pub fn supports_log_grep_notice(&self) -> bool {
-        self.protocol_version == 2
-            && self
-                .capabilities
-                .iter()
-                .any(|c| c == Self::LOG_GREP_NOTICE)
+        self.protocol_version == 2 && self.capabilities.iter().any(|c| c == Self::LOG_GREP_NOTICE)
     }
 
     /// Optional structured error codes keep compatibility with older daemons.

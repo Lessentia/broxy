@@ -336,7 +336,10 @@ pub(super) fn choice_frame(meta: &JsonObject, index: u64, content: &str) -> Json
     let mut frame = meta.clone();
     let item = JsonNode::obj([
         ("index", JsonNode::from(index)),
-        ("delta", JsonNode::obj([("content", JsonNode::from(content))])),
+        (
+            "delta",
+            JsonNode::obj([("content", JsonNode::from(content))]),
+        ),
         ("finish_reason", JsonNode::Null),
     ]);
     frame.insert("choices".into(), JsonNode::Array(vec![item]));

@@ -167,7 +167,8 @@ impl TryFrom<RawBroxyConfig> for BroxyConfig {
     fn try_from(raw: RawBroxyConfig) -> Result<Self, Self::Error> {
         let defaults = Self::default();
         let profile = raw.profile.unwrap_or(defaults.profile);
-        let modules = ModulesConfig::for_profile(profile).configure(raw.modules.unwrap_or_default());
+        let modules =
+            ModulesConfig::for_profile(profile).configure(raw.modules.unwrap_or_default());
         let proxy = parse_proxy_settings(raw.proxy.unwrap_or_default(), defaults.proxy)?;
 
         let rv = raw.vault.unwrap_or_default();

@@ -57,7 +57,10 @@ fn prefilters_never_drop_any_direct_regex_match_including_unicode_case_folding()
                 expected_spans.push((g.start, g.end));
             }
         }
-        assert!(!expected_spans.is_empty(), "fixture should match regex: {sample}");
+        assert!(
+            !expected_spans.is_empty(),
+            "fixture should match regex: {sample}"
+        );
         let actual = engine.find_spans(sample, &policy);
         for (es, ee) in expected_spans {
             let covered = actual.iter().any(|s| s.start <= es && s.end >= ee);

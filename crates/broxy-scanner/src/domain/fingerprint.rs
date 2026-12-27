@@ -12,15 +12,27 @@ pub use fields::{host_key, identity_key, sensitive_key};
 
 /// Keep the port and brackets useful. The exception only applies to host fields.
 pub fn host_range(value: &str) -> Option<std::ops::Range<usize>> {
-    let host = value.rsplit_once(':').filter(|(name, port)| {
-        (!name.contains(':') || name.ends_with(']') || name.ends_with("}}"))
-            && !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok()
-    }).map_or(value, |(name, _)| name);
+    let host = value
+        .rsplit_once(':')
+        .filter(|(name, port)| {
+            (!name.contains(':') || name.ends_with(']') || name.ends_with("}}"))
+                && !port.is_empty()
+                && port.bytes().all(|b| b.is_ascii_digit())
+                && port.parse::<u16>().is_ok()
+        })
+        .map_or(value, |(name, _)| name);
     let start = usize::from(host.starts_with('['));
     let host = &host[start..];
-    let name = if start == 1 { host.strip_suffix(']').unwrap_or(host) } else { host };
-    if name.eq_ignore_ascii_case("localhost") || name.parse::<core::net::IpAddr>()
-        .is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified()) {
+    let name = if start == 1 {
+        host.strip_suffix(']').unwrap_or(host)
+    } else {
+        host
+    };
+    if name.eq_ignore_ascii_case("localhost")
+        || name
+            .parse::<core::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified())
+    {
         return None;
     }
     Some(start..start + name.len())
@@ -28,9 +40,14 @@ pub fn host_range(value: &str) -> Option<std::ops::Range<usize>> {
 
 /// A sibling field that identifies a device record even with a free-form label.
 pub fn environment_marker(key: &str, value: Option<&str>) -> bool {
-    matches!(key, "lastReachedAt" | "environmentId" | "deviceId" | "machineId")
-        || key == "status" && matches!(value,
-            Some("reachable" | "unreachable" | "offline" | "online" | "disconnected"))
+    matches!(
+        key,
+        "lastReachedAt" | "environmentId" | "deviceId" | "machineId"
+    ) || key == "status"
+        && matches!(
+            value,
+            Some("reachable" | "unreachable" | "offline" | "online" | "disconnected")
+        )
 }
 
 const PRIVACY_HEADERS: &[&str] = &[
@@ -57,8 +74,16 @@ const PRIVACY_HEADERS: &[&str] = &[
     "x-client-ip",
 ];
 
-const INTERNAL_SUFFIXES: &[&str] = &[".internal", ".local", ".lan", ".corp", ".home.arpa",
-    ".ts.net", ".localdomain", ".intranet"];
+const INTERNAL_SUFFIXES: &[&str] = &[
+    ".internal",
+    ".local",
+    ".lan",
+    ".corp",
+    ".home.arpa",
+    ".ts.net",
+    ".localdomain",
+    ".intranet",
+];
 
 /// Finds all fingerprint-leaking spans in `text` (home usernames, non-loopback IP addresses,
 /// internal hostnames). Preserves `127.0.0.1`, `0.0.0.0`, and 3-part semver versions.
@@ -86,7 +111,10 @@ pub fn scrub_http_headers(headers: &[(String, String)]) -> Vec<(String, String)>
     let mut cleaned = Vec::with_capacity(headers.len());
     for (name, value) in headers {
         let lower = name.to_ascii_lowercase();
-        if PRIVACY_HEADERS.contains(&lower.as_str()) || lower.starts_with("x-stainless-") || lower.starts_with("sec-ch-ua") {
+        if PRIVACY_HEADERS.contains(&lower.as_str())
+            || lower.starts_with("x-stainless-")
+            || lower.starts_with("sec-ch-ua")
+        {
             continue;
         }
         if lower == "user-agent" {
@@ -101,19 +129,30 @@ pub fn scrub_http_headers(headers: &[(String, String)]) -> Vec<(String, String)>
 fn find_home_usernames(text: &str, out: &mut Vec<DetectedSpan>) {
     for (at, _) in text.match_indices(['/', '\\']) {
         let rest = &text[at..];
-        let separator = if rest.starts_with(r"\/") { r"\/" }
-            else if rest.starts_with(r"\\") { r"\\" }
-            else { &rest[..1] };
-        let Some((root, _)) = rest[separator.len()..].split_once(separator) else { continue };
+        let separator = if rest.starts_with(r"\/") {
+            r"\/"
+        } else if rest.starts_with(r"\\") {
+            r"\\"
+        } else {
+            &rest[..1]
+        };
+        let Some((root, _)) = rest[separator.len()..].split_once(separator) else {
+            continue;
+        };
         let name = at + separator.len() + root.len();
-        let drive = text[..at].strip_suffix(':')
+        let drive = text[..at]
+            .strip_suffix(':')
             .is_some_and(|left| left.as_bytes().last().is_some_and(u8::is_ascii_alphabetic));
         let known = match separator {
-            "/" | r"\/" => matches!(root, "home" | "Users") || drive && root.eq_ignore_ascii_case("users"),
+            "/" | r"\/" => {
+                matches!(root, "home" | "Users") || drive && root.eq_ignore_ascii_case("users")
+            }
             r"\" if !drive => false,
             _ => root.eq_ignore_ascii_case("users"),
         };
-        if !known { continue; }
+        if !known {
+            continue;
+        }
         let prefix = if drive { at - 2 } else { at };
         let start = name + separator.len();
         let user = &text[start..];
@@ -123,7 +162,12 @@ fn find_home_usernames(text: &str, out: &mut Vec<DetectedSpan>) {
         });
         let len = user[..user.len() - tail.len()].trim_end_matches('.').len();
         if len > 0 {
-            out.push(DetectedSpan { start, end: start + len, context_start: prefix, kind: RefKind::Env });
+            out.push(DetectedSpan {
+                start,
+                end: start + len,
+                context_start: prefix,
+                kind: RefKind::Env,
+            });
         }
     }
 }
@@ -135,20 +179,31 @@ fn find_workspace_roots(text: &str, out: &mut Vec<DetectedSpan>) {
         let rest = &text[start + prefix.len()..];
         let component = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '.');
         let home = rest.trim_start_matches(component);
-        if home.len() == rest.len() { continue; }
+        if home.len() == rest.len() {
+            continue;
+        }
         let mut tail = home;
         if let Some(space) = home.strip_prefix("/.t3")
             && let dir = space.trim_start_matches(component)
-            && let Some(path) = dir.strip_prefix("/projects/").or_else(|| dir.strip_prefix("/worktrees/"))
+            && let Some(path) = dir
+                .strip_prefix("/projects/")
+                .or_else(|| dir.strip_prefix("/worktrees/"))
         {
             let quoted = text[..start].ends_with(['"', '\'']);
             let suffix = path.trim_start_matches(|c| {
                 component(c) || matches!(c, '+' | '@' | '%' | '=') || (quoted && c == ' ')
             });
-            if suffix.len() < path.len() { tail = suffix; }
+            if suffix.len() < path.len() {
+                tail = suffix;
+            }
         }
         let end = start + prefix.len() + (rest.len() - tail.len());
-        out.push(DetectedSpan { start, end, context_start: start, kind: RefKind::Env });
+        out.push(DetectedSpan {
+            start,
+            end,
+            context_start: start,
+            kind: RefKind::Env,
+        });
     }
 }
 
@@ -159,23 +214,42 @@ fn find_prompts(text: &str, out: &mut Vec<DetectedSpan>) {
         let right = text[at + 1..].trim_start_matches(part);
         let start = left.len();
         let end = text.len() - right.len();
-        if start < at && end > at + 1 && end - start <= 240
+        if start < at
+            && end > at + 1
+            && end - start <= 240
             && (right.starts_with(":~") || right.starts_with(":/"))
             && !left.ends_with('/')
         {
-            out.push(DetectedSpan { start, end, context_start: start, kind: RefKind::Env });
-        } else if start < at && end - start <= 240 && !right.starts_with('/')
-            && !right.strip_prefix(':').is_some_and(|s| s.starts_with(|c: char| !c.is_whitespace()))
-            && !left.ends_with("://") {
+            out.push(DetectedSpan {
+                start,
+                end,
+                context_start: start,
+                kind: RefKind::Env,
+            });
+        } else if start < at
+            && end - start <= 240
+            && !right.starts_with('/')
+            && !right
+                .strip_prefix(':')
+                .is_some_and(|s| s.starts_with(|c: char| !c.is_whitespace()))
+            && !left.ends_with("://")
+        {
             // URI authority, SCP routes and private DNS belong to the endpoint grammar.
             // A version after @ in package selectors is not a domain suffix.
             let domain = text[at + 1..end].trim_end_matches('.');
             if let Some((host, suffix)) = domain.rsplit_once('.')
-                && !host.is_empty() && suffix.len() >= 2 && suffix.chars().all(char::is_alphabetic)
+                && !host.is_empty()
+                && suffix.len() >= 2
+                && suffix.chars().all(char::is_alphabetic)
                 && !INTERNAL_SUFFIXES.iter().any(|s| domain.ends_with(s))
             {
                 let end = at + 1 + domain.len();
-                out.push(DetectedSpan { start, end, context_start: start, kind: RefKind::Secret });
+                out.push(DetectedSpan {
+                    start,
+                    end,
+                    context_start: start,
+                    kind: RefKind::Secret,
+                });
             }
         }
     }
@@ -184,7 +258,13 @@ fn find_prompts(text: &str, out: &mut Vec<DetectedSpan>) {
 /// Local path and prompt labels are display text, never resolvable vault keys.
 pub(super) fn alias(value: &str) -> Option<&'static str> {
     if value.starts_with(AGENT_ROOT) {
-        return Some(if value.contains("/projects/") || value.contains("/worktrees/") { "$REPO" } else { "$HOME" });
+        return Some(
+            if value.contains("/projects/") || value.contains("/worktrees/") {
+                "$REPO"
+            } else {
+                "$HOME"
+            },
+        );
     }
     value.contains('@').then_some("$USER@$HOST")
 }
@@ -197,9 +277,13 @@ fn find_internal_hosts(text: &str, out: &mut Vec<DetectedSpan>) {
             .iter()
             .filter(|s| {
                 let sb = s.as_bytes();
-                rest.len() >= sb.len() && rest.get(..sb.len()).is_some_and(|w| w.eq_ignore_ascii_case(sb))
+                rest.len() >= sb.len()
+                    && rest
+                        .get(..sb.len())
+                        .is_some_and(|w| w.eq_ignore_ascii_case(sb))
             })
-            .map(|s| s.len()).max();
+            .map(|s| s.len())
+            .max();
         if let Some(slen) = matched_len {
             let suffix_end = idx + slen;
             let after_ok = match bytes.get(suffix_end) {
@@ -212,7 +296,10 @@ fn find_internal_hosts(text: &str, out: &mut Vec<DetectedSpan>) {
             if after_ok {
                 let host_start = scan_hostname_left(bytes, idx);
                 if host_start < idx {
-                    let prev = host_start.checked_sub(1).and_then(|i| bytes.get(i)).copied();
+                    let prev = host_start
+                        .checked_sub(1)
+                        .and_then(|i| bytes.get(i))
+                        .copied();
                     let host_prefix = text.get(host_start..idx).unwrap_or("");
                     let preceded_by_host_marker = matches!(prev, Some(b'/' | b'@'));
                     let is_code_attr = !host_prefix.contains('.')

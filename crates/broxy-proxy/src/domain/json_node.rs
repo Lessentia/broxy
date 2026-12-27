@@ -48,13 +48,17 @@ impl JsonNode {
     pub(crate) fn as_array(&self) -> Option<&Vec<JsonNode>> {
         match self {
             Self::Array(items) => Some(items),
-            Self::Null | Self::Bool(_) | Self::Number(_) | Self::String(_) | Self::Object(_) => None,
+            Self::Null | Self::Bool(_) | Self::Number(_) | Self::String(_) | Self::Object(_) => {
+                None
+            }
         }
     }
     pub(crate) fn as_array_mut(&mut self) -> Option<&mut Vec<JsonNode>> {
         match self {
             Self::Array(items) => Some(items),
-            Self::Null | Self::Bool(_) | Self::Number(_) | Self::String(_) | Self::Object(_) => None,
+            Self::Null | Self::Bool(_) | Self::Number(_) | Self::String(_) | Self::Object(_) => {
+                None
+            }
         }
     }
     pub(crate) fn as_object(&self) -> Option<&JsonObject> {
@@ -235,7 +239,9 @@ impl<'de> Visitor<'de> for JsonVisitor {
 
 impl<'de> Deserialize<'de> for JsonNode {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_any(JsonVisitor { reject_duplicates: false })
+        deserializer.deserialize_any(JsonVisitor {
+            reject_duplicates: false,
+        })
     }
 }
 
@@ -244,7 +250,9 @@ pub(crate) struct UniqueJson(pub(crate) JsonNode);
 impl<'de> Deserialize<'de> for UniqueJson {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         deserializer
-            .deserialize_any(JsonVisitor { reject_duplicates: true })
+            .deserialize_any(JsonVisitor {
+                reject_duplicates: true,
+            })
             .map(Self)
     }
 }

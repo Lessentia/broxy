@@ -98,7 +98,10 @@ pub(super) fn named(text: &str, locked: &[std::ops::Range<usize>], is_code: bool
             state.initial = false;
             state.reset_run();
         } else if (c == '.' && !next_is_code_char)
-            || matches!(c, ';' | '!' | '?' | ':' | '\n' | '«' | '"' | '\'' | '=' | '>')
+            || matches!(
+                c,
+                ';' | '!' | '?' | ':' | '\n' | '«' | '"' | '\'' | '=' | '>'
+            )
         {
             state.initial = true;
             state.reset_run();

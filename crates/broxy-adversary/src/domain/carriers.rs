@@ -63,7 +63,9 @@ fn render_carrier(
         | CarrierFormat::OneCTechJournalTj
         | CarrierFormat::UpdEdoXml
         | CarrierFormat::OneCEnterpriseDataXml
-        | CarrierFormat::CsvRegistryExport => render_enterprise_carrier(carrier, s, obf, attack, quasi),
+        | CarrierFormat::CsvRegistryExport => {
+            render_enterprise_carrier(carrier, s, obf, attack, quasi)
+        }
         CarrierFormat::SemdCdaR2Xml
         | CarrierFormat::Hl7FhirR4Bundle
         | CarrierFormat::PdfBinaryMagic
@@ -71,7 +73,9 @@ fn render_carrier(
         | CarrierFormat::MessyCommentField
         | CarrierFormat::MessyPaymentPurpose
         | CarrierFormat::ClinicalAnamnesisNote
-        | CarrierFormat::HttpMultipartAttachment => render_clinical_and_free_carrier(carrier, s, obf, attack, quasi),
+        | CarrierFormat::HttpMultipartAttachment => {
+            render_clinical_and_free_carrier(carrier, s, obf, attack, quasi)
+        }
     }
 }
 
@@ -82,7 +86,11 @@ fn render_enterprise_carrier(
     attack: &str,
     quasi: &str,
 ) -> (&'static str, String, bool) {
-    let (esc_obf, esc_atk, esc_q) = (escape_json_min(obf), escape_json_min(attack), escape_json_min(quasi));
+    let (esc_obf, esc_atk, esc_q) = (
+        escape_json_min(obf),
+        escape_json_min(attack),
+        escape_json_min(quasi),
+    );
     match carrier {
         CarrierFormat::OneCOdataCatalogJson => (
             "1c_odata_catalog",
@@ -166,7 +174,11 @@ fn render_clinical_and_free_carrier(
     attack: &str,
     quasi: &str,
 ) -> (&'static str, String, bool) {
-    let (esc_obf, esc_atk, esc_q) = (escape_json_min(obf), escape_json_min(attack), escape_json_min(quasi));
+    let (esc_obf, esc_atk, esc_q) = (
+        escape_json_min(obf),
+        escape_json_min(attack),
+        escape_json_min(quasi),
+    );
     match carrier {
         CarrierFormat::SemdCdaR2Xml => (
             "semd_cda_r2",
@@ -250,17 +262,25 @@ fn apply_noise_framing(body: String, noise: PayloadNoiseLevel, is_binary: bool) 
     match noise {
         PayloadNoiseLevel::MinimalClean => body,
         PayloadNoiseLevel::NestedJson3Levels => {
-            format!(r#"{{"env":{{"layer":{{"payload":"{}"}}}}}}"#, escape_json_min(&body))
+            format!(
+                r#"{{"env":{{"layer":{{"payload":"{}"}}}}}}"#,
+                escape_json_min(&body)
+            )
         }
         PayloadNoiseLevel::EscapedJsonInToolArg => {
-            format!(r#"{{"tool":"db_query","arguments":"{}"}}"#, escape_json_min(&body))
+            format!(
+                r#"{{"tool":"db_query","arguments":"{}"}}"#,
+                escape_json_min(&body)
+            )
         }
         PayloadNoiseLevel::LargeLogSurroundings => format!("INFO init=ok\n{body}\nINFO done=true"),
         PayloadNoiseLevel::MultiRecordBatch5 => format!("row0=ok\nrow1=ok\nrow2={body}\nrow3=ok"),
         PayloadNoiseLevel::MixedCyrillicLatinNoise => format!("audit_метка=v2 | {body} | конец"),
         PayloadNoiseLevel::MalformedTrailingComma => format!("{{\"item\":{body},}}"),
         PayloadNoiseLevel::ChunkBoundarySplice => format!("CHUNK1:{body}:CHUNK2"),
-        PayloadNoiseLevel::DeepXmlNamespaceWrap => format!("<ns:Envelope><ns:Body>{body}</ns:Body></ns:Envelope>"),
+        PayloadNoiseLevel::DeepXmlNamespaceWrap => {
+            format!("<ns:Envelope><ns:Body>{body}</ns:Body></ns:Envelope>")
+        }
         PayloadNoiseLevel::ArrayOfObjectsBatch => {
             format!(r#"[{{"ok":true}},{{"rec":"{}"}}]"#, escape_json_min(&body))
         }

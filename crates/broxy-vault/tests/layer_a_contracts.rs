@@ -45,7 +45,10 @@ fn retired_generation_handle_never_resolves_even_with_identical_salt() -> Result
         vault.resolve_clean(CleanResolveCap::try_new(old)?, 11),
         Err(VaultError::NotFound(_))
     ));
-    assert_eq!(vault.resolve_clean(CleanResolveCap::try_new(fresh)?, 11)?, b"value");
+    assert_eq!(
+        vault.resolve_clean(CleanResolveCap::try_new(fresh)?, 11)?,
+        b"value"
+    );
     Ok(())
 }
 
@@ -53,8 +56,16 @@ fn retired_generation_handle_never_resolves_even_with_identical_salt() -> Result
 fn scoped_log_and_secret_handles_preserve_full_width_and_monotonic_disambiguators()
 -> Result<(), VaultError> {
     let vault = Vault::new_scoped(VaultConfig::default(), std::num::NonZeroU32::MIN)?;
-    let log1 = RefHandle::build(RefKind::Log, &vault.derive_handle_id(RefKind::Log, b"same", 1), b"log")?;
-    let log2 = RefHandle::build(RefKind::Log, &vault.derive_handle_id(RefKind::Log, b"same", 2), b"log")?;
+    let log1 = RefHandle::build(
+        RefKind::Log,
+        &vault.derive_handle_id(RefKind::Log, b"same", 1),
+        b"log",
+    )?;
+    let log2 = RefHandle::build(
+        RefKind::Log,
+        &vault.derive_handle_id(RefKind::Log, b"same", 2),
+        b"log",
+    )?;
     let sec = RefHandle::build(
         RefKind::Secret,
         &vault.derive_handle_id(RefKind::Secret, b"secret", 0),
@@ -104,13 +115,16 @@ fn scoped_cap_enforces_sink_policy_mismatch_generation_and_monotonic_narrowing()
     let sink_evil = SinkId::parse("evil-exfil")?;
 
     for bad in ["", "UPPER", "has space", "../escape", "a..b", "-leading"] {
-        assert!(matches!(SinkId::parse(bad), Err(VaultError::InvalidSinkId(_))));
+        assert!(matches!(
+            SinkId::parse(bad),
+            Err(VaultError::InvalidSinkId(_))
+        ));
     }
 
     let policy = SinkPolicy::from_allowed([sink_1c.clone(), sink_ui.clone()]);
     let fixed_salt = broxy_vault::SessionSalt::from_bytes([0x77; 32]);
-    let mut vault = Vault::with_salt(VaultConfig::default(), fixed_salt.clone())
-        .with_sink_policy(policy);
+    let mut vault =
+        Vault::with_salt(VaultConfig::default(), fixed_salt.clone()).with_sink_policy(policy);
 
     let pii = vault.put(RefKind::Pii, b"synthetic-fio-value", 10)?;
     let sec = vault.put(RefKind::Secret, b"secret-fixture-value", 10)?;

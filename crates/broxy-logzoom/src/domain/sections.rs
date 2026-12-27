@@ -69,9 +69,13 @@ impl Section {
                         || line.contains(" SKIPPED"));
                 keep.then_some(Self::Pytest)
             }
-            Self::Diagnostic(kind) => advance_block(kind, line)
-                .map(Self::Diagnostic)
-                .or_else(|| line.trim_start().starts_with('|').then_some(Self::Diagnostic(kind))),
+            Self::Diagnostic(kind) => {
+                advance_block(kind, line).map(Self::Diagnostic).or_else(|| {
+                    line.trim_start()
+                        .starts_with('|')
+                        .then_some(Self::Diagnostic(kind))
+                })
+            }
         }
     }
 

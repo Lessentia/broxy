@@ -2,7 +2,7 @@
 use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
 
-use super::{ByteBudget, Context, LogEntry, LogStore, LogZoomError, LogView, RawSlice, ViewFormat};
+use super::{ByteBudget, Context, LogEntry, LogStore, LogView, LogZoomError, RawSlice, ViewFormat};
 
 mod boundary;
 mod extract;
@@ -200,11 +200,10 @@ impl FactQuery {
 
     /// Builds the single `log_view.v1` IPC request executed on an unchanged running daemon.
     pub fn daemon_view(&self) -> Result<LogView, &'static str> {
-        let daemon_limit = self
-            .limit
-            .get()
-            .saturating_mul(2)
-            .clamp(self.limit.get().saturating_add(1), MAX_LIMIT.saturating_add(12));
+        let daemon_limit = self.limit.get().saturating_mul(2).clamp(
+            self.limit.get().saturating_add(1),
+            MAX_LIMIT.saturating_add(12),
+        );
         Ok(LogView::Grep {
             pattern: self.key.daemon_pattern(),
             max_matches: daemon_limit,
@@ -266,7 +265,9 @@ impl LogEntry {
     pub fn facts(&self, query: &FactQuery) -> Result<RawSlice, LogZoomError> {
         // The local path has exactly the daemon's transport budget, including
         // line numbers and any context. Never project bytes the wire omitted.
-        let view = query.daemon_view().map_err(|_| LogZoomError::InvalidSliceFormat)?;
+        let view = query
+            .daemon_view()
+            .map_err(|_| LogZoomError::InvalidSliceFormat)?;
         let page = self.bounded_view(view)?;
         facts_from_view_page(self.handle().as_str(), query, &page)
     }

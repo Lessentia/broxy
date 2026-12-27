@@ -150,7 +150,11 @@ fn measure_agent_scenario(s: &Scenario) -> Result<Measured> {
         outcome: s.outcome,
         truncated: false,
     };
-    let first = tx.report(LineMap::default(), Some((&mut store, handle, 1)), ReportMode::Agent);
+    let first = tx.report(
+        LineMap::default(),
+        Some((&mut store, handle, 1)),
+        ReportMode::Agent,
+    );
     measure_with_first(s, first, &mut store, &key)
 }
 
@@ -665,7 +669,9 @@ fn paired_first_answer_matrix_eliminates_followup_reads_and_measures_total_cost(
 
     for s in &scenarios {
         let m = measure_agent_scenario(s)?;
-        let total = m.counted_total_bytes().expect("scenario must resolve all required facts");
+        let total = m
+            .counted_total_bytes()
+            .expect("scenario must resolve all required facts");
         let (whole, frac) = ratio_tenths(m.raw_bytes, total);
         println!(
             "scenario={:<34} raw={:>7} first={:>5} drill_calls={} drill_bytes={:>5} total={:>5} first_ok={} after_ok={} leak={} ratio={:>4}.{frac}x",
@@ -740,9 +746,7 @@ fn irreducible_small_dense_failure_documents_empirical_compression_limit() -> Re
     let (whole, frac) = ratio_tenths(m.raw_bytes, total);
     println!(
         "LIMIT_FLOOR scenario={} raw={} total={} ratio={whole}.{frac}x (10x impossible without dropping proof)",
-        s.name,
-        m.raw_bytes,
-        total,
+        s.name, m.raw_bytes, total,
     );
     assert!(
         m.raw_bytes < total.saturating_mul(2),
@@ -771,13 +775,19 @@ fn boundary_around_16kib_is_predictable_and_never_drops_evidence() -> Result {
             outcome: ExitOutcome::ExitCode(1),
             truncated: false,
         };
-        let out = tx.report(LineMap::default(), Some((&mut store, handle()?, 1)), ReportMode::Agent);
+        let out = tx.report(
+            LineMap::default(),
+            Some((&mut store, handle()?, 1)),
+            ReportMode::Agent,
+        );
         assert!(
             out.contains(&format!("folded={count} summarized (full log stored)\n")),
             "count={count} out={out}"
         );
         assert!(!out.contains(" complete\n"), "misleading complete: {out}");
-        assert!(out.contains("status=200") && out.contains("latency=4ms") && out.contains("errors=0"));
+        assert!(
+            out.contains("status=200") && out.contains("latency=4ms") && out.contains("errors=0")
+        );
         assert!(out.contains("ECONNREFUSED"), "count={count} out={out}");
         assert!(out.contains("crates/net/src/dial.rs:19:5"));
         assert!(out.len() <= 512, "count={count} len={}", out.len());
@@ -791,7 +801,11 @@ fn boundary_around_16kib_is_predictable_and_never_drops_evidence() -> Result {
             outcome: ExitOutcome::ExitCode(101),
             truncated: false,
         };
-        let out = tx.report(LineMap::default(), Some((&mut store, handle()?, 2)), ReportMode::Agent);
+        let out = tx.report(
+            LineMap::default(),
+            Some((&mut store, handle()?, 2)),
+            ReportMode::Agent,
+        );
         assert!(
             out.len() <= 16 * 1024,
             "filler={filler_lines} exceeded 16 KiB budget: {}",
@@ -824,8 +838,16 @@ fn boundary_around_16kib_is_predictable_and_never_drops_evidence() -> Result {
         outcome: ExitOutcome::ExitCode(101),
         truncated: false,
     };
-    let out = tx.report(LineMap::default(), Some((&mut store, handle()?, 3)), ReportMode::Agent);
-    assert!(out.len() <= 16 * 1024, "compact overflowed 16 KiB: {}", out.len());
+    let out = tx.report(
+        LineMap::default(),
+        Some((&mut store, handle()?, 3)),
+        ReportMode::Agent,
+    );
+    assert!(
+        out.len() <= 16 * 1024,
+        "compact overflowed 16 KiB: {}",
+        out.len()
+    );
     assert!(out.contains("E0308") && out.contains("help: try converting the value"));
     Ok(())
 }
@@ -847,12 +869,25 @@ fn strict_degradation_on_gaps_truncation_omissions_and_status_changes() -> Resul
         truncated: false,
     };
     let full_map = LineMap::new(vec![(3, 50)], 83)?;
-    let agent_out = tx.report(full_map.clone(), Some((&mut store, handle()?, 1)), ReportMode::Agent);
-    assert!(!agent_out.contains(" complete\n"), "gapped run claimed complete: {agent_out}");
-    assert!(!agent_out.contains("(full log stored)"), "gapped run claimed full store: {agent_out}");
+    let agent_out = tx.report(
+        full_map.clone(),
+        Some((&mut store, handle()?, 1)),
+        ReportMode::Agent,
+    );
+    assert!(
+        !agent_out.contains(" complete\n"),
+        "gapped run claimed complete: {agent_out}"
+    );
+    assert!(
+        !agent_out.contains("(full log stored)"),
+        "gapped run claimed full store: {agent_out}"
+    );
     assert!(agent_out.contains("capture truncated"), "{agent_out}");
     assert!(agent_out.contains("omitted 50 lines"), "{agent_out}");
-    assert!(!agent_out.contains("other_test.go:10"), "crossed LineMap gap: {agent_out}");
+    assert!(
+        !agent_out.contains("other_test.go:10"),
+        "crossed LineMap gap: {agent_out}"
+    );
 
     let triage_doc: Value = serde_json::from_str(&tx.report(
         full_map,
@@ -879,7 +914,10 @@ fn strict_degradation_on_gaps_truncation_omissions_and_status_changes() -> Resul
         ReportMode::Agent,
     );
     assert!(!partial_agent.contains(" complete\n"), "{partial_agent}");
-    assert!(!partial_agent.contains("(full log stored)"), "{partial_agent}");
+    assert!(
+        !partial_agent.contains("(full log stored)"),
+        "{partial_agent}"
+    );
     assert!(
         partial_agent.contains("partial output: omitted 1 malformed private JSON line"),
         "{partial_agent}"
@@ -981,7 +1019,10 @@ fn broad_reads_and_negative_controls_stay_intact_without_false_positives() -> Re
     for i in 1..=20usize {
         ref_log.push_str(&format!("INFO {i:04} worker=0 status=200 ok\n"));
     }
-    ref_log.push_str(&format!("INFO 0021 digest={} status=200 ok\n", sha_ref.as_str()));
+    ref_log.push_str(&format!(
+        "INFO 0021 digest={} status=200 ok\n",
+        sha_ref.as_str()
+    ));
     for i in 22..=40usize {
         ref_log.push_str(&format!("INFO {i:04} worker=0 status=200 ok\n"));
     }
@@ -995,7 +1036,10 @@ fn broad_reads_and_negative_controls_stay_intact_without_false_positives() -> Re
         Some((&mut store, handle()?, 3)),
         ReportMode::Agent,
     );
-    assert!(ref_out.contains(sha_ref.as_str()), "vault ref absorbed: {ref_out}");
+    assert!(
+        ref_out.contains(sha_ref.as_str()),
+        "vault ref absorbed: {ref_out}"
+    );
     assert!(ref_out.contains("L1..20 [x20 ~]"));
     assert!(ref_out.contains("L22..40 [x19 ~]"));
 
@@ -1012,12 +1056,12 @@ fn broad_reads_and_negative_controls_stay_intact_without_false_positives() -> Re
     ] {
         let d = build_digest(benign, "", &DigestConfig::default());
         assert_eq!(d.unique_errors, 0, "false positive in digest: {benign:?}");
-        let doc: Value = serde_json::from_str(&triage_transcript(
-            benign,
-            ExitOutcome::Success,
-            None,
-        ))?;
-        assert_eq!(doc["error_lines"], 0, "false positive in triage: {benign:?}");
+        let doc: Value =
+            serde_json::from_str(&triage_transcript(benign, ExitOutcome::Success, None))?;
+        assert_eq!(
+            doc["error_lines"], 0,
+            "false positive in triage: {benign:?}"
+        );
     }
 
     // 5. Triage extracts Python Traceback deepest file/line without duplicate UNCLASSIFIED frame,
@@ -1031,12 +1075,18 @@ fn broad_reads_and_negative_controls_stay_intact_without_false_positives() -> Re
         "ValueError: invalid rate for tenant helvetia_bank\n",
     );
     let tb_json = triage_transcript(tb, ExitOutcome::ExitCode(1), None);
-    assert!(!tb_json.contains("helvetia_bank"), "leaked in traceback triage: {tb_json}");
+    assert!(
+        !tb_json.contains("helvetia_bank"),
+        "leaked in traceback triage: {tb_json}"
+    );
     let tb_doc: Value = serde_json::from_str(&tb_json)?;
     assert_eq!(tb_doc["unclassified_errors"], 0, "{tb_json}");
     assert_eq!(tb_doc["unique_frames"], 1, "{tb_json}");
     assert_eq!(tb_doc["frames"][0]["code"], "VALUE_ERROR", "{tb_json}");
-    assert_eq!(tb_doc["frames"][0]["file"], "src/app/parser.py", "{tb_json}");
+    assert_eq!(
+        tb_doc["frames"][0]["file"], "src/app/parser.py",
+        "{tb_json}"
+    );
     assert_eq!(tb_doc["frames"][0]["line"], 27, "{tb_json}");
     assert_eq!(tb_doc["drill_needed"], false, "{tb_json}");
 
@@ -1059,7 +1109,10 @@ fn broad_reads_and_negative_controls_stay_intact_without_false_positives() -> Re
         None,
     ))?;
     assert_eq!(go_triage["frames"][0]["code"], "TEST_FAILED", "{go_triage}");
-    assert_eq!(go_triage["frames"][0]["file"], "ledger_test.go", "{go_triage}");
+    assert_eq!(
+        go_triage["frames"][0]["file"], "ledger_test.go",
+        "{go_triage}"
+    );
     assert_eq!(go_triage["frames"][0]["line"], 42, "{go_triage}");
     Ok(())
 }
@@ -1090,9 +1143,15 @@ fn adversarial_regressions_privacy_multiframe_pytest_split_key_and_zero_ratio() 
         ReportMode::Agent,
     );
     for private in ["acme.net", "acme.example", "prod-0"] {
-        assert!(!host_out.contains(private), "leaked {private} in:\n{host_out}");
+        assert!(
+            !host_out.contains(private),
+            "leaked {private} in:\n{host_out}"
+        );
     }
-    assert!(host_out.contains("<host>") && host_out.contains("<email>"), "{host_out}");
+    assert!(
+        host_out.contains("<host>") && host_out.contains("<email>"),
+        "{host_out}"
+    );
     assert!(
         host_out.contains("ECONNREFUSED")
             && host_out.contains("folded=25 summarized (full log stored)\n")
@@ -1135,19 +1194,23 @@ fn adversarial_regressions_privacy_multiframe_pytest_split_key_and_zero_ratio() 
         "JSONDecodeError",
         "src/app/parser.py:27: JSONDecodeError",
     ] {
-        assert!(mp_out.contains(fact), "multi-frame pytest lost {fact}:\n{mp_out}");
+        assert!(
+            mp_out.contains(fact),
+            "multi-frame pytest lost {fact}:\n{mp_out}"
+        );
     }
 
     // 3. `detail=` split right across byte 237 (`det|ail=...`) is still extracted in Digest.
     let prefix_len = 234usize;
     let pad = "a".repeat(prefix_len - "ERROR ".len());
-    let split_line = format!(
-        "ERROR {pad}detail=\"pool exhausted at src/db/pool.rs:99:4\" status=503\n"
-    );
+    let split_line =
+        format!("ERROR {pad}detail=\"pool exhausted at src/db/pool.rs:99:4\" status=503\n");
     let split_log = format!("{}{split_line}", unfoldable_filler(320));
     let split_digest = build_digest(&split_log, "", &DigestConfig::default());
     assert!(
-        split_digest.digest.contains("pool exhausted at src/db/pool.rs:99:4"),
+        split_digest
+            .digest
+            .contains("pool exhausted at src/db/pool.rs:99:4"),
         "split detail key missed:\n{}",
         split_digest.digest
     );
@@ -1231,7 +1294,11 @@ fn run_agent_online(raw: String, outcome: ExitOutcome, seed: &str) -> Result<Str
         outcome,
         truncated: false,
     };
-    Ok(tx.report(LineMap::default(), Some((&mut store, handle, 1)), ReportMode::Agent))
+    Ok(tx.report(
+        LineMap::default(),
+        Some((&mut store, handle, 1)),
+        ReportMode::Agent,
+    ))
 }
 
 #[test]
@@ -1251,9 +1318,15 @@ fn regression_checkmark_and_numbered_step_lines_are_never_folded_away() -> Resul
         "rows=97",
         "checksum=deadbeef",
     ] {
-        assert!(out_checks.contains(fact), "✓ line erased {fact}:\n{out_checks}");
+        assert!(
+            out_checks.contains(fact),
+            "✓ line erased {fact}:\n{out_checks}"
+        );
     }
-    assert!(!out_checks.contains(" complete\n"), "misleading complete:\n{out_checks}");
+    assert!(
+        !out_checks.contains(" complete\n"),
+        "misleading complete:\n{out_checks}"
+    );
 
     let steps = concat!(
         "[1/4] exported 17 rows to release.csv\n",
@@ -1263,7 +1336,10 @@ fn regression_checkmark_and_numbered_step_lines_are_never_folded_away() -> Resul
     );
     let out_steps = run_agent_online(steps.to_owned(), ExitOutcome::Success, "2222333344445555")?;
     for fact in ["17 rows", "balance=-58", "0042_idx", "sha=cafebabe"] {
-        assert!(out_steps.contains(fact), "[n/m] erased {fact}:\n{out_steps}");
+        assert!(
+            out_steps.contains(fact),
+            "[n/m] erased {fact}:\n{out_steps}"
+        );
     }
     Ok(())
 }
@@ -1281,7 +1357,11 @@ fn regression_pass_and_pytest_extra_payload_lines_are_never_folded_away() -> Res
         "PASS src/beta.ts\n",
         "PASS src/gamma.ts\n",
     );
-    let out_pass = run_agent_online(pass_extra.to_owned(), ExitOutcome::Success, "3333444455556666")?;
+    let out_pass = run_agent_online(
+        pass_extra.to_owned(),
+        ExitOutcome::Success,
+        "3333444455556666",
+    )?;
     for fact in [
         "balance=1000",
         "balance=-58",
@@ -1293,7 +1373,10 @@ fn regression_pass_and_pytest_extra_payload_lines_are_never_folded_away() -> Res
         "src/beta.ts",
         "src/gamma.ts",
     ] {
-        assert!(out_pass.contains(fact), "PASS ... erased {fact}:\n{out_pass}");
+        assert!(
+            out_pass.contains(fact),
+            "PASS ... erased {fact}:\n{out_pass}"
+        );
     }
 
     let pytest_extra = concat!(
@@ -1302,9 +1385,16 @@ fn regression_pass_and_pytest_extra_payload_lines_are_never_folded_away() -> Res
         "tests/a.py::test_three PASSED [100%] warnings=3\n",
         "tests/a.py::test_four SKIPPED (missing_flag=7) [ 99%]\n",
     );
-    let out_pytest = run_agent_online(pytest_extra.to_owned(), ExitOutcome::Success, "4444555566667777")?;
+    let out_pytest = run_agent_online(
+        pytest_extra.to_owned(),
+        ExitOutcome::Success,
+        "4444555566667777",
+    )?;
     for fact in ["result=42", "balance=-58", "warnings=3", "missing_flag=7"] {
-        assert!(out_pytest.contains(fact), "pytest PASSED erased {fact}:\n{out_pytest}");
+        assert!(
+            out_pytest.contains(fact),
+            "pytest PASSED erased {fact}:\n{out_pytest}"
+        );
     }
     Ok(())
 }
@@ -1313,19 +1403,32 @@ fn regression_pass_and_pytest_extra_payload_lines_are_never_folded_away() -> Res
 fn regression_telemetry_balances_and_source_lines_are_never_hidden() -> Result {
     let mut bal_log = String::new();
     for i in 1..=15usize {
-        bal_log.push_str(&format!("INFO {i:04} worker=0 balance=1000 status=200 ok\n"));
+        bal_log.push_str(&format!(
+            "INFO {i:04} worker=0 balance=1000 status=200 ok\n"
+        ));
     }
     bal_log.push_str("INFO 0016 worker=0 balance=-58 status=200 ok\n");
     bal_log.push_str("INFO 0017 worker=0 balance=42 status=200 ok\n");
     for i in 18..=32usize {
-        bal_log.push_str(&format!("INFO {i:04} worker=0 balance=1000 status=200 ok\n"));
+        bal_log.push_str(&format!(
+            "INFO {i:04} worker=0 balance=1000 status=200 ok\n"
+        ));
     }
     let out_bal = run_agent_online(bal_log, ExitOutcome::Success, "5555666677778888")?;
     for fact in ["balance=-58", "balance=42", "balance=1000"] {
-        assert!(out_bal.contains(fact), "balance fact lost ({fact}):\n{out_bal}");
+        assert!(
+            out_bal.contains(fact),
+            "balance fact lost ({fact}):\n{out_bal}"
+        );
     }
-    assert!(!out_bal.contains("balance=#"), "balance erased to #:\n{out_bal}");
-    assert!(!out_bal.contains(" complete\n"), "misleading complete:\n{out_bal}");
+    assert!(
+        !out_bal.contains("balance=#"),
+        "balance erased to #:\n{out_bal}"
+    );
+    assert!(
+        !out_bal.contains(" complete\n"),
+        "misleading complete:\n{out_bal}"
+    );
 
     let src_lines = concat!(
         "DEBUG checked crates/app/src/lib.rs:12 ok\n",
@@ -1335,7 +1438,11 @@ fn regression_telemetry_balances_and_source_lines_are_never_hidden() -> Result {
         "TRACE scanned crates/app/src/main.rs:88 ok\n",
         "TRACE scanned crates/app/src/main.rs:105 ok\n",
     );
-    let out_src = run_agent_online(src_lines.to_owned(), ExitOutcome::Success, "6666777788889999")?;
+    let out_src = run_agent_online(
+        src_lines.to_owned(),
+        ExitOutcome::Success,
+        "6666777788889999",
+    )?;
     for fact in [
         "lib.rs:12",
         "lib.rs:42",
@@ -1344,7 +1451,10 @@ fn regression_telemetry_balances_and_source_lines_are_never_hidden() -> Result {
         "main.rs:88",
         "main.rs:105",
     ] {
-        assert!(out_src.contains(fact), "source line lost ({fact}):\n{out_src}");
+        assert!(
+            out_src.contains(fact),
+            "source line lost ({fact}):\n{out_src}"
+        );
     }
     Ok(())
 }
@@ -1386,13 +1496,31 @@ fn regression_telemetry_statuses_latency_spikes_waits_and_counts_are_never_hidde
         "latency=4..12ms",
         "errors=0",
     ] {
-        assert!(out_sl.contains(fact), "status/latency anomaly lost ({fact}):\n{out_sl}");
+        assert!(
+            out_sl.contains(fact),
+            "status/latency anomaly lost ({fact}):\n{out_sl}"
+        );
     }
-    assert!(!out_sl.contains("status=#"), "status erased to #:\n{out_sl}");
-    assert!(!out_sl.contains("latency=#"), "latency erased to #:\n{out_sl}");
-    assert!(!out_sl.contains("errors=#"), "errors erased to #:\n{out_sl}");
-    assert!(!out_sl.contains(" complete\n"), "misleading complete:\n{out_sl}");
-    assert!(out_sl.contains("summarized (full log stored)\n"), "{out_sl}");
+    assert!(
+        !out_sl.contains("status=#"),
+        "status erased to #:\n{out_sl}"
+    );
+    assert!(
+        !out_sl.contains("latency=#"),
+        "latency erased to #:\n{out_sl}"
+    );
+    assert!(
+        !out_sl.contains("errors=#"),
+        "errors erased to #:\n{out_sl}"
+    );
+    assert!(
+        !out_sl.contains(" complete\n"),
+        "misleading complete:\n{out_sl}"
+    );
+    assert!(
+        out_sl.contains("summarized (full log stored)\n"),
+        "{out_sl}"
+    );
 
     let exp_wait_cnt = concat!(
         "INFO 0001 expected=100 actual=100 wait=50ms rows=50 warnings=0 retries=0\n",
@@ -1400,22 +1528,43 @@ fn regression_telemetry_statuses_latency_spikes_waits_and_counts_are_never_hidde
         "INFO 0003 expected=100 actual=97 wait=250ms rows=0 warnings=3 retries=4\n",
         "INFO 0004 expected=100 actual=100 wait=50ms rows=50 warnings=0 retries=0\n",
     );
-    let out_ewc = run_agent_online(exp_wait_cnt.to_owned(), ExitOutcome::Success, "88889999aaaabbbb")?;
-    for fact in ["actual=97", "wait=250ms", "rows=0", "warnings=3", "retries=4"] {
-        assert!(out_ewc.contains(fact), "expectation/wait/count/warn lost ({fact}):\n{out_ewc}");
+    let out_ewc = run_agent_online(
+        exp_wait_cnt.to_owned(),
+        ExitOutcome::Success,
+        "88889999aaaabbbb",
+    )?;
+    for fact in [
+        "actual=97",
+        "wait=250ms",
+        "rows=0",
+        "warnings=3",
+        "retries=4",
+    ] {
+        assert!(
+            out_ewc.contains(fact),
+            "expectation/wait/count/warn lost ({fact}):\n{out_ewc}"
+        );
     }
 
     // Mixed-unit TRACE latency spike (`500us` baseline + one `25ms` outlier) must break out literally.
     let mut trace_mix = String::new();
     for i in 1..=30usize {
-        trace_mix.push_str(&format!("[TRACE] {i:04} worker=0 status=200 latency=500us ok\n"));
+        trace_mix.push_str(&format!(
+            "[TRACE] {i:04} worker=0 status=200 latency=500us ok\n"
+        ));
         if i == 15 {
             trace_mix.push_str("[TRACE] 0016 worker=0 status=200 latency=25ms ok\n");
         }
     }
     let out_trace = run_agent_online(trace_mix, ExitOutcome::Success, "88889999aaaabbbc")?;
-    assert!(out_trace.contains("latency=25ms"), "mixed-unit TRACE spike lost:\n{out_trace}");
-    assert!(out_trace.contains("latency=500us"), "baseline unit lost:\n{out_trace}");
+    assert!(
+        out_trace.contains("latency=25ms"),
+        "mixed-unit TRACE spike lost:\n{out_trace}"
+    );
+    assert!(
+        out_trace.contains("latency=500us"),
+        "baseline unit lost:\n{out_trace}"
+    );
     Ok(())
 }
 
@@ -1427,12 +1576,33 @@ fn regression_refused_folding_never_leaks_private_entities_small_or_large() -> R
         "2026-12-26T07:00:03Z INFO tenant=helvetia_bank ops@acme.example balance=-58 ok\n",
         "ERROR connect ECONNREFUSED host=db.acme.internal:5432\n",
     );
-    let out_rs = run_agent_online(refused_small.to_owned(), ExitOutcome::ExitCode(1), "9999aaaabbbbcccc")?;
-    for secret in ["helvetia_bank", "acme.net", "acme.example", "db.acme.internal"] {
-        assert!(!out_rs.contains(secret), "leaked {secret} on refused small fold:\n{out_rs}");
+    let out_rs = run_agent_online(
+        refused_small.to_owned(),
+        ExitOutcome::ExitCode(1),
+        "9999aaaabbbbcccc",
+    )?;
+    for secret in [
+        "helvetia_bank",
+        "acme.net",
+        "acme.example",
+        "db.acme.internal",
+    ] {
+        assert!(
+            !out_rs.contains(secret),
+            "leaked {secret} on refused small fold:\n{out_rs}"
+        );
     }
-    for fact in ["balance=100", "actual=97", "balance=-58", "ECONNREFUSED", ":5432"] {
-        assert!(out_rs.contains(fact), "lost {fact} on refused small fold:\n{out_rs}");
+    for fact in [
+        "balance=100",
+        "actual=97",
+        "balance=-58",
+        "ECONNREFUSED",
+        ":5432",
+    ] {
+        assert!(
+            out_rs.contains(fact),
+            "lost {fact} on refused small fold:\n{out_rs}"
+        );
     }
 
     let mut refused_large = String::new();
@@ -1447,10 +1617,20 @@ fn regression_refused_folding_never_leaks_private_entities_small_or_large() -> R
     assert!(refused_large.len() > 16 * 1024);
     let out_rl = run_agent_online(refused_large, ExitOutcome::ExitCode(1), "aaaabbbbccccdddd")?;
     for secret in ["helvetia_bank", "acme.net", "db.acme.internal"] {
-        assert!(!out_rl.contains(secret), "leaked {secret} on refused large fold:\n{out_rl}");
+        assert!(
+            !out_rl.contains(secret),
+            "leaked {secret} on refused large fold:\n{out_rl}"
+        );
     }
-    assert!(out_rl.contains("ECONNREFUSED") && out_rl.contains(":5432"), "{out_rl}");
-    assert!(out_rl.len() <= 16 * 1024, "overflowed 16 KiB: {}", out_rl.len());
+    assert!(
+        out_rl.contains("ECONNREFUSED") && out_rl.contains(":5432"),
+        "{out_rl}"
+    );
+    assert!(
+        out_rl.len() <= 16 * 1024,
+        "overflowed 16 KiB: {}",
+        out_rl.len()
+    );
     Ok(())
 }
 
@@ -1495,7 +1675,10 @@ fn needle_in_haystack_10x_compression_and_irreducible_varying_facts_limit() -> R
         "errors=0",
         "warnings=0",
     ] {
-        assert!(out.contains(needle), "needle/range missing ({needle}):\n{out}");
+        assert!(
+            out.contains(needle),
+            "needle/range missing ({needle}):\n{out}"
+        );
     }
     assert!(!out.contains("helvetia_bank"), "leaked tenant:\n{out}");
     assert!(out.contains("summarized (full log stored)\n") && !out.contains(" complete\n"));
@@ -1520,8 +1703,15 @@ fn needle_in_haystack_10x_compression_and_irreducible_varying_facts_limit() -> R
     }
     assert!(distinct_balances.len() < 16 * 1024);
     let raw_bal_len = distinct_balances.len();
-    let out_bal = run_agent_online(distinct_balances.clone(), ExitOutcome::Success, "ccccddddeeeeffff")?;
-    assert_eq!(out_bal, distinct_balances, "distinct balances must stay 100% verbatim");
+    let out_bal = run_agent_online(
+        distinct_balances.clone(),
+        ExitOutcome::Success,
+        "ccccddddeeeeffff",
+    )?;
+    assert_eq!(
+        out_bal, distinct_balances,
+        "distinct balances must stay 100% verbatim"
+    );
     let (lw, lf) = ratio_tenths(raw_bal_len, out_bal.len());
     println!(
         "LIMIT_VARYING_FACTS raw={raw_bal_len} out={} ratio={lw}.{lf}x (10x impossible without erasing distinct balances)",
@@ -1543,18 +1733,30 @@ fn go_duration_outliers_exact_repeats_broad_reads_and_zero_controls() -> Result 
         }
     }
     let out_go = run_agent_online(go_log, ExitOutcome::Success, "1234abcd5678ef01")?;
-    assert!(out_go.contains("TestSlowLock") && out_go.contains("(12.40s)"), "{out_go}");
+    assert!(
+        out_go.contains("TestSlowLock") && out_go.contains("(12.40s)"),
+        "{out_go}"
+    );
     assert!(out_go.contains("go test ok [x20]"), "{out_go}");
-    assert!(out_go.contains("summarized (full log stored)\n"), "{out_go}");
+    assert!(
+        out_go.contains("summarized (full log stored)\n"),
+        "{out_go}"
+    );
 
     // 2. Exact byte-identical diagnostic repeats fold losslessly with `exact` (not `summarized`).
-    let exact_log = format!("{}ERROR connect ECONNREFUSED\n", "INFO poll ready\n".repeat(40));
+    let exact_log = format!(
+        "{}ERROR connect ECONNREFUSED\n",
+        "INFO poll ready\n".repeat(40)
+    );
     let out_exact = run_agent_online(exact_log, ExitOutcome::ExitCode(1), "2345bcde6789f012")?;
     assert!(
         out_exact.contains("folded=40 exact (full log stored)\n"),
         "expected lossless exact header:\n{out_exact}"
     );
-    assert!(out_exact.contains("L1..40 [x40] INFO poll ready\n"), "{out_exact}");
+    assert!(
+        out_exact.contains("L1..40 [x40] INFO poll ready\n"),
+        "{out_exact}"
+    );
     assert!(out_exact.contains("ECONNREFUSED"), "{out_exact}");
 
     // 3. Broad reads containing repeated identical code/JSON lines MUST stay 100% verbatim.
@@ -1567,8 +1769,15 @@ fn go_duration_outliers_exact_repeats_broad_reads_and_zero_controls() -> Result 
         "+    }\n",
         "+    }\n",
     );
-    let out_diff = run_agent_online(repeated_diff.to_owned(), ExitOutcome::Success, "3456cdef78900123")?;
-    assert_eq!(out_diff, repeated_diff, "repeated diff braces must not be folded");
+    let out_diff = run_agent_online(
+        repeated_diff.to_owned(),
+        ExitOutcome::Success,
+        "3456cdef78900123",
+    )?;
+    assert_eq!(
+        out_diff, repeated_diff,
+        "repeated diff braces must not be folded"
+    );
 
     // 4. Offline privacy refusal guard: refused offline fold still scrubs private entities.
     let offline_refused = concat!(
@@ -1582,8 +1791,16 @@ fn go_duration_outliers_exact_repeats_broad_reads_and_zero_controls() -> Result 
         truncated: false,
     };
     let out_off = off_tx.report(LineMap::default(), None, ReportMode::Agent);
-    assert!(!out_off.contains("helvetia_bank") && !out_off.contains("db.acme.internal"), "{out_off}");
-    assert!(out_off.contains("balance=100") && out_off.contains("balance=-58") && out_off.contains(":5432"), "{out_off}");
+    assert!(
+        !out_off.contains("helvetia_bank") && !out_off.contains("db.acme.internal"),
+        "{out_off}"
+    );
+    assert!(
+        out_off.contains("balance=100")
+            && out_off.contains("balance=-58")
+            && out_off.contains(":5432"),
+        "{out_off}"
+    );
 
     // 5. Negative & zero controls: zero counters stay benign (0 errors in digest & triage) and never hide non-zero.
     for zero_line in [
@@ -1592,13 +1809,16 @@ fn go_duration_outliers_exact_repeats_broad_reads_and_zero_controls() -> Result 
         "INFO 0 retries\n",
     ] {
         let d = build_digest(zero_line, "", &DigestConfig::default());
-        assert_eq!(d.unique_errors, 0, "false positive on zero control: {zero_line:?}");
-        let doc: Value = serde_json::from_str(&triage_transcript(
-            zero_line,
-            ExitOutcome::Success,
-            None,
-        ))?;
-        assert_eq!(doc["error_lines"], 0, "false positive in triage: {zero_line:?}");
+        assert_eq!(
+            d.unique_errors, 0,
+            "false positive on zero control: {zero_line:?}"
+        );
+        let doc: Value =
+            serde_json::from_str(&triage_transcript(zero_line, ExitOutcome::Success, None))?;
+        assert_eq!(
+            doc["error_lines"], 0,
+            "false positive in triage: {zero_line:?}"
+        );
     }
 
     // 6. Strict Go duration parser rejects NaN / inf / negative values so they stay literal.
@@ -1607,8 +1827,15 @@ fn go_duration_outliers_exact_repeats_broad_reads_and_zero_controls() -> Result 
         "=== RUN   TestB\n--- PASS: TestB (infs)\n",
         "=== RUN   TestC\n--- PASS: TestC (-1.00s)\n",
     );
-    let out_weird = run_agent_online(weird_go.to_owned(), ExitOutcome::Success, "4567def089011234")?;
-    assert_eq!(out_weird, weird_go, "non-finite/negative Go durations must stay literal");
+    let out_weird = run_agent_online(
+        weird_go.to_owned(),
+        ExitOutcome::Success,
+        "4567def089011234",
+    )?;
+    assert_eq!(
+        out_weird, weird_go,
+        "non-finite/negative Go durations must stay literal"
+    );
     Ok(())
 }
 
@@ -1627,7 +1854,11 @@ fn measurement_rejects_incomplete_baseline_drill_as_false_win() -> Result {
         outcome: ExitOutcome::ExitCode(101),
         truncated: false,
     };
-    let _ = tx.report(LineMap::default(), Some((&mut store, handle, 1)), ReportMode::Plain);
+    let _ = tx.report(
+        LineMap::default(),
+        Some((&mut store, handle, 1)),
+        ReportMode::Plain,
+    );
 
     // Simulated truncated baseline first output missing `help: try converting the value`.
     let incomplete_first =
@@ -1650,7 +1881,10 @@ fn measurement_rejects_incomplete_baseline_drill_as_false_win() -> Result {
         drill_slice: Some((1, 5)),
     };
     let bad = measure_with_first(&broken_drill, incomplete_first.clone(), &mut store, &key)?;
-    assert!(!bad.sufficient_after_drill(), "broken drill must not be sufficient");
+    assert!(
+        !bad.sufficient_after_drill(),
+        "broken drill must not be sufficient"
+    );
     assert_eq!(
         bad.counted_total_bytes(),
         None,

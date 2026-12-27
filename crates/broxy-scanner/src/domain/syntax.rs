@@ -39,7 +39,13 @@ pub(super) struct Syntax {
 }
 
 impl Syntax {
-    pub fn read(text: &str, left: Left, rules: &Rules, resume: Resume, handles: &[(usize, usize)]) -> Self {
+    pub fn read(
+        text: &str,
+        left: Left,
+        rules: &Rules,
+        resume: Resume,
+        handles: &[(usize, usize)],
+    ) -> Self {
         let mut syntax = Self::default();
         let mut uri_end = match resume {
             Resume::Plain => 0,
@@ -51,7 +57,9 @@ impl Syntax {
                 continue;
             }
             if let Some(start) = scheme_start(text, colon, "data", left) {
-                if let Some(end) = data::recognize(text, start, colon + 1, rules, handles, &mut syntax) {
+                if let Some(end) =
+                    data::recognize(text, start, colon + 1, rules, handles, &mut syntax)
+                {
                     uri_end = end;
                 }
             } else if text[colon + 1..].starts_with("//")
@@ -112,22 +120,34 @@ impl Syntax {
         if !hit.accepted
             || !matches!(
                 hit.body,
-                Body::Value(Token::Bare | Token::Single { .. } | Token::Double { .. } | Token::EscapedDouble { .. })
+                Body::Value(
+                    Token::Bare
+                        | Token::Single { .. }
+                        | Token::Double { .. }
+                        | Token::EscapedDouble { .. }
+                )
             )
         {
             return None;
         }
         let start = hit.evidence.value_range.start;
-        let i = self.data_units.binary_search_by_key(&start, |(at, _)| *at).ok()?;
+        let i = self
+            .data_units
+            .binary_search_by_key(&start, |(at, _)| *at)
+            .ok()?;
         self.data_units.get(i).map(|(_, cuts)| cuts.clone())
     }
 
     /// A labeled binary literal may outgrow the streaming buffer. Vault complete, aligned
     /// pieces in both modes, carrying the outer quote through a cut and into any trailing text.
     pub fn claim_data_field(&mut self, text: &str, hit: &mut Lexeme, units: Range<usize>) {
-        let Body::Value(mut token) = hit.body else { return };
+        let Body::Value(mut token) = hit.body else {
+            return;
+        };
         let e = &mut hit.evidence;
-        let Some(cuts) = self.cuts.get(units) else { return };
+        let Some(cuts) = self.cuts.get(units) else {
+            return;
+        };
         let Some((_, full)) = cuts.split_last() else {
             return;
         };
@@ -171,7 +191,11 @@ impl Syntax {
         if before.word() || matches!(before, Left::Punctuation(b'+' | b'-' | b'/' | b'.')) {
             return;
         }
-        let len = after.bytes().take(257).take_while(|&b| token_byte(b)).count();
+        let len = after
+            .bytes()
+            .take(257)
+            .take_while(|&b| token_byte(b))
+            .count();
         if len > 256 {
             return;
         }
@@ -184,9 +208,9 @@ impl Syntax {
             self.claim(start, start..end, RefKind::Sha256);
         } else if !value.is_empty()
             && (rules.credential_before(value.as_bytes(), value.len())
-                || value
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'-' | b'_')))
+                || value.bytes().all(|b| {
+                    b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'-' | b'_')
+                }))
         {
             self.claim(start, start..end, RefKind::Secret);
         }
@@ -194,7 +218,8 @@ impl Syntax {
 
     pub fn owns_public(&self, span: &DetectedSpan) -> bool {
         contains(&self.public, span.context_start..span.end)
-            || span.kind == RefKind::Secret && self.digests.binary_search(&(span.start, span.end)).is_ok()
+            || span.kind == RefKind::Secret
+                && self.digests.binary_search(&(span.start, span.end)).is_ok()
     }
 
     pub fn owns_parameter(&self, at: usize) -> bool {

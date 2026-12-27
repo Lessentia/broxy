@@ -140,7 +140,10 @@ fn find_matching_close(input: &str, after_open: usize, qname: &str) -> Option<us
         let idx = pos + rel;
         if input.get(idx..)?.starts_with(&close_prefix) {
             let after = idx + close_prefix.len();
-            if matches!(bytes.get(after).copied(), Some(b'>' | b' ' | b'\t' | b'\n' | b'\r')) {
+            if matches!(
+                bytes.get(after).copied(),
+                Some(b'>' | b' ' | b'\t' | b'\n' | b'\r')
+            ) {
                 let gt = input.get(after..)?.find('>')?;
                 depth -= 1;
                 pos = after + gt + 1;
@@ -151,7 +154,10 @@ fn find_matching_close(input: &str, after_open: usize, qname: &str) -> Option<us
             }
         } else if input.get(idx..)?.starts_with(&open_prefix) {
             let after = idx + open_prefix.len();
-            if matches!(bytes.get(after).copied(), Some(b'>' | b' ' | b'\t' | b'\n' | b'\r' | b'/')) {
+            if matches!(
+                bytes.get(after).copied(),
+                Some(b'>' | b' ' | b'\t' | b'\n' | b'\r' | b'/')
+            ) {
                 let gt = input.get(after..)?.find('>')?;
                 let self_closing = gt > 0 && bytes.get(after + gt - 1) == Some(&b'/');
                 if !self_closing {

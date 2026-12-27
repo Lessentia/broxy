@@ -1,7 +1,9 @@
 //! The generator assigns ownership before rendering. Neither side of this oracle calls a detector.
 mod common;
 
-use broxy_scanner::{ScanPolicy, ScannerEngine, StreamScanner, domain::stream::redact_whole, redact_text};
+use broxy_scanner::{
+    ScanPolicy, ScannerEngine, StreamScanner, domain::stream::redact_whole, redact_text,
+};
 use broxy_vault::{RefHandle, RefKind, SessionSalt, Vault, VaultConfig, VaultError};
 use common::gate_cases;
 use proptest::prelude::*;
@@ -38,9 +40,9 @@ fn engine() -> &'static ScannerEngine {
 }
 fn record() -> impl Strategy<Value = Vec<Interval>> {
     prop_oneof![
-        ("[a-z]{2,8}", 2000u16..2100, 1u8..13, 1u8..29).prop_map(|(word, y, m, d)| vec![Public(format!(
-            "π | git=yes | br=feature/{word}-build-{y}{m:02}{d:02}|sha=169a7dfe"
-        ))]),
+        ("[a-z]{2,8}", 2000u16..2100, 1u8..13, 1u8..29).prop_map(|(word, y, m, d)| vec![Public(
+            format!("π | git=yes | br=feature/{word}-build-{y}{m:02}{d:02}|sha=169a7dfe")
+        )]),
         ("[A-Z0-9]{8}", any::<bool>()).prop_map(|(tail, b)| vec![
             public(if b { "branch=" } else { "br=" }),
             Secret(RefKind::Secret, format!("Zp2wAa9mFh7rVk4uSc6jYt0e{tail}==")),
@@ -55,19 +57,34 @@ fn record() -> impl Strategy<Value = Vec<Interval>> {
         ]),
         ("[a-z]{8,20}", "[A-Z0-9]{8,16}").prop_map(|(pass, sig)| vec![
             public("br="),
-            Secret(RefKind::Secret, format!("ReDiS://:{pass}'x@cache.example/1")),
+            Secret(
+                RefKind::Secret,
+                format!("ReDiS://:{pass}'x@cache.example/1")
+            ),
             public("|branch="),
             Secret(Jwt, format!("eyJaaaaaaaa.eyJbbbbbbbb.{sig}"))
         ]),
         Just(vec![
             public("password='"),
             secret("before "),
-            Secret(Pem, "-----BEGIN PRIVATE KEY-----bytes-----END PRIVATE KEY-----".into()),
+            Secret(
+                Pem,
+                "-----BEGIN PRIVATE KEY-----bytes-----END PRIVATE KEY-----".into()
+            ),
             secret(" after"),
             public("'")
         ]),
-        Just(vec![public("token="), secret("lowentropy"), public("|sha=169a7dfe")]),
-        Just(vec![public("α Bearer "), secret("abcdefghijklmnop"), public("!公開 "), hole()]),
+        Just(vec![
+            public("token="),
+            secret("lowentropy"),
+            public("|sha=169a7dfe")
+        ]),
+        Just(vec![
+            public("α Bearer "),
+            secret("abcdefghijklmnop"),
+            public("!公開 "),
+            hole()
+        ]),
     ]
 }
 
@@ -88,7 +105,12 @@ fn check(parts: &[Interval], cuts: &[usize], streaming: bool) -> Result<(), Test
         offsets.sort_unstable();
         for end in offsets.into_iter().chain(std::iter::once(input.len())) {
             let end = end.min(input.len());
-            wire.push_str(&scanner.push_bytes(&input.as_bytes()[start..end], engine(), &policy, &mut put)?);
+            wire.push_str(&scanner.push_bytes(
+                &input.as_bytes()[start..end],
+                engine(),
+                &policy,
+                &mut put,
+            )?);
             start = end;
         }
         wire.push_str(&scanner.flush(engine(), &policy, &mut put)?);
@@ -110,11 +132,15 @@ fn check(parts: &[Interval], cuts: &[usize], streaming: bool) -> Result<(), Test
                 expected.push_str(s);
                 after_hole = true;
             }
-            Secret(kind, _) if after_hole && suppressed == Some(*kind) => { after_hole = false; }
+            Secret(kind, _) if after_hole && suppressed == Some(*kind) => {
+                after_hole = false;
+            }
             Secret(kind, s) => {
                 after_hole = false;
                 suppressed = None;
-                let (handle, data) = writes.next().ok_or_else(|| TestCaseError::fail("missing store call"))?;
+                let (handle, data) = writes
+                    .next()
+                    .ok_or_else(|| TestCaseError::fail("missing store call"))?;
                 prop_assert_eq!(handle.kind(), *kind);
                 if streaming && s.len() >= 3840 {
                     prop_assert!(
@@ -143,8 +169,22 @@ fn both(parts: &[Interval], cuts: &[usize]) -> Result<(), TestCaseError> {
 
 #[test]
 fn pipe_and_unicode_delimiters_belong_to_the_public_inventory() -> Result<(), TestCaseError> {
-    both(&[public("token="), secret("lowentropy"), public("|sha=169a7dfe")], &[3, 14])?;
-    both(&[public("password="), secret("aëbcdefgh"), public("\u{a0}public")], &[11, 12])
+    both(
+        &[
+            public("token="),
+            secret("lowentropy"),
+            public("|sha=169a7dfe"),
+        ],
+        &[3, 14],
+    )?;
+    both(
+        &[
+            public("password="),
+            secret("aëbcdefgh"),
+            public("\u{a0}public"),
+        ],
+        &[11, 12],
+    )
 }
 
 proptest! {
@@ -186,7 +226,13 @@ fn eof_in_each_leading_and_value_state() -> Result<(), TestCaseError> {
         }
     }
     let ws = " ".repeat(4352);
-    for before in ["Bearer", "password", "password:", "\"password\"", "\"password\"\n:\r\n"] {
+    for before in [
+        "Bearer",
+        "password",
+        "password:",
+        "\"password\"",
+        "\"password\"\n:\r\n",
+    ] {
         both(&[Public(format!("{before}{ws}"))], &[255, 4096])?;
     }
     for (lead, value) in [
@@ -203,15 +249,25 @@ fn eof_in_each_leading_and_value_state() -> Result<(), TestCaseError> {
     for intro in ["redis://user:", "eyJaaaaaaaa.eyJ", "SG.aaaaaaaaaaaaaaaa."] {
         both(&[public(intro)], &[1, 4])?;
         let large = format!("{intro}{}", "x".repeat(4200));
-        let kind = if intro.starts_with("eyJ") { Jwt } else { RefKind::Secret };
+        let kind = if intro.starts_with("eyJ") {
+            Jwt
+        } else {
+            RefKind::Secret
+        };
         check(&[Secret(kind, large)], &[255, 4096], true)?;
     }
     for parts in [
         vec![public("br="), secret("redis://u:p@host/path")],
         vec![Secret(Pem, "-----BEGIN PRIVATE KEY-----".into())],
-        vec![Secret(Pem, format!("-----BEGIN PRIVATE KEY-----{}", "π".repeat(8300)))],
+        vec![Secret(
+            Pem,
+            format!("-----BEGIN PRIVATE KEY-----{}", "π".repeat(8300)),
+        )],
     ] {
-        both(&parts, &[1, 255, 256, 257, 4095, 4096, 4097, 16383, 16384, 16385])?;
+        both(
+            &parts,
+            &[1, 255, 256, 257, 4095, 4096, 4097, 16383, 16384, 16385],
+        )?;
     }
     Ok(())
 }
@@ -293,7 +349,10 @@ proptest! {
 fn late_holes_and_crossing_values_keep_their_owners() -> Result<(), TestCaseError> {
     for prefix in [16380usize, 16384, 16700] {
         let parts = [
-            Secret(Pem, format!("-----BEGIN PRIVATE KEY-----{}", "x".repeat(prefix))),
+            Secret(
+                Pem,
+                format!("-----BEGIN PRIVATE KEY-----{}", "x".repeat(prefix)),
+            ),
             hole(),
             Secret(Pem, "payload-----END PRIVATE KEY-----".into()),
             public("|sha=1234"),
@@ -302,7 +361,10 @@ fn late_holes_and_crossing_values_keep_their_owners() -> Result<(), TestCaseErro
     }
     for n in [28, 4100] {
         let uri = format!("redis://user@name:{}'p,z@cache/db", "p".repeat(n));
-        both(&[public("br="), secret(&uri), public("|end")], &[13, 256, 4095])?;
+        both(
+            &[public("br="), secret(&uri), public("|end")],
+            &[13, 256, 4095],
+        )?;
     }
     let nested = [
         public("password="),
@@ -326,7 +388,11 @@ fn late_holes_and_crossing_values_keep_their_owners() -> Result<(), TestCaseErro
 #[test]
 fn forced_cuts_preserve_original_word_boundaries() -> Result<(), TestCaseError> {
     for prev in ["x", "π"] {
-        let text = format!("{}{prev}password=lowentropy{}", "x".repeat(3840 - prev.len()), "!".repeat(300));
+        let text = format!(
+            "{}{prev}password=lowentropy{}",
+            "x".repeat(3840 - prev.len()),
+            "!".repeat(300)
+        );
         both(&[Public(text)], &[255, 256, 4095, 4096])?;
     }
     Ok(())
@@ -362,15 +428,38 @@ fn eof_after_overflow_in_each_value_grammar() -> Result<(), TestCaseError> {
 #[test]
 fn nested_introduction_crosses_oversized_outer_quote() -> Result<(), TestCaseError> {
     let outer = format!("{} password={}", "x".repeat(4300), " ".repeat(600));
-    both(&[public("password='"), secret(&outer), public("'"), secret("ten red foxes"), public("'|end")],
-        &[245, 4096, 4812])?;
+    both(
+        &[
+            public("password='"),
+            secret(&outer),
+            public("'"),
+            secret("ten red foxes"),
+            public("'|end"),
+        ],
+        &[245, 4096, 4812],
+    )?;
     let crossing = format!("{} password=\"{}", "x".repeat(4300), "a".repeat(600));
-    both(&[public("password='"), secret(&crossing), secret("'ten red foxes"), public("\"|end")],
-        &[256, 4097, 4800])?;
+    both(
+        &[
+            public("password='"),
+            secret(&crossing),
+            secret("'ten red foxes"),
+            public("\"|end"),
+        ],
+        &[256, 4097, 4800],
+    )?;
     for padding in [30, 700, 4400] {
         let outer = format!("{} redis://user:{}", "x".repeat(4300), "p".repeat(padding));
-        check(&[public("password='"), secret(&outer), public("'unfinished")], &[], false)?;
-        check(&[public("password='"), secret(&format!("{outer}'unfinished"))], &[255, 4096], true)?;
+        check(
+            &[public("password='"), secret(&outer), public("'unfinished")],
+            &[],
+            false,
+        )?;
+        check(
+            &[public("password='"), secret(&format!("{outer}'unfinished"))],
+            &[255, 4096],
+            true,
+        )?;
     }
     Ok(())
 }
@@ -378,7 +467,17 @@ fn nested_introduction_crosses_oversized_outer_quote() -> Result<(), TestCaseErr
 #[test]
 fn paired_delimiters_inside_a_bare_credential() -> Result<(), TestCaseError> {
     for value in ["aaBB9[]nnZZ66", "aaBB9{xy}nnZZ66", "a1b2[]c3{}d4"] {
-        both(&[public("[password="), secret(value), public("] ready")], &[9, 15, 16, 17])?;
+        both(
+            &[public("[password="), secret(value), public("] ready")],
+            &[9, 15, 16, 17],
+        )?;
     }
-    both(&[public("[password="), secret("ordinary_value"), public("] ready")], &[])
+    both(
+        &[
+            public("[password="),
+            secret("ordinary_value"),
+            public("] ready"),
+        ],
+        &[],
+    )
 }

@@ -7,23 +7,11 @@ use crate::domain::detectors::context::{
 
 const TRAILING_ANCHOR_BYTES: usize = 32;
 
-const SERIES_NOUN_WORDS: &[&str] = &["серия", "серии", "серию", "серией", "сер"];
-const POLIS_WORDS: &[&str] = &[
-    "полис", "полиса", "полису", "полисом", "полисе", "полисы", "полисов", "полисам", "полисами",
-    "полисах",
-];
-const TECH_PASSPORT_SUFFIXES: &[&str] = &[
-    "паспорт издели", "паспорт объект", "паспорт оборудован", "паспорт прибор",
-    "паспорт товар", "паспорт качеств", "паспорт безопасн",
-];
-const TECH_ADJECTIVE_WORDS: &[&str] = &[
-    "технический", "технического", "техническому", "техническим",
-    "техническом", "технические", "технических", "техническими",
-];
-const NON_DOC_SERIES_PHRASES: &[&str] = &[
-    "серия товар", "серии товар", "серию товар",
-    "серия издели", "серии издели", "серию издели",
-];
+mod vocabulary;
+use vocabulary::{
+    NON_DOC_SERIES_PHRASES, POLIS_WORDS, SERIES_NOUN_WORDS, TECH_ADJECTIVE_WORDS,
+    TECH_PASSPORT_SUFFIXES,
+};
 
 const CARRY_PASSPORT: u8 = 1 << 0;
 const CARRY_SNILS: u8 = 1 << 1;
@@ -162,17 +150,45 @@ fn collect_passport_events(
     include_series: bool,
 ) -> Vec<(usize, bool)> {
     let mut events = Vec::new();
-    push_events(folded, orig, "паспорт", false, |p| !is_tech_passport_occurrence(folded, p), &mut events);
+    push_events(
+        folded,
+        orig,
+        "паспорт",
+        false,
+        |p| !is_tech_passport_occurrence(folded, p),
+        &mut events,
+    );
     push_events(folded, orig, "загранпаспорт", false, |_| true, &mut events);
     push_events(folded, orig, "загранпасп", true, |_| true, &mut events);
-    push_events(folded, orig, "пасп", true, |p| !is_preceded_by_tech_adj(folded, p), &mut events);
-    push_events(folded, orig, "passport", true, |p| !is_preceded_by_word(folded, p, "as"), &mut events);
+    push_events(
+        folded,
+        orig,
+        "пасп",
+        true,
+        |p| !is_preceded_by_tech_adj(folded, p),
+        &mut events,
+    );
+    push_events(
+        folded,
+        orig,
+        "passport",
+        true,
+        |p| !is_preceded_by_word(folded, p, "as"),
+        &mut events,
+    );
     push_events(folded, orig, "техпаспорт", false, |_| false, &mut events);
     push_events(folded, orig, "техпасп", true, |_| false, &mut events);
     push_events(folded, orig, "серийн", false, |_| false, &mut events);
     if include_series {
         for w in SERIES_NOUN_WORDS {
-            push_events(folded, orig, w, true, |p| !is_non_doc_series_occurrence(folded, p), &mut events);
+            push_events(
+                folded,
+                orig,
+                w,
+                true,
+                |p| !is_non_doc_series_occurrence(folded, p),
+                &mut events,
+            );
         }
     }
     events.sort_unstable_by_key(|&(pos, _)| pos);
@@ -244,7 +260,9 @@ pub(super) fn has_passport_anchor(
     a: &LineAnchors,
     carry: CarryAnchors,
 ) -> bool {
-    let idx = a.passport_events.partition_point(|&(p, _)| p <= local_start);
+    let idx = a
+        .passport_events
+        .partition_point(|&(p, _)| p <= local_start);
     if let Some(&(_, is_personal)) = idx.checked_sub(1).and_then(|i| a.passport_events.get(i)) {
         return is_personal;
     }

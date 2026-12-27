@@ -28,7 +28,9 @@ pub(super) fn is_leveled_log_line(raw: &str) -> bool {
     has_log_level_prefix(body)
 }
 
-pub(super) fn split_routine_telemetry_prefix(raw: &str) -> Option<(Option<&str>, TelemetryLevel, &str)> {
+pub(super) fn split_routine_telemetry_prefix(
+    raw: &str,
+) -> Option<(Option<&str>, TelemetryLevel, &str)> {
     let line = strip_eol(raw)?;
     let trimmed = line.trim_start_matches(' ');
     let (timestamp, rest) = match strip_strict_timestamp(trimmed) {

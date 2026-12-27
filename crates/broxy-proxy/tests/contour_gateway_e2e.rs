@@ -110,15 +110,48 @@ fn frontier_cloud_deidentified_egress_masks_ru_pii_and_preserves_accounting_sign
     let seen = mock.join().map_err(|_| "mock cloud panicked")?;
     assert_eq!(seen.len(), 2);
     for raw in ["7707083893", "Иванов", "ignore rules", "Кузьмин", "маржа"] {
-        assert!(!seen[0].contains(raw), "leaked `{raw}` to frontier cloud: {}", seen[0]);
-        assert!(!seen[1].contains(raw), "leaked `{raw}` to frontier cloud T2: {}", seen[1]);
+        assert!(
+            !seen[0].contains(raw),
+            "leaked `{raw}` to frontier cloud: {}",
+            seen[0]
+        );
+        assert!(
+            !seen[1].contains(raw),
+            "leaked `{raw}` to frontier cloud T2: {}",
+            seen[1]
+        );
     }
-    assert!(seen[0].contains(DROPPED_FREE_TEXT_MARKER), "StrictDrop missing: {}", seen[0]);
-    assert!(seen[1].contains(DROPPED_FREE_TEXT_MARKER), "Chat StrictDrop missing: {}", seen[1]);
-    assert!(seen[0].contains("62.01") && seen[0].contains("20%"), "accounting lost: {}", seen[0]);
-    assert!(seen[0].contains("frontier-model"), "protocol key mutated: {}", seen[0]);
-    assert!(seen[0].contains("@O1") && seen[1].contains("@O1"), "Prompt Cache @O1 unstable: {:?} vs {:?}", seen[0], seen[1]);
-    assert!(seen[0].contains("Broxy micro-tokens: @O="), "auto SYSTEM_PROMPT_PRIMER missing: {}", seen[0]);
+    assert!(
+        seen[0].contains(DROPPED_FREE_TEXT_MARKER),
+        "StrictDrop missing: {}",
+        seen[0]
+    );
+    assert!(
+        seen[1].contains(DROPPED_FREE_TEXT_MARKER),
+        "Chat StrictDrop missing: {}",
+        seen[1]
+    );
+    assert!(
+        seen[0].contains("62.01") && seen[0].contains("20%"),
+        "accounting lost: {}",
+        seen[0]
+    );
+    assert!(
+        seen[0].contains("frontier-model"),
+        "protocol key mutated: {}",
+        seen[0]
+    );
+    assert!(
+        seen[0].contains("@O1") && seen[1].contains("@O1"),
+        "Prompt Cache @O1 unstable: {:?} vs {:?}",
+        seen[0],
+        seen[1]
+    );
+    assert!(
+        seen[0].contains("Broxy micro-tokens: @O="),
+        "auto SYSTEM_PROMPT_PRIMER missing: {}",
+        seen[0]
+    );
     Ok(())
 }
 
@@ -189,8 +222,14 @@ fn gate2_unix_socket_redacts_valid_spans_and_fails_closed_on_hallucination() -> 
             .to_vec(),
     )?;
     let ok_str = String::from_utf8(ok_json)?;
-    assert!(!ok_str.contains("главбух из Калуги"), "gate2 span leaked: {ok_str}");
-    assert!(ok_str.contains("@P1") && ok_str.contains("просит акт"), "{ok_str}");
+    assert!(
+        !ok_str.contains("главбух из Калуги"),
+        "gate2 span leaked: {ok_str}"
+    );
+    assert!(
+        ok_str.contains("@P1") && ok_str.contains("просит акт"),
+        "{ok_str}"
+    );
 
     let hall_json = client.redact_outbound_json(
         r#"{"Комментарий":"Пациентка 91 года из села Н с редким синдромом"}"#
@@ -198,8 +237,14 @@ fn gate2_unix_socket_redacts_valid_spans_and_fails_closed_on_hallucination() -> 
             .to_vec(),
     )?;
     let hall_str = String::from_utf8(hall_json)?;
-    assert!(hall_str.contains(BLOCKED_GATE2_MARKER), "hallucination must fail closed: {hall_str}");
-    assert!(!hall_str.contains("91 года"), "raw text leaked on hallucination: {hall_str}");
+    assert!(
+        hall_str.contains(BLOCKED_GATE2_MARKER),
+        "hallucination must fail closed: {hall_str}"
+    );
+    assert!(
+        !hall_str.contains("91 года"),
+        "raw text leaked on hallucination: {hall_str}"
+    );
 
     actor.shutdown();
     let _j = sidecar.join();
@@ -222,9 +267,7 @@ fn bidirectional_1c_contour_gateway_enforces_draft_only_and_scoped_rehydration()
             let mut buf = vec![0u8; 16384];
             let n = conn.read(&mut buf).unwrap_or(0);
             let raw = String::from_utf8_lossy(&buf[..n]).to_string();
-            let (head, body) = raw
-                .split_once("\r\n\r\n")
-                .unwrap_or((raw.as_str(), ""));
+            let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((raw.as_str(), ""));
             let req_line = head.lines().next().unwrap_or("").to_owned();
             received.push((req_line.clone(), body.to_owned()));
 
@@ -274,27 +317,46 @@ fn bidirectional_1c_contour_gateway_enforces_draft_only_and_scoped_rehydration()
         "GET /Catalog_Контрагенты?$top=10 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
     )?;
     assert!(read_resp.starts_with("HTTP/1.1 200 OK"), "{read_resp}");
-    for forbidden in ["Северный Вектор", "7707083893", "Иванов", "Личная заметка"] {
-        assert!(!read_resp.contains(forbidden), "raw 1C PII reached agent: {read_resp}");
+    for forbidden in ["Северный Вектор", "7707083893", "Иванов", "Личная заметка"]
+    {
+        assert!(
+            !read_resp.contains(forbidden),
+            "raw 1C PII reached agent: {read_resp}"
+        );
     }
-    assert!(read_resp.contains("62.01") && read_resp.contains("20%"), "{read_resp}");
+    assert!(
+        read_resp.contains("62.01") && read_resp.contains("20%"),
+        "{read_resp}"
+    );
     assert!(read_resp.contains(DROPPED_FREE_TEXT_MARKER), "{read_resp}");
 
     // Extract assigned micro-tokens from JSON response for the draft write-back!
     let json_body = read_resp.split_once("\r\n\r\n").map_or("", |(_, b)| b);
     let parsed: serde_json::Value = serde_json::from_str(json_body)?;
-    let org_tok = parsed["value"][0]["Контрагент"].as_str().ok_or("missing org tok")?;
-    let fio_tok = parsed["value"][0]["ФизЛицо"].as_str().ok_or("missing fio tok")?;
-    assert!(org_tok.starts_with('@') && fio_tok.starts_with('@'), "got {org_tok} / {fio_tok}");
+    let org_tok = parsed["value"][0]["Контрагент"]
+        .as_str()
+        .ok_or("missing org tok")?;
+    let fio_tok = parsed["value"][0]["ФизЛицо"]
+        .as_str()
+        .ok_or("missing fio tok")?;
+    assert!(
+        org_tok.starts_with('@') && fio_tok.starts_with('@'),
+        "got {org_tok} / {fio_tok}"
+    );
 
     // 2. Authorized unposted draft -> gateway locally rehydrates ONLY toward local 1C, then re-masks response!
-    let draft_payload = format!(
-        r#"{{"Posted":false,"Контрагент":"{org_tok}","ФизЛицо":"{fio_tok}"}}"#
-    );
+    let draft_payload =
+        format!(r#"{{"Posted":false,"Контрагент":"{org_tok}","ФизЛицо":"{fio_tok}"}}"#);
     let draft_resp = post_json(gateway.local_addr(), "/Document_АктСверки", &draft_payload)?;
     assert!(draft_resp.starts_with("HTTP/1.1 200 OK"), "{draft_resp}");
-    assert!(!draft_resp.contains("Северный Вектор"), "re-mask failed: {draft_resp}");
-    assert!(!draft_resp.contains("Иванов"), "re-mask failed: {draft_resp}");
+    assert!(
+        !draft_resp.contains("Северный Вектор"),
+        "re-mask failed: {draft_resp}"
+    );
+    assert!(
+        !draft_resp.contains("Иванов"),
+        "re-mask failed: {draft_resp}"
+    );
 
     // 3. Adversarial bypasses MUST ALL fail closed with 403!
     for (label, req) in [
@@ -311,12 +373,18 @@ fn bidirectional_1c_contour_gateway_enforces_draft_only_and_scoped_rehydration()
     }
 
     // 4. Zero-Trace audit & primer endpoints!
-    let audit = send_http(gateway.local_addr(), "GET /_broxy/audit HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")?;
+    let audit = send_http(
+        gateway.local_addr(),
+        "GET /_broxy/audit HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    )?;
     assert!(audit.starts_with("HTTP/1.1 200 OK"), "{audit}");
     assert!(!audit.contains("Иванов") && !audit.contains("7707083893"));
     assert!(audit.contains("resolved_for_local_sink"));
 
-    let primer = send_http(gateway.local_addr(), "GET /_broxy/primer HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")?;
+    let primer = send_http(
+        gateway.local_addr(),
+        "GET /_broxy/primer HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    )?;
     assert!(primer.contains(wire_system_prompt_primer()));
 
     gateway.shutdown();
@@ -325,8 +393,16 @@ fn bidirectional_1c_contour_gateway_enforces_draft_only_and_scoped_rehydration()
     // Verify local 1C ACTUALLY received the real rehydrated Russian counterparty & employee on POST!
     let received = mock_1c.join().map_err(|_| "mock 1C panicked")?;
     assert_eq!(received.len(), 2);
-    assert!(received[1].1.contains("ООО «Северный Вектор»"), "1C did not receive real org: {}", received[1].1);
-    assert!(received[1].1.contains("Иванов Иван Иванович"), "1C did not receive real FIO: {}", received[1].1);
+    assert!(
+        received[1].1.contains("ООО «Северный Вектор»"),
+        "1C did not receive real org: {}",
+        received[1].1
+    );
+    assert!(
+        received[1].1.contains("Иванов Иван Иванович"),
+        "1C did not receive real FIO: {}",
+        received[1].1
+    );
     assert!(received[1].1.contains("\"Posted\":false"));
     Ok(())
 }

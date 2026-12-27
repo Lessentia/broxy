@@ -83,7 +83,9 @@ pub fn assess_quasi_id_risk(input: &QuasiIdInput) -> QuasiIdRiskReport {
     }
     if let Some(rare) = input.icd10_codes.iter().find(|c| is_rare_icd10(c)) {
         factors.push(QuasiIdFactor::RareIcd10(rare.clone()));
-        actions.push(format!("flag rare ICD-10 {rare}; consider Tier 1 local model"));
+        actions.push(format!(
+            "flag rare ICD-10 {rare}; consider Tier 1 local model"
+        ));
     }
     if input.has_small_settlement_leak {
         factors.push(QuasiIdFactor::SmallSettlementResidual);

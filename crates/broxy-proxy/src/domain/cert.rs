@@ -138,10 +138,7 @@ impl CertificateFields {
         // Positive 16-octet integer with no redundant sign bits.
         let [first, ..] = &mut serial;
         *first = (*first & 0x7f).max(1);
-        let issuer = self
-            .issuer_der
-            .clone()
-            .unwrap_or_else(|| name(ROOT_CN));
+        let issuer = self.issuer_der.clone().unwrap_or_else(|| name(ROOT_CN));
         Ok(seq(&[
             tlv(0xa0, &tlv(2, &[2])),
             tlv(2, &serial),

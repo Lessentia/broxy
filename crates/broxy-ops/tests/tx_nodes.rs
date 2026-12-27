@@ -305,16 +305,25 @@ fn store_rejects_its_own_history_including_legacy_records() -> Result<(), Box<dy
     // Restoring an external path spelled through store/missing_inside/../.. must not create directories inside store.
     assert!(
         store
-            .snapshot(&fixture.0.join("store/missing_inside/../restored_dir/file.txt"))
+            .snapshot(
+                &fixture
+                    .0
+                    .join("store/missing_inside/../restored_dir/file.txt")
+            )
             .is_err()
     );
-    let via_store_missing = fixture.0.join("store/missing_inside/../../restored_dir/file.txt");
+    let via_store_missing = fixture
+        .0
+        .join("store/missing_inside/../../restored_dir/file.txt");
     fs::create_dir_all(fixture.0.join("restored_dir"))?;
     fs::write(fixture.0.join("restored_dir/file.txt"), b"original")?;
     let snap_ext = store.snapshot(&via_store_missing)?;
     fs::remove_dir_all(fixture.0.join("restored_dir"))?;
     store.rollback_id(&snap_ext.tx_id)?;
-    assert_eq!(fs::read(fixture.0.join("restored_dir/file.txt"))?, b"original");
+    assert_eq!(
+        fs::read(fixture.0.join("restored_dir/file.txt"))?,
+        b"original"
+    );
     assert!(!fixture.0.join("store/missing_inside").try_exists()?);
     // If a recorded intermediate directory becomes a regular file, rollback must fail with ENOTDIR
     // rather than collapsing `..` and overwriting a later edit at the sibling path.

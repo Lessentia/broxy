@@ -67,9 +67,7 @@ const MASC_HARD_ENDINGS: &[&str] = &["", "а", "у", "ом", "е", "ы", "и", "
 
 const MASC_SOFT_ENDINGS: &[&str] = &["ь", "я", "ю", "ем", "е", "и", "ей", "ям", "ями", "ях"];
 
-const FEM_A_ENDINGS: &[&str] = &[
-    "", "а", "ы", "и", "е", "у", "ой", "ою", "ам", "ами", "ах",
-];
+const FEM_A_ENDINGS: &[&str] = &["", "а", "ы", "и", "е", "у", "ой", "ою", "ам", "ами", "ах"];
 
 const NEUT_O_ENDINGS: &[&str] = &["", "о", "а", "у", "ом", "е", "ам", "ами", "ах"];
 
@@ -81,9 +79,10 @@ const ADJ_ENDINGS: &[&str] = &[
 ];
 
 fn matches_stem_table(low: &str, stems: &[&str], endings: &[&str]) -> bool {
-    stems
-        .iter()
-        .any(|stem| low.strip_prefix(stem).is_some_and(|rest| endings.contains(&rest)))
+    stems.iter().any(|stem| {
+        low.strip_prefix(stem)
+            .is_some_and(|rest| endings.contains(&rest))
+    })
 }
 
 /// Returns `true` for generic Russian contract, procurement, legal document, and medical catalog

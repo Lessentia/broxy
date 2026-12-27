@@ -243,8 +243,7 @@ fn scan_value(
     if matches!(first, ',' | ';' | '|' | '}' | ']' | ')') {
         return (String::new(), ValueKind::Empty, at, None);
     }
-    let allow_multiword =
-        sep == KvSep::Colon && spaced_colon && !is_continuation_id_field(key);
+    let allow_multiword = sep == KvSep::Colon && spaced_colon && !is_continuation_id_field(key);
     let scan = scan_unquoted_end(slice, allow_multiword);
     let raw = slice.get(..scan.end).unwrap_or("").trim_end();
     if raw.is_empty() {
@@ -310,13 +309,17 @@ fn skip_delims(line: &str, mut pos: usize) -> usize {
 }
 
 fn leading_hws(text: &str) -> usize {
-    text.bytes().take_while(|b| matches!(b, b' ' | b'\t')).count()
+    text.bytes()
+        .take_while(|b| matches!(b, b' ' | b'\t'))
+        .count()
 }
 
 fn last_item_is_record_header(items: &[LexItem]) -> bool {
     let Some(LexItem::Bare(tok)) = items.last() else {
         return false;
     };
-    let clean = tok.text.trim_matches(|c| matches!(c, '(' | '[' | '{' | '<'));
+    let clean = tok
+        .text
+        .trim_matches(|c| matches!(c, '(' | '[' | '{' | '<'));
     RECORD_HEADER_WORDS.contains(&clean.to_ascii_lowercase().as_str())
 }

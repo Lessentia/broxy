@@ -131,7 +131,10 @@ fn raw_cross_stream_and_both_stream_emitted_bytes_match_delivered_without_teleme
     assert_eq!(out_bytes.len(), 22_500);
     let stderr = String::from_utf8(err_bytes)?;
     assert!(stderr.contains("output=partial_stream"), "{stderr}");
-    assert!(stderr.contains("stream=stdout, emitted_bytes=22500"), "{stderr}");
+    assert!(
+        stderr.contains("stream=stdout, emitted_bytes=22500"),
+        "{stderr}"
+    );
     assert!(stderr.contains("child=exit_zero(0)"), "{stderr}");
     assert!(stderr.contains("stop_requested=false"), "{stderr}");
     assert!(!stderr.contains("output=refused_none"), "{stderr}");
@@ -149,10 +152,7 @@ fn raw_cross_stream_and_both_stream_emitted_bytes_match_delivered_without_teleme
     assert!(open_out.len() >= 16_384 && open_out.len() <= 22_500);
     let open_err = String::from_utf8(open_err_bytes)?;
     assert!(
-        open_err.contains(&format!(
-            "stream=stdout, emitted_bytes={}",
-            open_out.len()
-        )),
+        open_err.contains(&format!("stream=stdout, emitted_bytes={}", open_out.len())),
         "expected exact {} in {open_err}",
         open_out.len()
     );
@@ -174,9 +174,15 @@ fn raw_cross_stream_and_both_stream_emitted_bytes_match_delivered_without_teleme
         .split_once("broxy: ")
         .ok_or_else(|| format!("missing broxy receipt in {rev_err}"))?;
     assert_eq!(rev_prefix.len(), stderr_safe.len());
-    assert!(rev_receipt.contains("output=partial_stream"), "{rev_receipt}");
     assert!(
-        rev_receipt.contains(&format!("stream=stderr, emitted_bytes={}", rev_prefix.len())),
+        rev_receipt.contains("output=partial_stream"),
+        "{rev_receipt}"
+    );
+    assert!(
+        rev_receipt.contains(&format!(
+            "stream=stderr, emitted_bytes={}",
+            rev_prefix.len()
+        )),
         "{rev_receipt}"
     );
 
@@ -238,15 +244,27 @@ fn raw_agent_transform_and_dev_full_count_real_delivered_bytes() -> Result {
     assert_eq!(code, Some(2));
     let stdout = String::from_utf8(agent_out_bytes)?;
     let stderr = String::from_utf8(agent_err_bytes)?;
-    assert!(stdout.starts_with("$REPO/alpha.rs\n$HOME/beta.rs\n{{ref:sha_"), "{stdout}");
-    assert!(!stdout.contains("|len="), "agent view must compact handles: {stdout}");
-    assert!(!stdout.contains(&dirs.root.display().to_string()), "{stdout}");
+    assert!(
+        stdout.starts_with("$REPO/alpha.rs\n$HOME/beta.rs\n{{ref:sha_"),
+        "{stdout}"
+    );
+    assert!(
+        !stdout.contains("|len="),
+        "agent view must compact handles: {stdout}"
+    );
+    assert!(
+        !stdout.contains(&dirs.root.display().to_string()),
+        "{stdout}"
+    );
     assert!(stdout.len() < repo_line.len());
     let (prefix_err, receipt) = stderr
         .split_once("broxy: ")
         .ok_or_else(|| format!("missing broxy receipt in {stderr}"))?;
     assert!(prefix_err.starts_with("$REPO/warn.log\n"), "{prefix_err}");
-    assert!(!prefix_err.contains(&dirs.root.display().to_string()), "{prefix_err}");
+    assert!(
+        !prefix_err.contains(&dirs.root.display().to_string()),
+        "{prefix_err}"
+    );
     assert!(prefix_err.len() < err_line.len());
     let out_len = stdout.len();
     let err_len = prefix_err.len();
@@ -308,7 +326,10 @@ fn raw_agent_transform_and_dev_full_count_real_delivered_bytes() -> Result {
         .output()?;
     assert_eq!(ok.status.code(), Some(7));
     let ok_stdout = String::from_utf8(ok.stdout)?;
-    assert!(ok_stdout.starts_with("$REPO/alpha.rs\n$HOME/beta.rs\n{{ref:sha_"), "{ok_stdout}");
+    assert!(
+        ok_stdout.starts_with("$REPO/alpha.rs\n$HOME/beta.rs\n{{ref:sha_"),
+        "{ok_stdout}"
+    );
     assert_eq!(String::from_utf8(ok.stderr)?, "err-note\n");
     Ok(())
 }
@@ -356,7 +377,10 @@ fn eof_refusal_with_closed_fds_and_60s_child_bounds_wait_and_reaps_process() -> 
         .args(["run", "--shell", "--", &script])
         .output()?;
     let elapsed = started.elapsed();
-    assert!(elapsed < Duration::from_secs(5), "EOF refusal hung for {elapsed:?}");
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "EOF refusal hung for {elapsed:?}"
+    );
     assert_eq!(out.status.code(), Some(2));
     assert!(out.stdout.is_empty());
     let stderr = String::from_utf8(out.stderr)?;
@@ -366,7 +390,10 @@ fn eof_refusal_with_closed_fds_and_60s_child_bounds_wait_and_reaps_process() -> 
     assert!(stderr.contains("reason=malformed_json"), "{stderr}");
     assert!(!stderr.contains("aborted_by_broxy"), "{stderr}");
     let child_pid = fs::read_to_string(&pid_file)?;
-    assert!(!pid_is_alive(&child_pid)?, "child pid {child_pid} left running!");
+    assert!(
+        !pid_is_alive(&child_pid)?,
+        "child pid {child_pid} left running!"
+    );
 
     // 2) Single-pipe InvalidUtf8 + closed fds + 60s sleep: also bounded & killed.
     let utf8_pid = dirs.root.join("utf8.pid");
@@ -391,20 +418,20 @@ fn eof_refusal_with_closed_fds_and_60s_child_bounds_wait_and_reaps_process() -> 
         "echo $$ > '{}'; printf 'hello\\n'; exec 1>&-; read _; printf '\\377' >&2; exec 2>&-; exec sleep 60",
         raw_pid.display()
     );
-    let (code, raw_out, raw_err_bytes, elapsed) = run_raw_synced(
-        &dirs,
-        true,
-        &raw_script,
-        6,
-        0,
-    )?;
-    assert!(elapsed < Duration::from_secs(5), "--raw EOF refusal hung for {elapsed:?}");
+    let (code, raw_out, raw_err_bytes, elapsed) = run_raw_synced(&dirs, true, &raw_script, 6, 0)?;
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "--raw EOF refusal hung for {elapsed:?}"
+    );
     assert_eq!(code, Some(2));
     assert_eq!(raw_out, b"hello\n");
     let raw_err = String::from_utf8(raw_err_bytes)?;
     assert!(raw_err.contains("child=signal(9)"), "{raw_err}");
     assert!(raw_err.contains("stop_requested=true"), "{raw_err}");
-    assert!(raw_err.contains("stream=stdout, emitted_bytes=6"), "{raw_err}");
+    assert!(
+        raw_err.contains("stream=stdout, emitted_bytes=6"),
+        "{raw_err}"
+    );
     assert!(!pid_is_alive(&fs::read_to_string(&raw_pid)?)?);
     Ok(())
 }
@@ -442,7 +469,11 @@ fn ordinary_exit_status_and_mid_stream_signal_separation_hold() -> Result {
     let normal = cli(&dirs, true)
         .args(["run", "--shell", "--", &normal_script])
         .output()?;
-    assert!(normal.status.success(), "{}", String::from_utf8_lossy(&normal.stderr));
+    assert!(
+        normal.status.success(),
+        "{}",
+        String::from_utf8_lossy(&normal.stderr)
+    );
     assert_eq!(normal.stdout, b"ok\n");
     assert_eq!(fs::read_to_string(&done_marker)?, "done");
 

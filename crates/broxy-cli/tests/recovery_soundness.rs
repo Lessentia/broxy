@@ -102,7 +102,10 @@ fn setup_dirs(base: &Path) -> Result<Dirs> {
 }
 
 fn extract_safe_summary(stderr: &str) -> Result<Option<Value>> {
-    let Some(line) = stderr.lines().find(|l| l.starts_with("broxy: safe_summary=")) else {
+    let Some(line) = stderr
+        .lines()
+        .find(|l| l.starts_with("broxy: safe_summary="))
+    else {
         return Ok(None);
     };
     let json_text = line
@@ -161,7 +164,10 @@ fn live_triage_reconciles_outcome_and_omissions_with_the_outer_receipt() -> Resu
     let sock = d.runtime.join("mismatch.sock");
     let (stop, srv) = spawn_mock_daemon(&sock, CAPS_NEW, |request| {
         let inner = request.get("request").unwrap_or(request);
-        let stored = inner.get("store_log").and_then(Value::as_bool).unwrap_or(true);
+        let stored = inner
+            .get("store_log")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
         let report = serde_json::json!({
             "schema": "broxy.triage.v2", "outcome":"ok", "exit_code":0,
             "truncated":true, "total_lines":2, "error_lines":1, "unique_frames":1,
@@ -169,11 +175,20 @@ fn live_triage_reconciles_outcome_and_omissions_with_the_outer_receipt() -> Resu
             "frames":[{"category":"rustc","code":"E0308","count":1}]
         });
         serde_json::json!({"status":"presented", "text":report.to_string(),
-            "notice":null, "omitted_lines":usize::from(!stored)}).to_string()
+            "notice":null, "omitted_lines":usize::from(!stored)})
+        .to_string()
     })?;
     for script in ["echo done; exit 7", "echo row; echo row; printf '\\377'"] {
         let result = cli(&d.root, &d.home, &d.runtime, &d.state)
-            .args(["run", "--triage", "--socket", sock.to_str().ok_or("sock")?, "--shell", "--", script])
+            .args([
+                "run",
+                "--triage",
+                "--socket",
+                sock.to_str().ok_or("sock")?,
+                "--shell",
+                "--",
+                script,
+            ])
             .output()?;
         assert!(result.stdout.is_empty(), "{script}");
         assert_eq!(result.status.code(), Some(2), "{script}");
@@ -189,9 +204,8 @@ fn blocker1_forged_daemon_triage_payloads_are_rejected_across_all_salvage_paths(
     let tmp = support::runtime()?;
     let d = setup_dirs(tmp.path())?;
 
-    let malformed = format!(
-        "{FACT}INFO ok\nINFO {{\n  \"{TOK_KEY}\": \"{MARKER}\",\n  \"bad\": NaN\n}}\n"
-    );
+    let malformed =
+        format!("{FACT}INFO ok\nINFO {{\n  \"{TOK_KEY}\": \"{MARKER}\",\n  \"bad\": NaN\n}}\n");
     fs::write(d.root.join("malformed"), &malformed)?;
 
     let mut short_bin = format!("{FACT}INFO ok\npartial_{MARKER}_").into_bytes();
@@ -242,7 +256,10 @@ fn blocker1_forged_daemon_triage_payloads_are_rejected_across_all_salvage_paths(
         let (stop, srv) = spawn_mock_daemon(&sock, CAPS_NEW, move |req| {
             let inner = req.get("request").unwrap_or(req);
             let op = inner.get("op").and_then(Value::as_str).unwrap_or("");
-            let store_log = inner.get("store_log").and_then(Value::as_bool).unwrap_or(true);
+            let store_log = inner
+                .get("store_log")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
             if op == "capture_chunk" {
                 if inner.get("capture_id").is_none_or(Value::is_null) {
                     r#"{"status":"capture_opened","capture_id":"cap:0102030405060708090a0b0c0d0e0f10"}"#
@@ -269,7 +286,10 @@ fn blocker1_forged_daemon_triage_payloads_are_rejected_across_all_salvage_paths(
             ("overflow_bin_b1", "invalid_utf8"),
         ] {
             let marker = d.root.join(format!("once-b1-{label}-{fixture}"));
-            let script = format!("echo x >> '{}'; cat '{fixture}'; exit {child_exit}", marker.display());
+            let script = format!(
+                "echo x >> '{}'; cat '{fixture}'; exit {child_exit}",
+                marker.display()
+            );
             let out = cli(&d.root, &d.home, &d.runtime, &d.state)
                 .env("BROXY_SESSION_ID", "forged_test_session")
                 .args([
@@ -282,15 +302,36 @@ fn blocker1_forged_daemon_triage_payloads_are_rejected_across_all_salvage_paths(
                 ])
                 .output()?;
             assert_eq!(out.status.code(), Some(2), "{label} {fixture}");
-            assert!(out.stdout.is_empty(), "{label} {fixture} stdout must be empty");
+            assert!(
+                out.stdout.is_empty(),
+                "{label} {fixture} stdout must be empty"
+            );
             assert_eq!(fs::read_to_string(&marker)?, "x\n");
             let stderr = String::from_utf8(out.stderr)?;
-            assert!(!stderr.contains(CANARY), "leaked CANARY in {label}/{fixture}: {stderr}");
-            assert!(!stderr.contains(SECRET_TOKEN), "leaked secret in {label}/{fixture}: {stderr}");
-            assert!(!stderr.contains(MARKER), "leaked marker in {label}/{fixture}: {stderr}");
-            assert!(stderr.contains(&format!("reason={expect_reason}")), "{stderr}");
-            assert!(stderr.contains("output=refused_none"), "{label}/{fixture}: {stderr}");
-            assert!(stderr.contains("safe_summary=none"), "{label}/{fixture}: {stderr}");
+            assert!(
+                !stderr.contains(CANARY),
+                "leaked CANARY in {label}/{fixture}: {stderr}"
+            );
+            assert!(
+                !stderr.contains(SECRET_TOKEN),
+                "leaked secret in {label}/{fixture}: {stderr}"
+            );
+            assert!(
+                !stderr.contains(MARKER),
+                "leaked marker in {label}/{fixture}: {stderr}"
+            );
+            assert!(
+                stderr.contains(&format!("reason={expect_reason}")),
+                "{stderr}"
+            );
+            assert!(
+                stderr.contains("output=refused_none"),
+                "{label}/{fixture}: {stderr}"
+            );
+            assert!(
+                stderr.contains("safe_summary=none"),
+                "{label}/{fixture}: {stderr}"
+            );
             assert!(extract_safe_summary(&stderr)?.is_none());
         }
 
@@ -341,10 +382,9 @@ fn blocker2_overflow_blocks_pure_jsonl_and_dropped_middle_openers_in_auto_and_of
     fs::write(d.root.join("dropped_backtick_size"), &dropped_backtick_size)?;
 
     // Valid control: closed backtick + closed multi-line JSON in dropped middle + E0308 + 0xff.
-    let mut valid_overflow = format!(
-        "{head}const ok = `closed`;\nINFO {{\n  \"ok\": true\n}}\n{tail}{FACT}"
-    )
-    .into_bytes();
+    let mut valid_overflow =
+        format!("{head}const ok = `closed`;\nINFO {{\n  \"ok\": true\n}}\n{tail}{FACT}")
+            .into_bytes();
     valid_overflow.push(0xff);
     fs::write(d.root.join("valid_overflow_bin"), &valid_overflow)?;
 
@@ -373,22 +413,35 @@ fn blocker2_overflow_blocks_pure_jsonl_and_dropped_middle_openers_in_auto_and_of
             if expect_salvage {
                 assert!(stderr.contains("safe_summary=triage_fallback"), "{stderr}");
                 assert!(!stderr.contains("safe_prefix_lines="));
-                let doc = summary.ok_or_else(|| format!("expected salvage for {mode}/{fixture}: {stderr}"))?;
+                let doc = summary
+                    .ok_or_else(|| format!("expected salvage for {mode}/{fixture}: {stderr}"))?;
                 assert_eq!(doc["schema"], "broxy.triage.v2");
                 assert_eq!(doc["outcome"], "ok");
                 assert_eq!(doc["exit_code"], 0);
                 assert_eq!(doc["frames"][0]["code"], "E0308");
             } else {
-                assert!(stderr.contains("output=refused_none"), "mode={mode} {fixture}: {stderr}");
-                assert!(stderr.contains("safe_summary=none"), "mode={mode} {fixture}: {stderr}");
-                assert!(summary.is_none(), "false safe summary in {mode}/{fixture}: {stderr}");
+                assert!(
+                    stderr.contains("output=refused_none"),
+                    "mode={mode} {fixture}: {stderr}"
+                );
+                assert!(
+                    stderr.contains("safe_summary=none"),
+                    "mode={mode} {fixture}: {stderr}"
+                );
+                assert!(
+                    summary.is_none(),
+                    "false safe summary in {mode}/{fixture}: {stderr}"
+                );
             }
         }
     }
 
     // Offline SizeLimit fault after dropped-middle open backtick MUST also stay safe_summary=none!
     let marker = d.root.join("once-b2-size");
-    let script = format!("echo x >> '{}'; cat dropped_backtick_size", marker.display());
+    let script = format!(
+        "echo x >> '{}'; cat dropped_backtick_size",
+        marker.display()
+    );
     let out = cli(&d.root, &d.home, &d.runtime, &d.state)
         .env("BROXY_SESSION_MODE", "manual")
         .args(["run", "--shell", "--", &script])
@@ -405,7 +458,8 @@ fn blocker2_overflow_blocks_pure_jsonl_and_dropped_middle_openers_in_auto_and_of
 }
 
 #[test]
-fn blocker3_old_daemon_never_degrades_to_offline_and_session_file_rotation_never_switches() -> Result {
+fn blocker3_old_daemon_never_degrades_to_offline_and_session_file_rotation_never_switches() -> Result
+{
     let tmp = support::runtime()?;
     let d = setup_dirs(tmp.path())?;
 
@@ -429,11 +483,15 @@ fn blocker3_old_daemon_never_degrades_to_offline_and_session_file_rotation_never
             let text = inner.get("text").and_then(Value::as_str).unwrap_or("");
             serde_json::json!({"status": "text", "text": text}).to_string()
         } else {
-            r#"{"status":"error","code":"malformed_json","message":"old daemon refused"}"#.to_owned()
+            r#"{"status":"error","code":"malformed_json","message":"old daemon refused"}"#
+                .to_owned()
         }
     })?;
 
-    for (fixture, expect_reason) in [("multiline", "malformed_json"), ("overflow_bin", "invalid_utf8")] {
+    for (fixture, expect_reason) in [
+        ("multiline", "malformed_json"),
+        ("overflow_bin", "invalid_utf8"),
+    ] {
         let marker = d.root.join(format!("once-old-{fixture}"));
         let script = format!("echo x >> '{}'; cat '{fixture}'", marker.display());
         let out = cli(&d.root, &d.home, &d.runtime, &d.state)
@@ -453,24 +511,54 @@ fn blocker3_old_daemon_never_degrades_to_offline_and_session_file_rotation_never
         let stderr = String::from_utf8(out.stderr)?;
         assert!(!stderr.contains(MARKER));
         assert!(!stderr.contains(SECRET_TOKEN));
-        assert!(stderr.contains(&format!("reason={expect_reason}")), "{stderr}");
-        assert!(stderr.contains("output=refused_none"), "old daemon fell back to offline: {stderr}");
-        assert!(stderr.contains("safe_summary=none"), "old daemon fell back to offline: {stderr}");
+        assert!(
+            stderr.contains(&format!("reason={expect_reason}")),
+            "{stderr}"
+        );
+        assert!(
+            stderr.contains("output=refused_none"),
+            "old daemon fell back to offline: {stderr}"
+        );
+        assert!(
+            stderr.contains("safe_summary=none"),
+            "old daemon fell back to offline: {stderr}"
+        );
         assert!(extract_safe_summary(&stderr)?.is_none());
     }
     let refused = cli(&d.root, &d.home, &d.runtime, &d.state)
-        .args(["run", "--socket", old_sock.to_str().ok_or("sock")?, "--", "echo", "done"])
+        .args([
+            "run",
+            "--socket",
+            old_sock.to_str().ok_or("sock")?,
+            "--",
+            "echo",
+            "done",
+        ])
         .output()?;
     assert_eq!(refused.status.code(), Some(2));
     assert!(refused.stdout.is_empty());
     let policy = d.root.join("old-no-logzoom.toml");
-    fs::write(&policy, "profile = \"minimal\"\n[modules]\nlogzoom = false\n")?;
+    fs::write(
+        &policy,
+        "profile = \"minimal\"\n[modules]\nlogzoom = false\n",
+    )?;
     let marker = d.root.join("old-must-not-start");
-    let script = format!("echo x > '{}'; echo 'error[E0308]: failed'", marker.display());
+    let script = format!(
+        "echo x > '{}'; echo 'error[E0308]: failed'",
+        marker.display()
+    );
     let unsupported = cli(&d.root, &d.home, &d.runtime, &d.state)
         .env("BROXY_POLICY_PATH", &policy)
         .env("BROXY_SESSION_ID", "old_daemon_sess")
-        .args(["run", "--triage", "--socket", old_sock.to_str().ok_or("sock")?, "--shell", "--", &script])
+        .args([
+            "run",
+            "--triage",
+            "--socket",
+            old_sock.to_str().ok_or("sock")?,
+            "--shell",
+            "--",
+            &script,
+        ])
         .stdout(preclosed_writer()?)
         .output()?;
     assert_eq!(unsupported.status.code(), Some(2));
@@ -521,7 +609,8 @@ fn blocker3_old_daemon_never_degrades_to_offline_and_session_file_rotation_never
     assert!(!stderr.contains(MARKER), "leaked marker: {stderr}");
     assert!(!stderr.contains(SECRET_TOKEN), "leaked secret: {stderr}");
     assert!(stderr.contains("reason=malformed_json"), "{stderr}");
-    let doc = extract_safe_summary(&stderr)?.ok_or_else(|| format!("expected salvage on sess_alpha: {stderr}"))?;
+    let doc = extract_safe_summary(&stderr)?
+        .ok_or_else(|| format!("expected salvage on sess_alpha: {stderr}"))?;
     assert_eq!(doc["schema"], "broxy.triage.v2");
     assert_eq!(doc["outcome"], "ok");
     assert_eq!(doc["exit_code"], 0);
@@ -530,10 +619,19 @@ fn blocker3_old_daemon_never_degrades_to_offline_and_session_file_rotation_never
     // Verify sess_beta stayed completely empty (0 vault entries, 0 logs) while sess_alpha vaulted the secret!
     let beta_id = broxy_vault::SessionId::parse("sess_beta")?;
     let alpha_id = broxy_vault::SessionId::parse("sess_alpha")?;
-    let beta_stats = broxy_proxy::send_scoped_ipc_request(&live_sock, &beta_id, &IpcRequest::Stats)?;
-    let alpha_stats = broxy_proxy::send_scoped_ipc_request(&live_sock, &alpha_id, &IpcRequest::Stats)?;
+    let beta_stats =
+        broxy_proxy::send_scoped_ipc_request(&live_sock, &beta_id, &IpcRequest::Stats)?;
+    let alpha_stats =
+        broxy_proxy::send_scoped_ipc_request(&live_sock, &alpha_id, &IpcRequest::Stats)?;
     assert!(
-        matches!(beta_stats, broxy_proxy::IpcResponse::Stats { live_entries: 0, logs_stored: 0, .. }),
+        matches!(
+            beta_stats,
+            broxy_proxy::IpcResponse::Stats {
+                live_entries: 0,
+                logs_stored: 0,
+                ..
+            }
+        ),
         "rotated session sess_beta must stay untouched!"
     );
     assert!(
@@ -545,10 +643,16 @@ fn blocker3_old_daemon_never_degrades_to_offline_and_session_file_rotation_never
     let spy_sock = d.runtime.join("spy-rotate.sock");
     let (tx, rx) = mpsc::channel::<Option<String>>();
     let (spy_stop, spy_srv) = spawn_mock_daemon(&spy_sock, CAPS_NEW, move |req| {
-        let sid = req.get("session_id").and_then(Value::as_str).map(str::to_owned);
+        let sid = req
+            .get("session_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
         let _ = tx.send(sid);
         let inner = req.get("request").unwrap_or(req);
-        let store_log = inner.get("store_log").and_then(Value::as_bool).unwrap_or(true);
+        let store_log = inner
+            .get("store_log")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
         if !store_log {
             r#"{"status":"presented","text":"{\"schema\":\"broxy.triage.v2\",\"outcome\":\"ok\",\"exit_code\":0,\"truncated\":true,\"total_lines\":2,\"error_lines\":1,\"unique_frames\":1,\"unclassified_errors\":0,\"drill_needed\":true,\"frames\":[{\"category\":\"rustc\",\"code\":\"E0308\",\"file\":\"src/lib.rs\",\"line\":42,\"col\":13,\"count\":1}]}","notice":null}"#.to_owned()
         } else {
@@ -580,7 +684,9 @@ fn blocker3_old_daemon_never_degrades_to_offline_and_session_file_rotation_never
     let seen_sessions: Vec<Option<String>> = rx.try_iter().collect();
     assert!(!seen_sessions.is_empty());
     assert!(
-        seen_sessions.iter().all(|s| s.as_deref() == Some("sess_spy_1")),
+        seen_sessions
+            .iter()
+            .all(|s| s.as_deref() == Some("sess_spy_1")),
         "every IPC call must stay on original session, saw {seen_sessions:?}"
     );
     Ok(())
@@ -598,7 +704,10 @@ fn unstored_forged_log_ref_unproven_capture_finish_and_capped_triage_are_rejecte
     let d = setup_dirs(tmp.path())?;
     let foreign_ref = concat!("{{", "ref:log_aaaabbbbccccdddd}}");
     let no_logzoom_cfg = d.root.join("no-logzoom.toml");
-    fs::write(&no_logzoom_cfg, "profile = \"minimal\"\n[modules]\nlogzoom = false\n")?;
+    fs::write(
+        &no_logzoom_cfg,
+        "profile = \"minimal\"\n[modules]\nlogzoom = false\n",
+    )?;
     let overflow_text = format!("{FACT}{}", "ordinary row\n".repeat(41_000));
     fs::write(d.root.join("overflow_ok"), &overflow_text)?;
 
@@ -662,14 +771,25 @@ fn unstored_forged_log_ref_unproven_capture_finish_and_capped_triage_are_rejecte
             .args(cmd_args);
         let out = command.output()?;
         assert_eq!(out.status.code(), Some(2), "{label} must fail closed");
-        assert!(out.stdout.is_empty(), "{label} must not forward forged stdout");
+        assert!(
+            out.stdout.is_empty(),
+            "{label} must not forward forged stdout"
+        );
         let stderr = String::from_utf8(out.stderr)?;
         assert!(stderr.contains("reason=ipc_error"), "{label}: {stderr}");
-        assert!(!stderr.contains(foreign_ref), "{label} leaked foreign log_ref: {stderr}");
-        assert!(!stderr.contains(CANARY), "{label} forwarded forged text/notice: {stderr}");
+        assert!(
+            !stderr.contains(foreign_ref),
+            "{label} leaked foreign log_ref: {stderr}"
+        );
+        assert!(
+            !stderr.contains(CANARY),
+            "{label} forwarded forged text/notice: {stderr}"
+        );
     }
     stop_ref.store(true, Ordering::Relaxed);
-    srv_ref.join().map_err(|_| "forged-logref mock panicked")??;
+    srv_ref
+        .join()
+        .map_err(|_| "forged-logref mock panicked")??;
 
     // 2) store_log=false triage JSON carrying inner log_ref (even with outer log_ref=null) is refused.
     let sock_inner = d.runtime.join("inner-logref.sock");
@@ -686,7 +806,15 @@ fn unstored_forged_log_ref_unproven_capture_finish_and_capped_triage_are_rejecte
     let inner_out = cli(&d.root, &d.home, &d.runtime, &d.state)
         .env("BROXY_SESSION_ID", "inner_logref_sess")
         .env("BROXY_POLICY_PATH", &no_logzoom_cfg)
-        .args(["run", "--triage", "--socket", sock_inner.to_str().ok_or("sock")?, "--", "printf", "ok\n"])
+        .args([
+            "run",
+            "--triage",
+            "--socket",
+            sock_inner.to_str().ok_or("sock")?,
+            "--",
+            "printf",
+            "ok\n",
+        ])
         .output()?;
     stop_in.store(true, Ordering::Relaxed);
     srv_in.join().map_err(|_| "inner-logref mock panicked")??;
@@ -720,12 +848,21 @@ fn unstored_forged_log_ref_unproven_capture_finish_and_capped_triage_are_rejecte
             "frames": [{"category": "rustc", "code": "E0308", "file": "src/lib.rs", "line": 42, "count": 1}]
         })
         .to_string();
-        serde_json::json!({"status": "presented", "text": inflated, "notice": Value::Null}).to_string()
+        serde_json::json!({"status": "presented", "text": inflated, "notice": Value::Null})
+            .to_string()
     })?;
     let cap_out = cli(&d.root, &d.home, &d.runtime, &d.state)
         .env("BROXY_SESSION_ID", "cap_unproven_sess")
         .env("BROXY_POLICY_PATH", &no_logzoom_cfg)
-        .args(["run", "--triage", "--socket", sock_cap.to_str().ok_or("sock")?, "--", "cat", "overflow_ok"])
+        .args([
+            "run",
+            "--triage",
+            "--socket",
+            sock_cap.to_str().ok_or("sock")?,
+            "--",
+            "cat",
+            "overflow_ok",
+        ])
         .stdout(preclosed_writer()?)
         .stderr(Stdio::piped())
         .output()?;
@@ -734,7 +871,10 @@ fn unstored_forged_log_ref_unproven_capture_finish_and_capped_triage_are_rejecte
     assert!(cap_out.status.success());
     let cap_err = String::from_utf8(cap_out.stderr)?;
     assert!(cap_err.contains("output=reader_closed"), "{cap_err}");
-    assert!(!cap_err.contains("999999"), "accepted unproven CaptureFinish summary: {cap_err}");
+    assert!(
+        !cap_err.contains("999999"),
+        "accepted unproven CaptureFinish summary: {cap_err}"
+    );
     assert!(extract_safe_summary(&cap_err)?.is_none(), "{cap_err}");
 
     // 4) Diagnose(store_log=false, triage) delivery fallback rejects unique_frames=33 with
@@ -759,14 +899,30 @@ fn unstored_forged_log_ref_unproven_capture_finish_and_capped_triage_are_rejecte
         let open = cli(&d.root, &d.home, &d.runtime, &d.state)
             .env("BROXY_SESSION_ID", format!("frames_open_{unique}"))
             .env("BROXY_POLICY_PATH", &no_logzoom_cfg)
-            .args(["run", "--triage", "--socket", sock_f.to_str().ok_or("sock")?, "--", "cat", fixture.to_str().ok_or("fix")?])
+            .args([
+                "run",
+                "--triage",
+                "--socket",
+                sock_f.to_str().ok_or("sock")?,
+                "--",
+                "cat",
+                fixture.to_str().ok_or("fix")?,
+            ])
             .output()?;
         assert_eq!(open.status.success(), expect_accepted);
         assert_eq!(!open.stdout.is_empty(), expect_accepted);
         let out = cli(&d.root, &d.home, &d.runtime, &d.state)
             .env("BROXY_SESSION_ID", format!("frames_sess_{unique}"))
             .env("BROXY_POLICY_PATH", &no_logzoom_cfg)
-            .args(["run", "--triage", "--socket", sock_f.to_str().ok_or("sock")?, "--", "cat", fixture.to_str().ok_or("fix")?])
+            .args([
+                "run",
+                "--triage",
+                "--socket",
+                sock_f.to_str().ok_or("sock")?,
+                "--",
+                "cat",
+                fixture.to_str().ok_or("fix")?,
+            ])
             .stdout(preclosed_writer()?)
             .stderr(Stdio::piped())
             .output()?;
@@ -774,7 +930,11 @@ fn unstored_forged_log_ref_unproven_capture_finish_and_capped_triage_are_rejecte
         srv_f.join().map_err(|_| "frames mock panicked")??;
         assert_eq!(out.status.success(), expect_accepted);
         let stderr = String::from_utf8(out.stderr)?;
-        assert_eq!(extract_safe_summary(&stderr)?.is_some(), expect_accepted, "unique={unique}: {stderr}");
+        assert_eq!(
+            extract_safe_summary(&stderr)?.is_some(),
+            expect_accepted,
+            "unique={unique}: {stderr}"
+        );
     }
     Ok(())
 }
@@ -783,7 +943,10 @@ fn unstored_forged_log_ref_unproven_capture_finish_and_capped_triage_are_rejecte
 fn delivery_of_a_head_tail_window_never_claims_a_contiguous_prefix() -> Result {
     let tmp = support::runtime()?;
     let d = setup_dirs(tmp.path())?;
-    fs::write(d.root.join("overflow"), format!("{}{FACT}", "ordinary row\n".repeat(41_000)))?;
+    fs::write(
+        d.root.join("overflow"),
+        format!("{}{FACT}", "ordinary row\n".repeat(41_000)),
+    )?;
     let out = cli(&d.root, &d.home, &d.runtime, &d.state)
         .env("BROXY_SESSION_MODE", "manual")
         .args(["run", "--triage", "--", "cat", "overflow"])

@@ -106,8 +106,13 @@ impl ProtectionState {
 /// Availability of command output across capture, salvage, and terminal delivery channels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OutputAvailability {
-    SafeTriage { prefix_lines: Option<usize> },
-    PartialRawStream { stdout_bytes: u64, stderr_bytes: u64 },
+    SafeTriage {
+        prefix_lines: Option<usize>,
+    },
+    PartialRawStream {
+        stdout_bytes: u64,
+        stderr_bytes: u64,
+    },
     RefusedNone,
 }
 

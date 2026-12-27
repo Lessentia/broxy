@@ -2,7 +2,9 @@
 //! and all Astra 6.3 XHigh audit counterexamples.
 
 use broxy_gate2d::domain::adjudicate::{Anchor, Genre, Priors, boundaries, multiple_clauses};
-use broxy_gate2d::domain::cascade::{CascadeConfig, CascadeDecision, SmallSummary, evaluate_fast_exit};
+use broxy_gate2d::domain::cascade::{
+    CascadeConfig, CascadeDecision, SmallSummary, evaluate_fast_exit,
+};
 
 fn strict_cascade_cfg() -> CascadeConfig {
     CascadeConfig {
@@ -16,8 +18,8 @@ fn strict_cascade_cfg() -> CascadeConfig {
 }
 
 #[test]
-fn generic_contract_roles_and_legal_numbers_do_not_trigger_person_names()
--> Result<(), &'static str> {
+fn generic_contract_roles_and_legal_numbers_do_not_trigger_person_names() -> Result<(), &'static str>
+{
     let priors = Priors::new()?;
     let clean_contracts = [
         "3.4.1. требовать от Поставщика надлежащего исполнения обязательств, предусмотренных Контрактом;",
@@ -72,7 +74,11 @@ fn bsl_and_1c_query_syntax_are_code_without_weakening_literal_or_comment_pii()
     ];
     for snippet in clean_code {
         let ctx = priors.assess(snippet);
-        assert_eq!(ctx.genre, Genre::Code, "expected Genre::Code for: {snippet}");
+        assert_eq!(
+            ctx.genre,
+            Genre::Code,
+            "expected Genre::Code for: {snippet}"
+        );
         assert!(
             !ctx.has_person_name,
             "false person-name trigger on clean 1C code: {snippet}"
@@ -416,7 +422,11 @@ fn multi_clause_reverify_and_armored_ref_never_expose_verified_identity_docs()
         ),
     ] {
         let ctx = priors.assess(text);
-        assert_eq!(ctx.anchor, Anchor::Individual, "expected Anchor::Individual in: {text}");
+        assert_eq!(
+            ctx.anchor,
+            Anchor::Individual,
+            "expected Anchor::Individual in: {text}"
+        );
         assert!(ctx.explicit_anchor, "expected explicit_anchor in: {text}");
         let model_hits = vec![Hit {
             substring: "Инсулин-изофан".into(),
@@ -746,8 +756,8 @@ fn live_onnx_protects_ood_cal_snils_11_and_obfuscated_variants()
         stream.read_to_string(&mut reply)?;
         match verify_gate2_v1_response(&req.request_id, &text, &reply) {
             Gate2Decision::RedactSpans(spans) => {
-                let covers_clause1 = (0..131)
-                    .all(|b| spans.iter().any(|s| s.start_byte <= b && b < s.end_byte));
+                let covers_clause1 =
+                    (0..131).all(|b| spans.iter().any(|s| s.start_byte <= b && b < s.end_byte));
                 assert!(
                     covers_clause1,
                     "live Gate 2 missed [0, 131) including trailing '.' for {unit}: {spans:?}"

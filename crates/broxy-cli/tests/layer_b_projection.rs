@@ -23,7 +23,12 @@ fn run_stdin(dir: &TempDir, args: &[&str], input: &[u8]) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn");
-    child.stdin.as_mut().expect("stdin").write_all(input).expect("write");
+    child
+        .stdin
+        .as_mut()
+        .expect("stdin")
+        .write_all(input)
+        .expect("write");
     child.wait_with_output().expect("wait")
 }
 
@@ -44,11 +49,28 @@ fn scan_and_raw_seal_jsonl_and_mixed_info_with_ansi_and_long_labels() {
             &["run", "--raw", "--stdin", "--exec", "--", "cat"][..],
         ] {
             let out = run_stdin(&dir, args, payload.as_bytes());
-            assert!(out.status.success(), "case {idx} args {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
-            let vis = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-            assert!(!vis.contains("xJ8") && !vis.contains("mX7"), "leaked secret in case {idx} {args:?}: {vis}");
-            assert!(!vis.contains(&long_label), "leaked long label in case {idx}");
-            assert!(vis.contains("503") && vis.contains("200"), "lost status in case {idx}");
+            assert!(
+                out.status.success(),
+                "case {idx} args {args:?} failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let vis = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(
+                !vis.contains("xJ8") && !vis.contains("mX7"),
+                "leaked secret in case {idx} {args:?}: {vis}"
+            );
+            assert!(
+                !vis.contains(&long_label),
+                "leaked long label in case {idx}"
+            );
+            assert!(
+                vis.contains("503") && vis.contains("200"),
+                "lost status in case {idx}"
+            );
             if payload.contains("INFO") {
                 assert!(vis.contains("INFO"), "lost INFO line in case {idx}");
             }
@@ -56,7 +78,13 @@ fn scan_and_raw_seal_jsonl_and_mixed_info_with_ansi_and_long_labels() {
     }
     // Verify stderr mixed JSONL on run --raw too.
     let stderr_out = broxy(&dir)
-        .args(["run", "--raw", "--shell", "--", "printf 'INFO boot\\n{\"clientSecret\":\"xJ8\",\"status\":503}\\n' >&2"])
+        .args([
+            "run",
+            "--raw",
+            "--shell",
+            "--",
+            "printf 'INFO boot\\n{\"clientSecret\":\"xJ8\",\"status\":503}\\n' >&2",
+        ])
         .output()
         .expect("stderr raw");
     assert!(stderr_out.status.success() && stderr_out.stdout.is_empty());
@@ -69,14 +97,30 @@ fn project_and_compare_enforce_positive_proof_and_multi_group_completeness() {
     let dir = TempDir::new().expect("tmp");
     let before_path = dir.path().join("before.json");
     std::fs::write(&before_path, r#"[{"node":"host-a","status":"failed"}]"#).expect("write");
-    let cmp_args = ["scan", "--project", "--compare", before_path.to_str().expect("utf8")];
+    let cmp_args = [
+        "scan",
+        "--project",
+        "--compare",
+        before_path.to_str().expect("utf8"),
+    ];
 
     let check = |doc: &str| -> (serde_json::Value, serde_json::Value) {
         let s = run_stdin(&dir, &["scan", "--project"], doc.as_bytes());
-        assert!(s.status.success(), "summary failed: {}", String::from_utf8_lossy(&s.stderr));
+        assert!(
+            s.status.success(),
+            "summary failed: {}",
+            String::from_utf8_lossy(&s.stderr)
+        );
         let c = run_stdin(&dir, &cmp_args, doc.as_bytes());
-        assert!(c.status.success(), "compare failed: {}", String::from_utf8_lossy(&c.stderr));
-        (serde_json::from_slice(&s.stdout).expect("s json"), serde_json::from_slice(&c.stdout).expect("c json"))
+        assert!(
+            c.status.success(),
+            "compare failed: {}",
+            String::from_utf8_lossy(&c.stderr)
+        );
+        (
+            serde_json::from_slice(&s.stdout).expect("s json"),
+            serde_json::from_slice(&c.stdout).expect("c json"),
+        )
     };
 
     // 1. Actual recovery -> HEALTHY
@@ -94,8 +138,10 @@ fn project_and_compare_enforce_positive_proof_and_multi_group_completeness() {
     assert_eq!(c["resolved_nodes"], 0);
 
     for fields in [
-        r#""status":"healthy","state":"failed""#, r#""state":"ok","status":"down""#,
-        r#""http":200,"status_code":503"#, r#""exit_code":0,"exitCode":1"#,
+        r#""status":"healthy","state":"failed""#,
+        r#""state":"ok","status":"down""#,
+        r#""http":200,"status_code":503"#,
+        r#""exit_code":0,"exitCode":1"#,
     ] {
         let (s, c) = check(&format!(r#"[{{"node":"host-a",{fields}}}]"#));
         assert_eq!(s["failing"], 1);
@@ -110,7 +156,10 @@ fn project_and_compare_enforce_positive_proof_and_multi_group_completeness() {
     assert_eq!(c["verdict"], "UNCERTAIN");
     assert_eq!(c["resolved_nodes"], 0);
 
-    for row in [r#"[{"node":"host-a","status":null}]"#, r#"[{"node":"host-a","status":"ok","state":null}]"#] {
+    for row in [
+        r#"[{"node":"host-a","status":null}]"#,
+        r#"[{"node":"host-a","status":"ok","state":null}]"#,
+    ] {
         let (s, c) = check(row);
         assert_eq!(s["unknown"], 1);
         assert_eq!(c["verdict"], "UNCERTAIN");
@@ -124,14 +173,17 @@ fn project_and_compare_enforce_positive_proof_and_multi_group_completeness() {
     assert_eq!(c["resolved_nodes"], 0);
 
     // 5. Two groups (healthy nodes + failed services) & nested groups -> both counted, never HEALTHY
-    let (s, c) = check(r#"{"nodes":[{"node":"host-a","status":"healthy"}],"services":[{"node":"host-b","status":"failed"}]}"#);
+    let (s, c) = check(
+        r#"{"nodes":[{"node":"host-a","status":"healthy"}],"services":[{"node":"host-b","status":"failed"}]}"#,
+    );
     assert_eq!(s["total"], 2);
     assert_eq!(s["healthy"], 1);
     assert_eq!(s["failing"], 1);
     assert_eq!(c["verdict"], "REGRESSED");
 
     // 6. Duplicate contradictory records on same node -> failing & conflicting, never resolved
-    let (s, c) = check(r#"[{"node":"host-a","status":"healthy"},{"node":"host-a","status":"failed"}]"#);
+    let (s, c) =
+        check(r#"[{"node":"host-a","status":"healthy"},{"node":"host-a","status":"failed"}]"#);
     assert_eq!(s["failing_nodes"], 1);
     assert_eq!(s["conflicting_nodes"], 1);
     assert_ne!(c["verdict"], "HEALTHY");
@@ -144,7 +196,11 @@ fn project_and_compare_enforce_positive_proof_and_multi_group_completeness() {
     })).collect();
     let big = serde_json::json!({"environments": rows}).to_string();
     let out = run_stdin(&dir, &["scan", "--project"], big.as_bytes());
-    assert!(out.status.success() && out.stdout.len() < 1000, "summary too large: {}", out.stdout.len());
+    assert!(
+        out.status.success() && out.stdout.len() < 1000,
+        "summary too large: {}",
+        out.stdout.len()
+    );
     let doc: serde_json::Value = serde_json::from_slice(&out.stdout).expect("big json");
     assert_eq!(doc["distinct_ports"], 2000);
     assert_eq!(doc["by_port_omitted"], 2000);
@@ -156,8 +212,14 @@ fn validate_hides_directory_read_path_and_triage_scrubs_prose() {
     let dir = TempDir::new().expect("tmp");
     let priv_dir = dir.path().join("secret_tenant_helvetia");
     std::fs::create_dir(&priv_dir).expect("mkdir");
-    let out = broxy(&dir).args(["validate", "json", priv_dir.to_str().expect("utf8")]).output().expect("validate");
-    assert!(!out.status.success() && !String::from_utf8_lossy(&out.stderr).contains("secret_tenant_helvetia"));
+    let out = broxy(&dir)
+        .args(["validate", "json", priv_dir.to_str().expect("utf8")])
+        .output()
+        .expect("validate");
+    assert!(
+        !out.status.success()
+            && !String::from_utf8_lossy(&out.stderr).contains("secret_tenant_helvetia")
+    );
 
     let triage = broxy(&dir)
         .args(["run", "--triage", "--", "sh", "-c", "echo 'FATAL custom check drift_7 for tenant=helvetia_bank token=tok_synth_1234567890'; exit 1"])
@@ -165,8 +227,14 @@ fn validate_hides_directory_read_path_and_triage_scrubs_prose() {
         .expect("triage");
     assert_eq!(triage.status.code(), Some(1));
     let stdout = String::from_utf8_lossy(&triage.stdout);
-    assert!(!stdout.contains("helvetia_bank") && !stdout.contains("tok_synth_1234567890"), "leaked in {stdout}");
-    assert!(stdout.contains("drift_7") && stdout.contains("\"drill_needed\":false"), "lost cause in {stdout}");
+    assert!(
+        !stdout.contains("helvetia_bank") && !stdout.contains("tok_synth_1234567890"),
+        "leaked in {stdout}"
+    );
+    assert!(
+        stdout.contains("drift_7") && stdout.contains("\"drill_needed\":false"),
+        "lost cause in {stdout}"
+    );
 }
 
 #[test]
@@ -177,11 +245,17 @@ fn agent_only_shortens_complete_actionable_failures_and_keeps_escape_hatches() {
     log.push_str("FATAL balance_drift for customer 'Hidden Team'\n");
     std::fs::write(dir.path().join("case"), &log).expect("write");
     for (agent, args, code, shorten) in [
-        ("1", vec!["run"], 7, true), ("1", vec!["run"], 0, false),
-        ("0", vec!["run"], 7, false), ("1", vec!["run", "--raw"], 7, false),
+        ("1", vec!["run"], 7, true),
+        ("1", vec!["run"], 0, false),
+        ("0", vec!["run"], 7, false),
+        ("1", vec!["run", "--raw"], 7, false),
     ] {
-        let result = broxy(&dir).env("BROXY_AGENT", agent).args(args)
-            .args(["--", "sh", "-c", &format!("cat case; exit {code}")]).output().expect("run");
+        let result = broxy(&dir)
+            .env("BROXY_AGENT", agent)
+            .args(args)
+            .args(["--", "sh", "-c", &format!("cat case; exit {code}")])
+            .output()
+            .expect("run");
         assert_eq!(result.status.code(), Some(code));
         let out = String::from_utf8(result.stdout).expect("UTF-8");
         assert!(out.contains("E0308") && out.contains("balance_drift"));
@@ -207,10 +281,21 @@ fn ambiguous_records_and_missing_evidence_never_prove_recovery() {
         "{\"status\":\"ok\"}\n{\"other\":true}",
     ] {
         let out = run_stdin(&dir, &["scan", "--project"], input.as_bytes());
-        assert!(!String::from_utf8_lossy(&out.stdout).contains("HEALTHY"), "{input}");
+        assert!(
+            !String::from_utf8_lossy(&out.stdout).contains("HEALTHY"),
+            "{input}"
+        );
     }
-    std::fs::write(dir.path().join("before"), r#"[{"node":"a","status":"down"},{"status":"down"}]"#).expect("write");
-    let out = run_stdin(&dir, &["scan","--project","--compare","before"], br#"[{"node":"a","status":"up"}]"#);
+    std::fs::write(
+        dir.path().join("before"),
+        r#"[{"node":"a","status":"down"},{"status":"down"}]"#,
+    )
+    .expect("write");
+    let out = run_stdin(
+        &dir,
+        &["scan", "--project", "--compare", "before"],
+        br#"[{"node":"a","status":"up"}]"#,
+    );
     let doc: serde_json::Value = serde_json::from_slice(&out.stdout).expect("verdict");
     assert_eq!(doc["verdict"], "UNCERTAIN");
 }
@@ -218,17 +303,26 @@ fn ambiguous_records_and_missing_evidence_never_prove_recovery() {
 #[test]
 fn warnings_remediation_and_unclassified_failures_keep_the_standard_view() {
     let dir = TempDir::new().expect("tmp");
-    for extra in ["WARN retry later", "help: fix the lock", "Caused by: mount removed", "FATAL"] {
+    for extra in [
+        "WARN retry later",
+        "help: fix the lock",
+        "Caused by: mount removed",
+        "FATAL",
+    ] {
         let log = format!("{}ERROR HTTP 503\n{extra}\n", "INFO starting\n".repeat(80));
         std::fs::write(dir.path().join("case"), log).expect("fixture");
-        let out = broxy(&dir).args(["run","--","sh","-c","cat case; exit 1"]).output().expect("run");
+        let out = broxy(&dir)
+            .args(["run", "--", "sh", "-c", "cat case; exit 1"])
+            .output()
+            .expect("run");
         assert_eq!(out.status.code(), Some(1));
         assert!(String::from_utf8_lossy(&out.stdout).contains(extra));
     }
 }
 
 #[test]
-fn a_single_event_is_protected_even_without_log_folding() -> Result<(), Box<dyn std::error::Error>> {
+fn a_single_event_is_protected_even_without_log_folding() -> Result<(), Box<dyn std::error::Error>>
+{
     let dir = TempDir::new()?;
     let text = concat!(
         "FATAL stalled retry=5 account = \"Quartz Unit\"\n",
@@ -237,16 +331,28 @@ fn a_single_event_is_protected_even_without_log_folding() -> Result<(), Box<dyn 
     );
     std::fs::write(dir.path().join("event"), text)?;
     for args in [
-        &["scan"][..], &["run", "--", "cat", "event"], &["run", "--raw", "--", "cat", "event"],
+        &["scan"][..],
+        &["run", "--", "cat", "event"],
+        &["run", "--raw", "--", "cat", "event"],
         &["run", "--triage", "--", "cat", "event"],
     ] {
-        let out = if args[0] == "scan" { run_stdin(&dir, args, text.as_bytes()) }
-            else { broxy(&dir).args(args).output()? };
+        let out = if args[0] == "scan" {
+            run_stdin(&dir, args, text.as_bytes())
+        } else {
+            broxy(&dir).args(args).output()?
+        };
         assert!(out.status.success());
         let visible = String::from_utf8([out.stdout, out.stderr].concat())?;
-        assert!(!visible.contains("Quartz") && !visible.contains("Unit"), "{args:?}");
-        for fact in ["retry=5", "lag", "delayed", "reject"] { assert!(visible.contains(fact)); }
-        if !args.contains(&"--triage") { assert!(visible.contains(":8443")); }
+        assert!(
+            !visible.contains("Quartz") && !visible.contains("Unit"),
+            "{args:?}"
+        );
+        for fact in ["retry=5", "lag", "delayed", "reject"] {
+            assert!(visible.contains(fact));
+        }
+        if !args.contains(&"--triage") {
+            assert!(visible.contains(":8443"));
+        }
     }
     Ok(())
 }

@@ -1,6 +1,8 @@
 //! Thin Sans-I/O shell adapter for bounded reading of metadata/ledger files and JSON output.
 use crate::domain::error::ContourError;
-use crate::domain::reconcile::{LedgerEntry, ReconcileConfig, ReconciliationDigest, reconcile_ledgers};
+use crate::domain::reconcile::{
+    LedgerEntry, ReconcileConfig, ReconciliationDigest, reconcile_ledgers,
+};
 use crate::domain::schema::{
     ClassificationPolicy, SchemaReport, classify_schema, parse_odata_metadata,
 };

@@ -12,9 +12,9 @@ use super::json_node::JsonNode;
 mod frame;
 mod quotes;
 mod scan;
+use frame::damaged_prefix;
 pub use frame::{JsonFrame, json_frame};
 pub use quotes::MultilineQuoteState;
-use frame::damaged_prefix;
 
 /// Fixed, non-leaking replacement emitted in place of an isolated malformed private JSON line.
 pub const OMITTED_MALFORMED_JSON_LINE: &str = "[broxy: omitted malformed private JSON line]";
@@ -88,8 +88,8 @@ pub fn plan_mixed_isolation(text: &str) -> Option<MixedIsolationPlan> {
         if next_is_omitted && block_ends_with_open_context(block) {
             return None;
         }
-        let prev_is_omitted = idx > 0
-            && matches!(segments.get(idx - 1), Some(MixedSegment::Omitted { .. }));
+        let prev_is_omitted =
+            idx > 0 && matches!(segments.get(idx - 1), Some(MixedSegment::Omitted { .. }));
         if prev_is_omitted
             && let Some(first_non_empty) = block.lines().find(|line| !line.trim().is_empty())
             && line_starts_with_closing_fragment(first_non_empty)
@@ -195,7 +195,8 @@ pub fn is_self_contained_problem_line(body: &str) -> bool {
                 let fragment = damaged_prefix(tail, &e);
                 let trimmed = tail.get(1..).unwrap_or("").trim_start();
                 let looks_json = e.is_eof()
-                    || (tail.starts_with('{') && (trimmed.starts_with('"') || fragment.contains(':')))
+                    || (tail.starts_with('{')
+                        && (trimmed.starts_with('"') || fragment.contains(':')))
                     || (tail.starts_with('[') && trimmed.starts_with('{'));
                 if looks_json {
                     let prefix = &body[..start];

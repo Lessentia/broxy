@@ -68,7 +68,13 @@ fn suppresses_rust_code_expressions_while_catching_real_secrets_and_handles() {
     );
     assert!(check_text(&engine, clean_rust, Some("src/lib.rs"), PrivacyMode::Off).is_clean());
     assert!(
-        check_text(&engine, clean_rust, Some("src/lib.rs"), PrivacyMode::PublicRepo).is_clean()
+        check_text(
+            &engine,
+            clean_rust,
+            Some("src/lib.rs"),
+            PrivacyMode::PublicRepo
+        )
+        .is_clean()
     );
 
     let leaks = concat!(
@@ -83,7 +89,11 @@ fn suppresses_rust_code_expressions_while_catching_real_secrets_and_handles() {
     let kinds: Vec<FindingKind> = rep.findings.iter().map(|f| f.kind).collect();
     assert!(kinds.contains(&FindingKind::Secret));
     assert!(kinds.contains(&FindingKind::BroxyHandle));
-    assert_eq!(rep.findings.len(), 6, "expected all 6 lines flagged: {rep:?}");
+    assert_eq!(
+        rep.findings.len(),
+        6,
+        "expected all 6 lines flagged: {rep:?}"
+    );
 }
 
 #[test]
@@ -106,8 +116,8 @@ fn privacy_mode_flags_paths_private_ips_and_internal_hosts_only_when_enabled() {
 #[test]
 fn diff_skips_binary_patches_and_handles_invalid_utf8_without_panicking() {
     let engine = ScannerEngine::new().expect("scanner engine");
-    let mut raw = b"diff --git a/img.png b/img.png\nBinary files a/img.png and b/img.png differ\n"
-        .to_vec();
+    let mut raw =
+        b"diff --git a/img.png b/img.png\nBinary files a/img.png and b/img.png differ\n".to_vec();
     raw.extend_from_slice(
         b"diff --git a/bin.dat b/bin.dat\nGIT binary patch\nliteral 10\nsk-proj-AbCdEfGhIjKlMnOpQrStUvWxYz123456\n",
     );
@@ -134,7 +144,11 @@ fn added_line_starting_with_double_plus_cannot_spoof_header_or_disclose_secret_a
         "diff --git a/doc.txt b/doc.txt\n--- a/doc.txt\n+++ b/doc.txt\n@@ -1,1 +1,3 @@\n ok\n+++ {fake_val}\n+const X = \"{fake_gh}\";\n"
     );
     let rep = check_diff(&engine, spoof.as_bytes(), PrivacyMode::Off);
-    assert_eq!(rep.findings.len(), 2, "both added lines must be detected: {rep:?}");
+    assert_eq!(
+        rep.findings.len(),
+        2,
+        "both added lines must be detected: {rep:?}"
+    );
     for finding in &rep.findings {
         assert_eq!(finding.path.as_deref(), Some("doc.txt"));
         assert!(!format!("{finding:?}").contains(fake_val));
@@ -148,10 +162,16 @@ fn multilanguage_yaml_dotenv_ts_python_precision_and_recall() {
         concat!("database:\n  pass", "word: CorrectHorseBattery99!\n"),
         concat!("database:\n  pass", "word:    CorrectHorseBattery99!\n"),
         concat!("service:\n  api_", "key: prod_live_9876543210abc\n"),
-        concat!("  DATABASE_URL: postgres://admin:", "P4ssw0rd!@db:5432/app\n"),
+        concat!(
+            "  DATABASE_URL: postgres://admin:",
+            "P4ssw0rd!@db:5432/app\n"
+        ),
         concat!("DB_PASS", "WORD=SuperSecret99!\n"),
         concat!("DB_PASS", "WORD = SuperSecret99!\n"),
-        concat!("pass", "word = \"$2b$12$abcdefghijklmnopqrstuv1234567890\"\n"),
+        concat!(
+            "pass",
+            "word = \"$2b$12$abcdefghijklmnopqrstuv1234567890\"\n"
+        ),
         concat!("pass", "word = \"[Secr3tKey99!]\"\n"),
         concat!(
             "<img src=\"data:image/png;base64,AAAA==\"> const k=\"",
@@ -183,7 +203,10 @@ fn multilanguage_yaml_dotenv_ts_python_precision_and_recall() {
     ];
     for sample in clean_samples {
         let rep = check_text(&engine, sample, Some("clean"), PrivacyMode::Off);
-        assert!(rep.is_clean(), "false positive on clean sample {sample:?}: {rep:?}");
+        assert!(
+            rep.is_clean(),
+            "false positive on clean sample {sample:?}: {rep:?}"
+        );
     }
 }
 

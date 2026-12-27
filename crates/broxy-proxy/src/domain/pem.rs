@@ -8,43 +8,8 @@ use zeroize::Zeroizing;
 
 const MAX_PEM_BODY_BYTES: usize = 256 * 1024;
 
-/// Constant-time branchless RFC 4648 Base64 sextet-to-ASCII encoder (no secret-indexed lookup table).
-fn b64_char_ct(sextet: u8) -> u8 {
-    let m_up = ct_range_mask(sextet, 0, 25);
-    let m_lo = ct_range_mask(sextet, 26, 51);
-    let m_dg = ct_range_mask(sextet, 52, 61);
-    let m_pl = ct_range_mask(sextet, 62, 62);
-    let m_sl = ct_range_mask(sextet, 63, 63);
-    (m_up & sextet.wrapping_add(b'A'))
-        | (m_lo & sextet.wrapping_sub(26).wrapping_add(b'a'))
-        | (m_dg & sextet.wrapping_sub(52).wrapping_add(b'0'))
-        | (m_pl & b'+')
-        | (m_sl & b'/')
-}
-
-/// Encode DER bytes into canonical RFC 7468 LF PEM with constant-time 64-character base64 lines.
-pub(crate) fn encode_pem(label: &str, der: &[u8]) -> Result<Vec<u8>, ProxyError> {
-    let mut out = Vec::with_capacity(der.len() * 4 / 3 + label.len() * 2 + 64);
-    out.extend_from_slice(b"-----BEGIN ");
-    out.extend_from_slice(label.as_bytes());
-    out.extend_from_slice(b"-----\n");
-    for row in der.chunks(48) {
-        for triplet in row.chunks(3) {
-            let Some(&a) = triplet.first() else { continue };
-            let b = triplet.get(1).copied().unwrap_or(0);
-            let c = triplet.get(2).copied().unwrap_or(0);
-            out.push(b64_char_ct(a >> 2));
-            out.push(b64_char_ct(((a & 3) << 4) | (b >> 4)));
-            out.push(if triplet.len() > 1 { b64_char_ct(((b & 15) << 2) | (c >> 6)) } else { b'=' });
-            out.push(if triplet.len() > 2 { b64_char_ct(c & 63) } else { b'=' });
-        }
-        out.push(b'\n');
-    }
-    out.extend_from_slice(b"-----END ");
-    out.extend_from_slice(label.as_bytes());
-    out.extend_from_slice(b"-----\n");
-    Ok(out)
-}
+mod encode;
+pub(crate) use encode::encode_pem;
 
 /// Zero-allocation line cursor over RFC 7468 EOL forms: CRLF, LF, and bare CR.
 fn next_pem_line<'a>(input: &mut &'a [u8]) -> Option<&'a [u8]> {
@@ -252,7 +217,9 @@ pub(crate) fn parse_strict_single_pem(
     bytes: &[u8],
     label: &str,
 ) -> Result<Zeroizing<Vec<u8>>, ProxyError> {
-    let mut result = Zeroizing::new(Vec::with_capacity(bytes.len().min(MAX_PEM_BODY_BYTES) / 4 * 3 + 3));
+    let mut result = Zeroizing::new(Vec::with_capacity(
+        bytes.len().min(MAX_PEM_BODY_BYTES) / 4 * 3 + 3,
+    ));
     let count = for_each_pem_section(bytes, label, PemMode::StrictSingle, |der| {
         result.extend_from_slice(der);
         Ok(())
@@ -319,7 +286,11 @@ pub fn verify_trust_bundle_pem(
     {
         return Err(crypto_error());
     }
-    let mode = if single_cert { PemMode::StrictSingle } else { PemMode::Bundle };
+    let mode = if single_cert {
+        PemMode::StrictSingle
+    } else {
+        PemMode::Bundle
+    };
     let mut matched = false;
     let mut store = RootCertStore::empty();
     let count = for_each_pem_section(bytes, "CERTIFICATE", mode, |der| {

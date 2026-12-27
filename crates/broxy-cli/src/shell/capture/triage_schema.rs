@@ -28,7 +28,10 @@ impl SafeSummary {
     /// A window can retain a diagnostic from the tail after discarding
     /// the middle. Its absolute line count is not a retained prefix length.
     pub(super) fn into_window(self) -> Self {
-        Self { prefix_lines: None, ..self }
+        Self {
+            prefix_lines: None,
+            ..self
+        }
     }
 }
 
@@ -236,10 +239,7 @@ fn verify_omission_fields(
     Some(omitted)
 }
 
-fn verify_report(
-    wire: WireTriageReport,
-    expect: TriageExpectation,
-) -> Option<ClosedTriageReport> {
+fn verify_report(wire: WireTriageReport, expect: TriageExpectation) -> Option<ClosedTriageReport> {
     let (outcome_kind, exit_code) = expected_outcome(expect.termination);
     let omitted = verify_omission_fields(&wire, expect.expected_omitted)?;
     let expect_trunc = match expect.profile {

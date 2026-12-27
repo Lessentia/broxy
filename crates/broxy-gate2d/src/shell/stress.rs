@@ -175,7 +175,9 @@ pub fn campaign(socket: &Path, paths: AuditPaths) -> Result<()> {
                 [
                     config.as_bytes(),
                     include_bytes!("../domain/stress.rs").as_slice(),
-                    include_bytes!("../../../broxy-adversary/src/domain/russian_pii.rs").as_slice()
+                    include_bytes!("../../../broxy-adversary/src/domain/russian_pii.rs").as_slice(),
+                    include_bytes!("../../../broxy-adversary/src/domain/russian_pii/profiles.rs")
+                        .as_slice(),
                 ]
                 .concat()
             )

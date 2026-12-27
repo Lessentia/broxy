@@ -1,7 +1,5 @@
 //! Apply the HTTP message boundary before passing payload bytes to a consumer.
-use super::{
-    ChunkStep, ChunkedDecoder, HttpResponseHead, ProxyError, Read, find_header_end,
-};
+use super::{ChunkStep, ChunkedDecoder, HttpResponseHead, ProxyError, Read, find_header_end};
 
 use crate::domain::http::BodyPlan;
 

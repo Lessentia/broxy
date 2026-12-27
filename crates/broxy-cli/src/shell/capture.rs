@@ -9,11 +9,6 @@ mod triage_schema;
 pub(super) use triage_schema::{matches_observation, validate_delivery_triage};
 mod utf8;
 mod witness;
-pub use keepalive::CaptureLease;
-use drain::{DrainOutcome, LocalWindowSalvage, Utf8Salvage, drain};
-use outcome::{
-    DEFAULT_WAIT_POLICY, WaitClock, finalize_outcome, refusal_wait_mode, settle_child,
-};
 use super::{
     efficiency::{fail, stage},
     endpoint::Endpoint,
@@ -24,6 +19,9 @@ use crate::domain::{
     efficiency::{Child, FailureReason, Stage},
 };
 use broxy_proxy::IpcTermination;
+use drain::{DrainOutcome, LocalWindowSalvage, Utf8Salvage, drain};
+pub use keepalive::CaptureLease;
+use outcome::{DEFAULT_WAIT_POLICY, WaitClock, finalize_outcome, refusal_wait_mode, settle_child};
 use std::{
     io::{self, Read},
     os::unix::process::ExitStatusExt,
@@ -90,7 +88,11 @@ pub(super) struct FilterFailure {
 
 impl FilterFailure {
     pub(super) const fn new(stage: Stage, reason: FailureReason, offset: Option<u64>) -> Self {
-        Self { stage, reason, offset }
+        Self {
+            stage,
+            reason,
+            offset,
+        }
     }
 }
 
@@ -264,11 +266,11 @@ pub fn run(
         stage(terminal, Stage::Wait);
         let wait_mode = refusal_wait_mode(&outcome);
         let mut clock = RealClock(Instant::now());
-        let (status, stop) =
-            settle_child(&mut child, wait_mode, DEFAULT_WAIT_POLICY, &mut clock).map_err(|e| {
-                fail(terminal, Stage::Wait, FailureReason::CaptureError);
-                format!("wait for child: {e}")
-            })?;
+        let (status, stop) = settle_child(&mut child, wait_mode, DEFAULT_WAIT_POLICY, &mut clock)
+            .map_err(|e| {
+            fail(terminal, Stage::Wait, FailureReason::CaptureError);
+            format!("wait for child: {e}")
+        })?;
         Ok((outcome, status, stop))
     })?;
     let exit_info = match exit_status {
@@ -309,6 +311,6 @@ pub fn run(
 }
 
 #[cfg(test)]
-mod tests;
-#[cfg(test)]
 mod settle_tests;
+#[cfg(test)]
+mod tests;

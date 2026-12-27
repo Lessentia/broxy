@@ -131,7 +131,9 @@ fn classify_rustc_row(line: &str, scan: &mut RustcScan) -> LineTier {
         return LineTier::Proof;
     }
     match scan.follow {
-        RustcFollow::AfterNote(rem) if rem > 0 && (line.starts_with("  ") || line.starts_with('\t')) => {
+        RustcFollow::AfterNote(rem)
+            if rem > 0 && (line.starts_with("  ") || line.starts_with('\t')) =>
+        {
             scan.follow = if rem > 1 {
                 RustcFollow::AfterNote(rem - 1)
             } else {
@@ -244,9 +246,7 @@ fn classify_js_test(trace_lines: &[&str]) -> Vec<LineTier> {
             set_tier(&mut tiers, idx, LineTier::Proof);
         }
     }
-    if !at_seen
-        && let Some(idx) = trace_lines.iter().position(|l| l.trim().starts_with("at "))
-    {
+    if !at_seen && let Some(idx) = trace_lines.iter().position(|l| l.trim().starts_with("at ")) {
         set_tier(&mut tiers, idx, LineTier::Decisive);
     }
     tiers
@@ -286,19 +286,31 @@ fn classify_generic(trace_lines: &[&str]) -> Vec<LineTier> {
 
 fn is_js_decisive_prefix(trimmed: &str) -> bool {
     [
-        "Expected:", "Received:", "Expected substring:", "Expected value:",
-        "- Expected", "+ Received", "AssertionError", "expect(",
+        "Expected:",
+        "Received:",
+        "Expected substring:",
+        "Expected value:",
+        "- Expected",
+        "+ Received",
+        "AssertionError",
+        "expect(",
     ]
     .iter()
     .any(|p| trimmed.starts_with(p))
 }
 
 fn set_tier(tiers: &mut [LineTier], idx: usize, tier: LineTier) {
-    if let Some(slot) = tiers.get_mut(idx) { *slot = tier; }
+    if let Some(slot) = tiers.get_mut(idx) {
+        *slot = tier;
+    }
 }
 
 fn promote_tier(tiers: &mut [LineTier], idx: usize, tier: LineTier) {
-    if let Some(slot) = tiers.get_mut(idx) && tier < *slot { *slot = tier; }
+    if let Some(slot) = tiers.get_mut(idx)
+        && tier < *slot
+    {
+        *slot = tier;
+    }
 }
 
 fn is_backtrace_hint(trimmed: &str) -> bool {
@@ -310,7 +322,9 @@ fn is_caret_only(trimmed: &str) -> bool {
 }
 
 fn is_caret_gutter(trimmed: &str) -> bool {
-    trimmed.strip_prefix('|').is_some_and(|r| is_caret_only(r.trim()))
+    trimmed
+        .strip_prefix('|')
+        .is_some_and(|r| is_caret_only(r.trim()))
 }
 
 fn is_rustc_caret_line(trimmed: &str) -> bool {
@@ -318,13 +332,15 @@ fn is_rustc_caret_line(trimmed: &str) -> bool {
 }
 
 fn is_rustc_label_underline(trimmed: &str) -> bool {
-    trimmed.strip_prefix('|').is_some_and(|r| r.contains("--") && r.bytes().any(|b| b.is_ascii_alphabetic()))
+    trimmed
+        .strip_prefix('|')
+        .is_some_and(|r| r.contains("--") && r.bytes().any(|b| b.is_ascii_alphabetic()))
 }
 
 fn is_rustc_plus_only(trimmed: &str) -> bool {
-    trimmed.strip_prefix('|').is_some_and(|r| {
-        !r.trim().is_empty() && r.bytes().all(|b| matches!(b, b'+' | b'-' | b' '))
-    })
+    trimmed
+        .strip_prefix('|')
+        .is_some_and(|r| !r.trim().is_empty() && r.bytes().all(|b| matches!(b, b'+' | b'-' | b' ')))
 }
 
 fn is_numbered_gutter(trimmed: &str) -> bool {

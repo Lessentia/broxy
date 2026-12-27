@@ -7,10 +7,7 @@ use super::{
     uds,
 };
 use crate::domain::{
-    adjudicate::Priors,
-    calibration::Calibration,
-    cascade::CascadeConfig,
-    tag::Policy,
+    adjudicate::Priors, calibration::Calibration, cascade::CascadeConfig, tag::Policy,
 };
 use crate::domain::{
     defense::{Mode, compose, cutoff, quasi},
@@ -220,7 +217,11 @@ impl Chain {
                     Some(Conflict::Rejected) => b'v',
                     None => return Ok(None),
                 };
-                self.reason = if idx == 0 { reason } else { reason.to_ascii_uppercase() };
+                self.reason = if idx == 0 {
+                    reason
+                } else {
+                    reason.to_ascii_uppercase()
+                };
                 return Ok(None);
             };
             if self.reserve && hits.is_empty() && member.model.peak >= member.floor {

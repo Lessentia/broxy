@@ -185,14 +185,18 @@ fn legacy_log_grep_refuses_partial_logs_while_complete_logs_and_disclosed_grep_w
     )
     .expect("sessions");
 
-    let IpcResponse::LogDigest { handle: complete_handle, .. } = call(
+    let IpcResponse::LogDigest {
+        handle: complete_handle,
+        ..
+    } = call(
         &mut sessions,
         1,
         IpcRequest::LogIngest {
             raw: "event 0\n".into(),
         },
         1,
-    ) else {
+    )
+    else {
         panic!("expected LogDigest");
     };
     assert!(matches!(

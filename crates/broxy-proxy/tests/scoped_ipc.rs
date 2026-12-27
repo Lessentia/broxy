@@ -202,14 +202,20 @@ fn diagnostics_hide_ipc_payloads_and_bearers() -> Result<(), Box<dyn std::error:
             unique_errors: 1,
             reduction_percent: 0,
         },
-        IpcResponse::GrepHits { hits: vec![hit], notice: Some(s()) },
+        IpcResponse::GrepHits {
+            hits: vec![hit],
+            notice: Some(s()),
+        },
         IpcResponse::SpinOutcome {
             action: s(),
             count: 1,
             signature: s(),
             hint: s(),
         },
-        IpcResponse::Error { message: s(), code: Some(broxy_proxy::IpcErrorCode::MalformedJson) },
+        IpcResponse::Error {
+            message: s(),
+            code: Some(broxy_proxy::IpcErrorCode::MalformedJson),
+        },
         IpcResponse::Burned {
             vault_entries: 0,
             log_entries: 0,
@@ -588,7 +594,8 @@ fn log_page() -> Result<IpcRequest, Box<dyn std::error::Error>> {
 }
 
 #[test]
-fn view_distinguishes_missing_socket_from_an_old_protocol() -> Result<(), Box<dyn std::error::Error>> {
+fn view_distinguishes_missing_socket_from_an_old_protocol() -> Result<(), Box<dyn std::error::Error>>
+{
     let runtime = RuntimeDir::new()?;
     let missing = send_ipc_request(&runtime.socket(), &log_page()?);
     assert!(matches!(missing, Err(broxy_proxy::ProxyError::Io(_))));
@@ -596,22 +603,41 @@ fn view_distinguishes_missing_socket_from_an_old_protocol() -> Result<(), Box<dy
 }
 
 #[test]
-fn stream_deposit_never_grants_clean_resolution_and_rejects_bad_coordinates() -> Result<(), Box<dyn std::error::Error>> {
+fn stream_deposit_never_grants_clean_resolution_and_rejects_bad_coordinates()
+-> Result<(), Box<dyn std::error::Error>> {
     use broxy_proxy::IpcTermination;
     let daemon = SessionDaemon::spawn(Default::default(), Default::default(), Default::default())?;
     let client = daemon.client();
     for tag in ["env", "log", "hash", "sha", "unknown"] {
-        assert!(matches!(client.handle_ipc(IpcRequest::Seal {
-            tag: tag.into(), value: "fixture".into(),
-        })?, IpcResponse::Error { .. }));
+        assert!(matches!(
+            client.handle_ipc(IpcRequest::Seal {
+                tag: tag.into(),
+                value: "fixture".into(),
+            })?,
+            IpcResponse::Error { .. }
+        ));
     }
     let IpcResponse::Text { text } = client.handle_ipc(IpcRequest::Seal {
-        tag: "sec".into(), value: "fixture".into(),
-    })? else { return Err("expected opaque reference".into()) };
+        tag: "sec".into(),
+        value: "fixture".into(),
+    })?
+    else {
+        return Err("expected opaque reference".into());
+    };
     assert!(text.starts_with("{{ref:sec_"));
-    assert!(matches!(client.handle_ipc(IpcRequest::ResolveCleanHandle {handle: text})?, IpcResponse::Error { .. }));
-    assert!(matches!(client.handle_ipc(IpcRequest::Present {
-        text: "one".into(), termination: IpcTermination::Success, jumps: vec![(2, 1)], truncated: true, spin: None
-    })?, IpcResponse::Error { .. }));
+    assert!(matches!(
+        client.handle_ipc(IpcRequest::ResolveCleanHandle { handle: text })?,
+        IpcResponse::Error { .. }
+    ));
+    assert!(matches!(
+        client.handle_ipc(IpcRequest::Present {
+            text: "one".into(),
+            termination: IpcTermination::Success,
+            jumps: vec![(2, 1)],
+            truncated: true,
+            spin: None
+        })?,
+        IpcResponse::Error { .. }
+    ));
     Ok(())
 }

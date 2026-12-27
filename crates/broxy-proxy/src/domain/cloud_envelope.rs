@@ -152,13 +152,55 @@ fn is_safe_structured_atom(tok: &str) -> bool {
     }
     matches!(
         tok,
-        "true" | "false" | "null" | "RUB" | "RUR" | "USD" | "EUR" | "CNY" | "OK"
-            | "Без" | "НДС" | "ОСНО" | "УСН" | "ИНН" | "КПП" | "ОГРН" | "СНИЛС" | "БИК"
-            | "СчетДт" | "СчетКт" | "Сумма" | "Дата" | "СтавкаНДС" | "Контрагент"
-            | "Posted" | "Sum" | "Amount" | "Date" | "VAT" | "Ref" | "Row" | "Status"
-            | "Total" | "Delta" | "Code" | "Unit" | "Age" | "CRP" | "WBC" | "HB" | "ALT"
-            | "AST" | "mg/L" | "g/L" | "mmol/L" | "U/L" | "mmHg"
-            | "DROPPED_FREE_TEXT_NO_GATE2" | "BLOCKED_GATE2_FAIL_CLOSED"
+        "true"
+            | "false"
+            | "null"
+            | "RUB"
+            | "RUR"
+            | "USD"
+            | "EUR"
+            | "CNY"
+            | "OK"
+            | "Без"
+            | "НДС"
+            | "ОСНО"
+            | "УСН"
+            | "ИНН"
+            | "КПП"
+            | "ОГРН"
+            | "СНИЛС"
+            | "БИК"
+            | "СчетДт"
+            | "СчетКт"
+            | "Сумма"
+            | "Дата"
+            | "СтавкаНДС"
+            | "Контрагент"
+            | "Posted"
+            | "Sum"
+            | "Amount"
+            | "Date"
+            | "VAT"
+            | "Ref"
+            | "Row"
+            | "Status"
+            | "Total"
+            | "Delta"
+            | "Code"
+            | "Unit"
+            | "Age"
+            | "CRP"
+            | "WBC"
+            | "HB"
+            | "ALT"
+            | "AST"
+            | "mg/L"
+            | "g/L"
+            | "mmol/L"
+            | "U/L"
+            | "mmHg"
+            | "DROPPED_FREE_TEXT_NO_GATE2"
+            | "BLOCKED_GATE2_FAIL_CLOSED"
     )
 }
 
@@ -212,7 +254,9 @@ fn strip_broxy_tokens(text: &str) -> String {
     while i < bytes.len() {
         if bytes.get(i) == Some(&b'[')
             && let Some(end_rel) = text.get(i..).and_then(|s| s.find("}}]"))
-            && text.get(i..i + end_rel).is_some_and(|s| s.contains(":{{ref:"))
+            && text
+                .get(i..i + end_rel)
+                .is_some_and(|s| s.contains(":{{ref:"))
         {
             out.push(' ');
             i += end_rel + 3;

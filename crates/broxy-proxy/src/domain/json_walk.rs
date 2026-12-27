@@ -102,9 +102,12 @@ fn scrub_scalar(
             }
         }
         JsonNode::String(s) => *s = transform(role, s)?,
-        JsonNode::Number(n) if role == JsonFieldRole::SensitiveCredential
-            || role == JsonFieldRole::PrivateIdentity && (key.eq_ignore_ascii_case("phone")
-                || key.eq_ignore_ascii_case("user") || key.to_ascii_lowercase().ends_with("id")) =>
+        JsonNode::Number(n)
+            if role == JsonFieldRole::SensitiveCredential
+                || role == JsonFieldRole::PrivateIdentity
+                    && (key.eq_ignore_ascii_case("phone")
+                        || key.eq_ignore_ascii_case("user")
+                        || key.to_ascii_lowercase().ends_with("id")) =>
         {
             *value = JsonNode::String(transform(role, &n.to_string())?);
         }

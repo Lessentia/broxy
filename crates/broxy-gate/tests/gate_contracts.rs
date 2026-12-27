@@ -88,7 +88,10 @@ fn profiles_and_scope() -> TestResult {
         assert!(parse(args(cmd)).is_err(), "{cmd}");
     }
     let standalone_full = parse(args("standalone"))?;
-    assert_eq!(standalone_full.action, Action::Standalone(StandaloneMode::Full));
+    assert_eq!(
+        standalone_full.action,
+        Action::Standalone(StandaloneMode::Full)
+    );
     assert!(!standalone_full.json);
     let standalone_static = parse(args("standalone --static-only --json"))?;
     assert_eq!(
@@ -271,10 +274,10 @@ fn dangling_workspace_symlink_fails_scratch_setup() -> TestResult {
             .args(["run", "--json"])
             .current_dir(&repo)
             .output()?;
-    assert!(!out.status.success());
-    assert!(String::from_utf8(out.stdout)?.contains("unsupported workspace entry dangling"));
-    Ok(())
-})();
+        assert!(!out.status.success());
+        assert!(String::from_utf8(out.stdout)?.contains("unsupported workspace entry dangling"));
+        Ok(())
+    })();
     fs::remove_dir_all(repo)?;
     result
 }
@@ -328,7 +331,9 @@ fn git_stdout(repo: &Path, args: &[&str]) -> Result<String, Box<dyn std::error::
 fn assert_git_stamp(repo: &Path, report: &Value) -> TestResult {
     let head = git_stdout(repo, &["rev-parse", "HEAD"])?;
     let tree = git_stdout(repo, &["rev-parse", "HEAD^{tree}"])?;
-    let dirty = !git_stdout(repo, &["status", "--porcelain"])?.trim().is_empty();
+    let dirty = !git_stdout(repo, &["status", "--porcelain"])?
+        .trim()
+        .is_empty();
     assert_eq!(report["git_commit_sha"].as_str(), Some(head.trim()));
     assert_eq!(report["git_tree_sha"].as_str(), Some(tree.trim()));
     assert_eq!(report["git_dirty"].as_bool(), Some(dirty));
@@ -356,7 +361,10 @@ fn standalone_static_only_covers_three_manifests_and_stamps_git() -> TestResult 
         ("bitwarden-lab", "tools/bitwarden-lab/Cargo.toml"),
     ] {
         let entry = tools.get(name).ok_or(format!("missing tool {name}"))?;
-        assert_eq!(entry.get("target_dir").and_then(Value::as_str), target.to_str());
+        assert_eq!(
+            entry.get("target_dir").and_then(Value::as_str),
+            target.to_str()
+        );
         assert_eq!(entry["manifest_path"].as_str(), Some(manifest));
         assert_eq!(entry["manifest_present"].as_bool(), Some(true));
         assert!(entry["src_file_count"].as_u64().unwrap_or(0) > 0);
@@ -364,7 +372,9 @@ fn standalone_static_only_covers_three_manifests_and_stamps_git() -> TestResult 
         assert_eq!(entry["rust_allow_count"].as_i64(), Some(0));
         assert_eq!(entry["unsafe_in_domain_count"].as_i64(), Some(0));
         assert!(
-            entry["max_src_file_loc"].as_i64().is_some_and(|n| (1..=350).contains(&n)),
+            entry["max_src_file_loc"]
+                .as_i64()
+                .is_some_and(|n| (1..=350).contains(&n)),
             "{name}: {:?}",
             entry
         );
@@ -391,29 +401,50 @@ fn check_standalone_violations(repo: &Path) -> TestResult {
     let run_fixture = || -> TestResult {
         let allow_literal = concat!("fn main() { let _ = \"#[", "allow(dead_code)]\"; }\n");
         let allow_comment = concat!(
-            "// #[", "allow(dead_code)]\n",
-            "#[doc = \"", "allow(dead_code)\"]\n",
-            "#[doc = r#\"r#", "allow(dead_code)\"#]\n",
-            "pub fn r#", "allow() {}\n",
+            "// #[",
+            "allow(dead_code)]\n",
+            "#[doc = \"",
+            "allow(dead_code)\"]\n",
+            "#[doc = r#\"r#",
+            "allow(dead_code)\"#]\n",
+            "pub fn r#",
+            "allow() {}\n",
         );
         for (dir, src_rel, code) in [
             ("tools/bench_v2/engine", "src/main.rs", allow_literal),
             ("tools/visual-lab", "src/domain/lib.rs", allow_comment),
-            ("tools/bitwarden-lab", "src/domain/lib.rs", "pub fn ok() {}\n"),
+            (
+                "tools/bitwarden-lab",
+                "src/domain/lib.rs",
+                "pub fn ok() {}\n",
+            ),
         ] {
             let full = repo.join(dir);
             fs::create_dir_all(full.join(src_rel).parent().ok_or("bad path")?)?;
-            fs::write(full.join("Cargo.toml"), "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\n")?;
+            fs::write(
+                full.join("Cargo.toml"),
+                "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\n",
+            )?;
             fs::write(full.join(src_rel), code)?;
         }
         let _ = git_stdout(repo, &["init", "-q"])?;
         let _ = git_stdout(repo, &["add", "."])?;
         let _ = git_stdout(
             repo,
-            &["-c", "user.name=test", "-c", "user.email=test@localhost", "commit", "-qm", "init"],
+            &[
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@localhost",
+                "commit",
+                "-qm",
+                "init",
+            ],
         )?;
 
-        let clean = gate_command(repo).args(["standalone", "--static-only", "--json"]).output()?;
+        let clean = gate_command(repo)
+            .args(["standalone", "--static-only", "--json"])
+            .output()?;
         let clean_json: Value = serde_json::from_slice(&clean.stdout)?;
         assert!(clean.status.success(), "clean fixture failed: {clean_json}");
         assert_eq!(clean_json["verdict"].as_str(), Some("PASS"));
@@ -422,54 +453,99 @@ fn check_standalone_violations(repo: &Path) -> TestResult {
 
         let bench_main = repo.join("tools/bench_v2/engine/src/main.rs");
         fs::write(&bench_main, "fn main() {}\n".repeat(351))?;
-        let over_loc = gate_command(repo).args(["standalone", "--static-only", "--json"]).output()?;
+        let over_loc = gate_command(repo)
+            .args(["standalone", "--static-only", "--json"])
+            .output()?;
         let over_json: Value = serde_json::from_slice(&over_loc.stdout)?;
         assert!(!over_loc.status.success());
         assert_eq!(over_json["verdict"].as_str(), Some("FAIL"));
         assert_eq!(over_json["git_dirty"].as_bool(), Some(true));
-        assert_eq!(over_json["tools"]["bench-v2-engine"]["status"].as_str(), Some("fail"));
-        assert_eq!(over_json["tools"]["bench-v2-engine"]["max_src_file_loc"].as_i64(), Some(351));
+        assert_eq!(
+            over_json["tools"]["bench-v2-engine"]["status"].as_str(),
+            Some("fail")
+        );
+        assert_eq!(
+            over_json["tools"]["bench-v2-engine"]["max_src_file_loc"].as_i64(),
+            Some(351)
+        );
         fs::write(&bench_main, "fn main() {}\n")?;
 
         let visual_src = repo.join("tools/visual-lab/src/domain/lib.rs");
         fs::write(
             &visual_src,
             concat!(
-                "#[", "allow(dead_code)]\n",
-                "#![", "allow(unused)]\n",
-                "# ! [", "allow(dead_code)]\n",
-                "#[cfg_attr(all(), ", "allow(dead_code))]\n",
-                "#[cfg_attr(not(test), cfg_attr(any(), ", "allow(unused)))]\n",
-                "#![r#", "allow(dead_code)]\n",
-                "#[r#", "allow(clippy::all)]\n",
-                "#![cfg_attr(all(), r#", "allow(dead_code))]\n",
-                "#[r#cfg_attr(all(), r#", "allow(unused))]\n",
-                "#[r#cfg_attr(all(), ", "allow(dead_code))]\n",
+                "#[",
+                "allow(dead_code)]\n",
+                "#![",
+                "allow(unused)]\n",
+                "# ! [",
+                "allow(dead_code)]\n",
+                "#[cfg_attr(all(), ",
+                "allow(dead_code))]\n",
+                "#[cfg_attr(not(test), cfg_attr(any(), ",
+                "allow(unused)))]\n",
+                "#![r#",
+                "allow(dead_code)]\n",
+                "#[r#",
+                "allow(clippy::all)]\n",
+                "#![cfg_attr(all(), r#",
+                "allow(dead_code))]\n",
+                "#[r#cfg_attr(all(), r#",
+                "allow(unused))]\n",
+                "#[r#cfg_attr(all(), ",
+                "allow(dead_code))]\n",
                 "pub fn bad() {}\n",
             ),
         )?;
-        let allow_out = gate_command(repo).args(["standalone", "--static-only", "--json"]).output()?;
+        let allow_out = gate_command(repo)
+            .args(["standalone", "--static-only", "--json"])
+            .output()?;
         let allow_json: Value = serde_json::from_slice(&allow_out.stdout)?;
         assert!(!allow_out.status.success());
         assert_eq!(allow_json["verdict"].as_str(), Some("FAIL"));
-        assert_eq!(allow_json["tools"]["visual-lab"]["status"].as_str(), Some("fail"));
-        assert_eq!(allow_json["tools"]["visual-lab"]["rust_allow_count"].as_i64(), Some(10));
+        assert_eq!(
+            allow_json["tools"]["visual-lab"]["status"].as_str(),
+            Some("fail")
+        );
+        assert_eq!(
+            allow_json["tools"]["visual-lab"]["rust_allow_count"].as_i64(),
+            Some(10)
+        );
         fs::write(&visual_src, "pub fn ok() {}\n")?;
 
         let bw_src = repo.join("tools/bitwarden-lab/src/domain/lib.rs");
-        fs::write(&bw_src, concat!("// fplint:", " allow(p1): test\npub fn bad() { unsafe {} }\n"))?;
-        let pragma_out = gate_command(repo).args(["standalone", "--static-only", "--json"]).output()?;
+        fs::write(
+            &bw_src,
+            concat!(
+                "// fplint:",
+                " allow(p1): test\npub fn bad() { unsafe {} }\n"
+            ),
+        )?;
+        let pragma_out = gate_command(repo)
+            .args(["standalone", "--static-only", "--json"])
+            .output()?;
         let pragma_json: Value = serde_json::from_slice(&pragma_out.stdout)?;
         assert!(!pragma_out.status.success());
-        assert_eq!(pragma_json["tools"]["bitwarden-lab"]["fplint_allow_count"].as_i64(), Some(1));
-        assert_eq!(pragma_json["tools"]["bitwarden-lab"]["unsafe_in_domain_count"].as_i64(), Some(1));
+        assert_eq!(
+            pragma_json["tools"]["bitwarden-lab"]["fplint_allow_count"].as_i64(),
+            Some(1)
+        );
+        assert_eq!(
+            pragma_json["tools"]["bitwarden-lab"]["unsafe_in_domain_count"].as_i64(),
+            Some(1)
+        );
         fs::write(&bw_src, "pub fn ok() {}\n")?;
 
         fs::remove_file(repo.join("tools/bitwarden-lab/Cargo.toml"))?;
-        let missing = gate_command(repo).args(["standalone", "--static-only", "--json"]).output()?;
+        let missing = gate_command(repo)
+            .args(["standalone", "--static-only", "--json"])
+            .output()?;
         let missing_json: Value = serde_json::from_slice(&missing.stdout)?;
         assert!(!missing.status.success());
-        assert_eq!(missing_json["tools"]["bitwarden-lab"]["manifest_present"].as_bool(), Some(false));
+        assert_eq!(
+            missing_json["tools"]["bitwarden-lab"]["manifest_present"].as_bool(),
+            Some(false)
+        );
         Ok(())
     };
     run_fixture()
@@ -482,7 +558,11 @@ fn ratchet_baseline_stamps_git_commit_tree_and_dirty() -> TestResult {
         .args(["ratchet", "--baseline", "fbe4178", "--json"])
         .current_dir(&root)
         .output()?;
-    assert!(out.status.success(), "ratchet failed: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "ratchet failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let report: Value = serde_json::from_slice(&out.stdout)?;
     assert_git_stamp(&root, &report)?;
     assert!(
@@ -500,13 +580,25 @@ fn run_report_stamps_git_commit_tree_and_dirty() -> TestResult {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
-    let repo = std::env::temp_dir().join(format!("broxy-gate-run-stamp-{}-{nanos}", std::process::id()));
+    let repo = std::env::temp_dir().join(format!(
+        "broxy-gate-run-stamp-{}-{nanos}",
+        std::process::id()
+    ));
     fs::create_dir(&repo)?;
     let run_check = || -> TestResult {
         let _ = git_stdout(&repo, &["init", "-q"])?;
         let _ = git_stdout(
             &repo,
-            &["-c", "user.name=test", "-c", "user.email=test@localhost", "commit", "--allow-empty", "-qm", "init"],
+            &[
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@localhost",
+                "commit",
+                "--allow-empty",
+                "-qm",
+                "init",
+            ],
         )?;
         std::os::unix::fs::symlink("absent", repo.join("dangling"))?;
         let out = Command::new(env!("CARGO_BIN_EXE_broxy-gate"))
@@ -530,13 +622,19 @@ fn standalone_rejects_symlink_manifest_and_src_root_and_ignores_git_untracked_hi
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
-    let base = std::env::temp_dir().join(format!("broxy-standalone-p1-{}-{nanos}", std::process::id()));
+    let base = std::env::temp_dir().join(format!(
+        "broxy-standalone-p1-{}-{nanos}",
+        std::process::id()
+    ));
     let repo = base.join("repo");
     let external = base.join("external");
     let bin = env!("CARGO_BIN_EXE_broxy-gate");
     let run_check = || -> TestResult {
         fs::create_dir_all(&external)?;
-        fs::write(external.join("Cargo.toml"), "[package]\nname = \"ext\"\nversion = \"0.1.0\"\n")?;
+        fs::write(
+            external.join("Cargo.toml"),
+            "[package]\nname = \"ext\"\nversion = \"0.1.0\"\n",
+        )?;
         fs::create_dir_all(external.join("src"))?;
         fs::write(external.join("src/lib.rs"), "pub fn ext() {}\n")?;
         for (dir, src_rel) in [
@@ -546,14 +644,25 @@ fn standalone_rejects_symlink_manifest_and_src_root_and_ignores_git_untracked_hi
         ] {
             let full = repo.join(dir);
             fs::create_dir_all(full.join(src_rel).parent().ok_or("bad path")?)?;
-            fs::write(full.join("Cargo.toml"), "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\n")?;
+            fs::write(
+                full.join("Cargo.toml"),
+                "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\n",
+            )?;
             fs::write(full.join(src_rel), "pub fn ok() {}\n")?;
         }
         let _ = git_stdout(&repo, &["init", "-q"])?;
         let _ = git_stdout(&repo, &["add", "."])?;
         let _ = git_stdout(
             &repo,
-            &["-c", "user.name=test", "-c", "user.email=test@localhost", "commit", "-qm", "init"],
+            &[
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@localhost",
+                "commit",
+                "-qm",
+                "init",
+            ],
         )?;
 
         // Local status.showUntrackedFiles=no + existing index.lock must NOT break or hide dirty state.
@@ -565,7 +674,10 @@ fn standalone_rejects_symlink_manifest_and_src_root_and_ignores_git_untracked_hi
             .current_dir(&repo)
             .output()?;
         let dirty_json: Value = serde_json::from_slice(&dirty_out.stdout)?;
-        assert!(dirty_out.status.success(), "lock/untracked check failed: {dirty_json}");
+        assert!(
+            dirty_out.status.success(),
+            "lock/untracked check failed: {dirty_json}"
+        );
         assert_eq!(dirty_json["git_dirty"].as_bool(), Some(true));
         fs::remove_file(repo.join("hidden-untracked.txt"))?;
         fs::remove_file(repo.join(".git/index.lock"))?;
@@ -581,14 +693,20 @@ fn standalone_rejects_symlink_manifest_and_src_root_and_ignores_git_untracked_hi
         let sym_m_json: Value = serde_json::from_slice(&sym_manifest.stdout)?;
         assert!(!sym_manifest.status.success());
         assert_eq!(sym_m_json["verdict"].as_str(), Some("FAIL"));
-        assert_eq!(sym_m_json["tools"]["bitwarden-lab"]["manifest_present"].as_bool(), Some(false));
+        assert_eq!(
+            sym_m_json["tools"]["bitwarden-lab"]["manifest_present"].as_bool(),
+            Some(false)
+        );
         assert!(
             sym_m_json["tools"]["bitwarden-lab"]["static_error"]
                 .as_str()
                 .is_some_and(|e| e.contains("symlink"))
         );
         fs::remove_file(&bw_manifest)?;
-        fs::write(&bw_manifest, "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\n")?;
+        fs::write(
+            &bw_manifest,
+            "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\n",
+        )?;
 
         // Symlinked src/ root directory must fail closed.
         let vl_src = repo.join("tools/visual-lab/src");
@@ -601,7 +719,10 @@ fn standalone_rejects_symlink_manifest_and_src_root_and_ignores_git_untracked_hi
         let sym_s_json: Value = serde_json::from_slice(&sym_src.stdout)?;
         assert!(!sym_src.status.success());
         assert_eq!(sym_s_json["verdict"].as_str(), Some("FAIL"));
-        assert_eq!(sym_s_json["tools"]["visual-lab"]["status"].as_str(), Some("fail"));
+        assert_eq!(
+            sym_s_json["tools"]["visual-lab"]["status"].as_str(),
+            Some("fail")
+        );
         assert!(
             sym_s_json["tools"]["visual-lab"]["static_error"]
                 .as_str()
@@ -619,28 +740,50 @@ fn standalone_pattern_whitespace_inner_attrs_and_shebang() -> TestResult {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
-    let repo = std::env::temp_dir().join(format!("broxy-standalone-pws-{}-{nanos}", std::process::id()));
+    let repo = std::env::temp_dir().join(format!(
+        "broxy-standalone-pws-{}-{nanos}",
+        std::process::id()
+    ));
     let bin = env!("CARGO_BIN_EXE_broxy-gate");
     let run_check = || -> TestResult {
         for (dir, src_rel, code) in [
-            ("tools/bench_v2/engine", "src/main.rs", "#!/usr/bin/env rustc\nfn main() {}\n"),
+            (
+                "tools/bench_v2/engine",
+                "src/main.rs",
+                "#!/usr/bin/env rustc\nfn main() {}\n",
+            ),
             (
                 "tools/visual-lab",
                 "src/domain/lib.rs",
                 concat!("#!/usr/bin/env #[", "allow(dead_code)]\npub fn ok() {}\n"),
             ),
-            ("tools/bitwarden-lab", "src/domain/lib.rs", "pub fn ok() {}\n"),
+            (
+                "tools/bitwarden-lab",
+                "src/domain/lib.rs",
+                "pub fn ok() {}\n",
+            ),
         ] {
             let full = repo.join(dir);
             fs::create_dir_all(full.join(src_rel).parent().ok_or("bad path")?)?;
-            fs::write(full.join("Cargo.toml"), "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\n")?;
+            fs::write(
+                full.join("Cargo.toml"),
+                "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\n",
+            )?;
             fs::write(full.join(src_rel), code)?;
         }
         let _ = git_stdout(&repo, &["init", "-q"])?;
         let _ = git_stdout(&repo, &["add", "."])?;
         let _ = git_stdout(
             &repo,
-            &["-c", "user.name=test", "-c", "user.email=test@localhost", "commit", "-qm", "init"],
+            &[
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@localhost",
+                "commit",
+                "-qm",
+                "init",
+            ],
         )?;
 
         let shebang_ok = Command::new(bin)
@@ -648,17 +791,32 @@ fn standalone_pattern_whitespace_inner_attrs_and_shebang() -> TestResult {
             .current_dir(&repo)
             .output()?;
         let shebang_json: Value = serde_json::from_slice(&shebang_ok.stdout)?;
-        assert!(shebang_ok.status.success(), "valid shebang failed: {shebang_json}");
+        assert!(
+            shebang_ok.status.success(),
+            "valid shebang failed: {shebang_json}"
+        );
         assert_eq!(shebang_json["verdict"].as_str(), Some("PASS"));
-        assert_eq!(shebang_json["tools"]["bench-v2-engine"]["rust_allow_count"].as_i64(), Some(0));
-        assert_eq!(shebang_json["tools"]["visual-lab"]["rust_allow_count"].as_i64(), Some(0));
+        assert_eq!(
+            shebang_json["tools"]["bench-v2-engine"]["rust_allow_count"].as_i64(),
+            Some(0)
+        );
+        assert_eq!(
+            shebang_json["tools"]["visual-lab"]["rust_allow_count"].as_i64(),
+            Some(0)
+        );
 
         let target = repo.join("tools/visual-lab/src/domain/lib.rs");
         for case in [
             concat!("#!\u{200e}[", "allow(dead_code)]\npub fn bad() {}\n"),
-            concat!("\u{feff}#!\u{200e}[", "allow(dead_code)]\npub fn bad() {}\n"),
+            concat!(
+                "\u{feff}#!\u{200e}[",
+                "allow(dead_code)]\npub fn bad() {}\n"
+            ),
             concat!("#!\u{200f}[", "allow(dead_code)]\npub fn bad() {}\n"),
-            concat!("#\u{200e}!\u{200f}[", "allow(dead_code)]\npub fn bad() {}\n"),
+            concat!(
+                "#\u{200e}!\u{200f}[",
+                "allow(dead_code)]\npub fn bad() {}\n"
+            ),
             concat!("#[", "allow\u{200e}(dead_code)]\npub fn bad() {}\n"),
         ] {
             fs::write(&target, case)?;
@@ -693,7 +851,10 @@ fn standalone_and_shell_guard_reject_conflicting_cargo_build_dir() -> TestResult
         .env("CARGO_BUILD_BUILD_DIR", "bad-build")
         .current_dir(&root)
         .output()?;
-    assert!(!out.status.success(), "CARGO_BUILD_BUILD_DIR must be rejected");
+    assert!(
+        !out.status.success(),
+        "CARGO_BUILD_BUILD_DIR must be rejected"
+    );
     let report: Value = serde_json::from_slice(&out.stdout)?;
     assert_eq!(report["verdict"].as_str(), Some("FAIL"));
     let err = report["tools"]["bench-v2-engine"]["checks"]["clippy"]["error"]
@@ -709,7 +870,10 @@ fn standalone_and_shell_guard_reject_conflicting_cargo_build_dir() -> TestResult
         .env("CARGO_BUILD_BUILD_DIR", "bad-build")
         .current_dir(&root)
         .output()?;
-    assert!(!sh.status.success(), "build-slot.sh must reject CARGO_BUILD_BUILD_DIR");
+    assert!(
+        !sh.status.success(),
+        "build-slot.sh must reject CARGO_BUILD_BUILD_DIR"
+    );
     assert!(
         String::from_utf8_lossy(&sh.stderr)
             .contains("~/.local/bin/vint-ramshift --pool 2 -- <command>")
@@ -726,9 +890,10 @@ fn cached_scratch_avoids_symlinks_and_survives_sigkill_cleanly() -> TestResult {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
-    let base = std::env::temp_dir()
-        .canonicalize()?
-        .join(format!("broxy-sigkill-cache-{}-{nanos}", std::process::id()));
+    let base = std::env::temp_dir().canonicalize()?.join(format!(
+        "broxy-sigkill-cache-{}-{nanos}",
+        std::process::id()
+    ));
     let repo = base.join("repo");
     let cache = base.join("cache");
     let fake_bin = base.join("bin");
@@ -738,12 +903,35 @@ fn cached_scratch_avoids_symlinks_and_survives_sigkill_cleanly() -> TestResult {
     fs::create_dir_all(&fake_bin)?;
 
     let run = (|| -> TestResult {
-        assert!(Command::new("git").args(["init", "-q"]).current_dir(&repo).status()?.success());
-        fs::write(repo.join("Cargo.toml"), "[package]\nname=\"p\"\nversion=\"0.1.0\"\nedition=\"2021\"\n")?;
-        assert!(Command::new("git").args(["add", "."]).current_dir(&repo).status()?.success());
         assert!(
             Command::new("git")
-                .args(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"])
+                .args(["init", "-q"])
+                .current_dir(&repo)
+                .status()?
+                .success()
+        );
+        fs::write(
+            repo.join("Cargo.toml"),
+            "[package]\nname=\"p\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+        )?;
+        assert!(
+            Command::new("git")
+                .args(["add", "."])
+                .current_dir(&repo)
+                .status()?
+                .success()
+        );
+        assert!(
+            Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "commit",
+                    "-qm",
+                    "init"
+                ])
                 .current_dir(&repo)
                 .status()?
                 .success()
@@ -795,25 +983,41 @@ fn cached_scratch_avoids_symlinks_and_survives_sigkill_cleanly() -> TestResult {
         let scratch_dir = PathBuf::from(lines.next().ok_or("missing scratch pwd")?);
         let cargo_target = PathBuf::from(lines.next().ok_or("missing cargo target")?);
         let build_dir = lines.next().unwrap_or("");
-        if let Some(fake_pid) = lines.next().filter(|p| p.bytes().all(|b| b.is_ascii_digit())) {
+        if let Some(fake_pid) = lines
+            .next()
+            .filter(|p| p.bytes().all(|b| b.is_ascii_digit()))
+        {
             let _ = Command::new("kill").args(["-9", fake_pid]).status();
             let proc_path = PathBuf::from("/proc").join(fake_pid);
             let wait_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
             while proc_path.exists() && std::time::Instant::now() < wait_deadline {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
-            assert!(!proc_path.exists(), "fake cargo pid {fake_pid} survived cleanup");
+            assert!(
+                !proc_path.exists(),
+                "fake cargo pid {fake_pid} survived cleanup"
+            );
         }
         assert_eq!(cargo_target, cache.join("gate-target"));
-        assert!(build_dir.is_empty(), "CARGO_BUILD_BUILD_DIR leaked: {build_dir}");
-        assert!(scratch_dir.is_dir(), "expected orphaned scratch after SIGKILL");
+        assert!(
+            build_dir.is_empty(),
+            "CARGO_BUILD_BUILD_DIR leaked: {build_dir}"
+        );
+        assert!(
+            scratch_dir.is_dir(),
+            "expected orphaned scratch after SIGKILL"
+        );
 
         let mut stack = vec![scratch_dir.clone()];
         while let Some(dir) = stack.pop() {
             for entry in fs::read_dir(&dir)? {
                 let entry = entry?;
                 let ft = entry.file_type()?;
-                assert!(!ft.is_symlink(), "symlink left in cached scratch: {}", entry.path().display());
+                assert!(
+                    !ft.is_symlink(),
+                    "symlink left in cached scratch: {}",
+                    entry.path().display()
+                );
                 if ft.is_dir() {
                     stack.push(entry.path());
                 }
@@ -916,8 +1120,16 @@ fn non_frozen_tools_cargo_scripts_source_build_slot_guard() -> TestResult {
         }
         let path_env = format!("{}:{}", spy_dir.display(), std::env::var("PATH")?);
         let cases: &[&[&str]] = &[
-            &["tools/gate2_lab/factory.sh", "build-data", ".broxy/gate2-test"],
-            &["tools/gate2_lab/factory.sh", "build-freeze", ".broxy/gate2-test"],
+            &[
+                "tools/gate2_lab/factory.sh",
+                "build-data",
+                ".broxy/gate2-test",
+            ],
+            &[
+                "tools/gate2_lab/factory.sh",
+                "build-freeze",
+                ".broxy/gate2-test",
+            ],
             &["tools/gate2_lab/bench-onnx.sh", "/tmp", "/tmp", "/tmp"],
             &["tools/gate2_lab/bench-gguf.sh", "/tmp", "0.8B", "/tmp"],
         ];
@@ -931,7 +1143,10 @@ fn non_frozen_tools_cargo_scripts_source_build_slot_guard() -> TestResult {
                 .env_remove("VINT_RAMSHIFT_ACTIVE")
                 .env_remove("CARGO_TARGET_DIR")
                 .output()?;
-            assert!(!out.status.success(), "unleased branch unexpectedly succeeded: {argv:?}");
+            assert!(
+                !out.status.success(),
+                "unleased branch unexpectedly succeeded: {argv:?}"
+            );
             let stderr = String::from_utf8_lossy(&out.stderr);
             assert!(
                 stderr.contains("vint-ramshift --pool 2"),
@@ -968,12 +1183,28 @@ fn layer_g_rejects_unwrap_in_each_feature_configuration() -> TestResult {
     git_stdout(repo, &["add", "."])?;
     git_stdout(
         repo,
-        &["-c", "user.name=probe", "-c", "user.email=probe", "commit", "-qm", "probe"],
+        &[
+            "-c",
+            "user.name=probe",
+            "-c",
+            "user.email=probe",
+            "commit",
+            "-qm",
+            "probe",
+        ],
     )?;
 
     for (cfg, rejected, accepted) in [
-        ("not(feature = \"exp-voice\")", "default_features", "all_features"),
-        ("feature = \"exp-voice\"", "all_features", "default_features"),
+        (
+            "not(feature = \"exp-voice\")",
+            "default_features",
+            "all_features",
+        ),
+        (
+            "feature = \"exp-voice\"",
+            "all_features",
+            "default_features",
+        ),
     ] {
         fs::write(
             probe.join("src/lib.rs"),
@@ -992,7 +1223,9 @@ fn layer_g_rejects_unwrap_in_each_feature_configuration() -> TestResult {
         assert_eq!(clippy[accepted]["status"], "pass", "{cfg}: {clippy}");
         assert_eq!(clippy[rejected]["status"], "fail", "{cfg}: {clippy}");
         assert!(
-            clippy[rejected]["error"].as_str().is_some_and(|s| s.contains("unwrap_used")),
+            clippy[rejected]["error"]
+                .as_str()
+                .is_some_and(|s| s.contains("unwrap_used")),
             "{cfg}: {clippy}"
         );
     }
@@ -1023,7 +1256,15 @@ fn layer_g_handles_bin_only_package_with_selective_scope() -> TestResult {
     git_stdout(repo, &["add", "."])?;
     git_stdout(
         repo,
-        &["-c", "user.name=probe", "-c", "user.email=probe", "commit", "-qm", "init"],
+        &[
+            "-c",
+            "user.name=probe",
+            "-c",
+            "user.email=probe",
+            "commit",
+            "-qm",
+            "init",
+        ],
     )?;
 
     // 1. Clean edit to a bin-only crate passes selective Layer G clippy on both feature sets.
@@ -1038,9 +1279,18 @@ fn layer_g_handles_bin_only_package_with_selective_scope() -> TestResult {
     let pass_report: Value = serde_json::from_slice(&pass_out.stdout)?;
     let pass_clippy = &pass_report["layers"]["G"]["details"]["clippy"];
     assert_eq!(pass_clippy["status"], "pass", "{pass_report}");
-    assert_eq!(pass_clippy["default_features"]["status"], "pass", "{pass_clippy}");
-    assert_eq!(pass_clippy["all_features"]["status"], "pass", "{pass_clippy}");
-    assert_eq!(pass_report["affected_packages"], serde_json::json!(["cli_only"]));
+    assert_eq!(
+        pass_clippy["default_features"]["status"], "pass",
+        "{pass_clippy}"
+    );
+    assert_eq!(
+        pass_clippy["all_features"]["status"], "pass",
+        "{pass_clippy}"
+    );
+    assert_eq!(
+        pass_report["affected_packages"],
+        serde_json::json!(["cli_only"])
+    );
 
     // 2. Violation gated under cfg(not(feature = "exp-voice")) still fails default_features.
     fs::write(
@@ -1060,8 +1310,14 @@ fn layer_g_handles_bin_only_package_with_selective_scope() -> TestResult {
     let fail_clippy = &fail_report["layers"]["G"]["details"]["clippy"];
     assert!(!fail_out.status.success(), "{fail_report}");
     assert_eq!(fail_clippy["status"], "fail", "{fail_clippy}");
-    assert_eq!(fail_clippy["default_features"]["status"], "fail", "{fail_clippy}");
-    assert_eq!(fail_clippy["all_features"]["status"], "pass", "{fail_clippy}");
+    assert_eq!(
+        fail_clippy["default_features"]["status"], "fail",
+        "{fail_clippy}"
+    );
+    assert_eq!(
+        fail_clippy["all_features"]["status"], "pass",
+        "{fail_clippy}"
+    );
     assert!(
         fail_clippy["default_features"]["error"]
             .as_str()
@@ -1078,25 +1334,32 @@ fn clippy_wrapper_rejects_warnings_and_fplint_violations_equally_strictly() -> T
     let target = base.join("target");
     fs::create_dir_all(base.join("src"))?;
     fs::create_dir_all(base.join("tests"))?;
-    let sysroot_out = Command::new("rustc").args(["--print", "sysroot"]).output()?;
+    let sysroot_out = Command::new("rustc")
+        .args(["--print", "sysroot"])
+        .output()?;
     assert!(sysroot_out.status.success(), "rustc --print sysroot failed");
     let driver = Path::new(String::from_utf8(sysroot_out.stdout)?.trim()).join("bin/clippy-driver");
-    assert!(driver.is_file(), "missing clippy-driver at {}", driver.display());
+    assert!(
+        driver.is_file(),
+        "missing clippy-driver at {}",
+        driver.display()
+    );
 
-    let run_check = |lib_rs: &str, test_rs: &str| -> Result<std::process::Output, Box<dyn std::error::Error>> {
-        fs::write(base.join("src/lib.rs"), lib_rs)?;
-        fs::write(base.join("tests/smoke.rs"), test_rs)?;
-        let out = Command::new(env!("CARGO"))
-            .current_dir(base)
-            .args(["check", "--offline", "--locked", "--all-targets"])
-            .env("CARGO_TARGET_DIR", &target)
-            .env("CARGO_NET_OFFLINE", "true")
-            .env("RUSTC_WRAPPER", "")
-            .env("RUSTC_WORKSPACE_WRAPPER", env!("CARGO_BIN_EXE_broxy-gate"))
-            .env("BROXY_GATE_CLIPPY_DRIVER", &driver)
-            .output()?;
-        Ok(out)
-    };
+    let run_check =
+        |lib_rs: &str, test_rs: &str| -> Result<std::process::Output, Box<dyn std::error::Error>> {
+            fs::write(base.join("src/lib.rs"), lib_rs)?;
+            fs::write(base.join("tests/smoke.rs"), test_rs)?;
+            let out = Command::new(env!("CARGO"))
+                .current_dir(base)
+                .args(["check", "--offline", "--locked", "--all-targets"])
+                .env("CARGO_TARGET_DIR", &target)
+                .env("CARGO_NET_OFFLINE", "true")
+                .env("RUSTC_WRAPPER", "")
+                .env("RUSTC_WORKSPACE_WRAPPER", env!("CARGO_BIN_EXE_broxy-gate"))
+                .env("BROXY_GATE_CLIPPY_DRIVER", &driver)
+                .output()?;
+            Ok(out)
+        };
 
     fs::write(
         base.join("Cargo.lock"),
@@ -1123,28 +1386,40 @@ fn clippy_wrapper_rejects_warnings_and_fplint_violations_equally_strictly() -> T
             "pub fn inc(x: u32) -> u32 {\n    let unused = 7_u32;\n    x.saturating_add(1)\n}\n",
             clean_test,
         )?;
-        assert!(!rustc_warn.status.success(), "rustc warning in src must fail");
+        assert!(
+            !rustc_warn.status.success(),
+            "rustc warning in src must fail"
+        );
 
         // 3. Artificial standard clippy warning in production -> FAIL.
         let clippy_warn = run_check(
             "pub fn inc(x: u32) -> u32 {\n    return x.saturating_add(1);\n}\n",
             clean_test,
         )?;
-        assert!(!clippy_warn.status.success(), "clippy warning in src must fail");
+        assert!(
+            !clippy_warn.status.success(),
+            "clippy warning in src must fail"
+        );
 
         // 4. Artificial fplint P2 violation (unwrap_used) in production -> FAIL.
         let fplint_p2 = run_check(
             "pub fn inc(x: u32) -> u32 {\n    std::hint::black_box(Some(x)).unwrap().saturating_add(1)\n}\n",
             clean_test,
         )?;
-        assert!(!fplint_p2.status.success(), "fplint unwrap_used in src must fail");
+        assert!(
+            !fplint_p2.status.success(),
+            "fplint unwrap_used in src must fail"
+        );
 
         // 5. Artificial rustc warning in integration test -> FAIL (-D warnings on --all-targets).
         let test_warn = run_check(
             clean_lib,
             "#[test]\nfn ok() {\n    let unused = 9_u32;\n    assert_eq!(bx_1pass_probe::inc(1), 2);\n}\n",
         )?;
-        assert!(!test_warn.status.success(), "rustc warning in tests must fail");
+        assert!(
+            !test_warn.status.success(),
+            "rustc warning in tests must fail"
+        );
         Ok(())
     })();
     fixture.close()?;

@@ -90,7 +90,8 @@ fn prepare_run(
     jobs: JobBudget,
 ) -> std::result::Result<PreparedRun, String> {
     let (scratch_root, target_dir) = (copy.root(), copy.target_dir());
-    let graph = WorkspaceGraph::load(scratch_root, target_dir).map_err(|e| format!("metadata: {e}"))?;
+    let graph =
+        WorkspaceGraph::load(scratch_root, target_dir).map_err(|e| format!("metadata: {e}"))?;
     let (changed_since, affected) = if opts.incremental {
         let (base, changed) = changed_files(repo, opts.changed_since.as_deref())
             .map_err(|e| format!("changed files: {e}"))?;
@@ -102,18 +103,30 @@ fn prepare_run(
     } else {
         (None, None)
     };
-    let compiled = CompiledSuite::build(scratch_root, target_dir, &graph, affected.as_ref(), linker_flag)
-        .map_err(|e| format!("prebuild --no-run: {e}"))?;
-    let settings = RunSettings { repo: repo.to_path_buf(), affected, changed_since, linker_flag, target_dir: target_dir.to_path_buf(), jobs };
-    Ok(PreparedRun { graph, compiled, settings })
+    let compiled = CompiledSuite::build(
+        scratch_root,
+        target_dir,
+        &graph,
+        affected.as_ref(),
+        linker_flag,
+    )
+    .map_err(|e| format!("prebuild --no-run: {e}"))?;
+    let settings = RunSettings {
+        repo: repo.to_path_buf(),
+        affected,
+        changed_since,
+        linker_flag,
+        target_dir: target_dir.to_path_buf(),
+        jobs,
+    };
+    Ok(PreparedRun {
+        graph,
+        compiled,
+        settings,
+    })
 }
 
-fn run_layer(
-    id: char,
-    root: &Path,
-    opts: &Options,
-    prep: &PreparedRun,
-) -> Result<(Status, Value)> {
+fn run_layer(id: char, root: &Path, opts: &Options, prep: &PreparedRun) -> Result<(Status, Value)> {
     if (id == 'F' && opts.scope == Scope::WithoutMutants)
         || (id != 'F' && opts.scope == Scope::OnlyMutants)
     {
@@ -125,7 +138,12 @@ fn run_layer(
     match id {
         'A'..='E' => suites::run(id, root, opts, &prep.graph, &prep.compiled, &prep.settings),
         'F' => mutation::run(root, &prep.graph, &prep.compiled, &prep.settings),
-        'G' => static_checks::run(root, &prep.settings.target_dir, prep.settings.affected.as_ref(), prep.settings.linker_flag),
+        'G' => static_checks::run(
+            root,
+            &prep.settings.target_dir,
+            prep.settings.affected.as_ref(),
+            prep.settings.linker_flag,
+        ),
         other => Err(format!("unknown layer {other}").into()),
     }
 }
@@ -191,8 +209,14 @@ fn run(repo: &Path, opts: Options, git_head: String) -> Result<Value> {
     }
     let mut value = serde_json::to_value(report)?;
     if let Some(obj) = value.as_object_mut() {
-        obj.insert("inventory_version".into(), json!(inventory::INVENTORY_VERSION));
-        obj.insert("linker".into(), json!(process::reported_linker(linker_flag)));
+        obj.insert(
+            "inventory_version".into(),
+            json!(inventory::INVENTORY_VERSION),
+        );
+        obj.insert(
+            "linker".into(),
+            json!(process::reported_linker(linker_flag)),
+        );
         obj.insert("workers".into(), json!(jobs.total()));
         obj.insert("incremental".into(), json!(incremental));
         if let Ok(prep) = prepared {
@@ -247,96 +271,4 @@ pub fn execute() -> Result<bool> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::changed_files;
-    use crate::domain::dag::{AffectedScope, PackageNode, affected_packages};
-    use std::{fs, process::Command};
-
-    fn run_git(repo: &std::path::Path, args: &[&str]) -> super::Result<()> {
-        let out = Command::new("git").args(args).current_dir(repo).output()?;
-        if !out.status.success() {
-            return Err(format!("git {args:?}: {}", String::from_utf8_lossy(&out.stderr)).into());
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn r100_rename_out_of_shared_dir_preserves_source_and_forces_full_scope() -> super::Result<()> {
-        let dir = std::env::temp_dir().join(format!(
-            "broxy-gate-r100-rename-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)?
-                .as_nanos()
-        ));
-        fs::create_dir_all(dir.join("fixtures"))?;
-        fs::create_dir_all(dir.join("crates/broxy-gate/src"))?;
-        let outcome = (|| -> super::Result<()> {
-            run_git(&dir, &["init", "-q"])?;
-            fs::write(dir.join("fixtures/shared.txt"), "shared-fixture-v1\n")?;
-            fs::write(dir.join("crates/broxy-gate/src/lib.rs"), "pub fn ok() {}\n")?;
-            run_git(&dir, &["add", "."])?;
-            run_git(
-                &dir,
-                &[
-                    "-c",
-                    "user.name=test",
-                    "-c",
-                    "user.email=test@localhost",
-                    "commit",
-                    "-qm",
-                    "init",
-                ],
-            )?;
-
-            // Pure 100% rename (R100) from shared non-crate directory into a single crate.
-            run_git(
-                &dir,
-                &["mv", "fixtures/shared.txt", "crates/broxy-gate/shared.txt"],
-            )?;
-            let nodes = vec![PackageNode {
-                name: "broxy-gate".into(),
-                manifest_rel_dir: "crates/broxy-gate".into(),
-                local_deps: Vec::new(),
-            }];
-
-            // 1. Staged R100 move (diff vs HEAD).
-            let (_, staged_paths) = changed_files(&dir, Some("HEAD"))?;
-            assert!(staged_paths.iter().any(|p| p == "fixtures/shared.txt"));
-            assert!(
-                staged_paths
-                    .iter()
-                    .any(|p| p == "crates/broxy-gate/shared.txt")
-            );
-            assert_eq!(affected_packages(&nodes, &staged_paths), AffectedScope::All);
-
-            // 2. Committed R100 move (diff vs HEAD~1).
-            run_git(
-                &dir,
-                &[
-                    "-c",
-                    "user.name=test",
-                    "-c",
-                    "user.email=test@localhost",
-                    "commit",
-                    "-qm",
-                    "move shared fixture",
-                ],
-            )?;
-            let (_, committed_paths) = changed_files(&dir, Some("HEAD~1"))?;
-            assert!(committed_paths.iter().any(|p| p == "fixtures/shared.txt"));
-            assert!(
-                committed_paths
-                    .iter()
-                    .any(|p| p == "crates/broxy-gate/shared.txt")
-            );
-            assert_eq!(
-                affected_packages(&nodes, &committed_paths),
-                AffectedScope::All
-            );
-            Ok(())
-        })();
-        fs::remove_dir_all(&dir)?;
-        outcome
-    }
-}
+mod tests;

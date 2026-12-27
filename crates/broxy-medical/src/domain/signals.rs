@@ -102,12 +102,13 @@ pub fn is_valid_icd10(token: &str) -> bool {
         return false;
     }
     let suffix = bytes.get(4..).unwrap_or(&[]);
-    (1..=2).contains(&suffix.len()) && suffix.iter().all(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
+    (1..=2).contains(&suffix.len())
+        && suffix
+            .iter()
+            .all(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
 }
 
-const DOSAGE_UNITS: &[&str] = &[
-    "мкг", "мг", "мл", "ме", "ед", "г", "mcg", "mg", "ml", "iu",
-];
+const DOSAGE_UNITS: &[&str] = &["мкг", "мг", "мл", "ме", "ед", "г", "mcg", "mg", "ml", "iu"];
 
 fn extract_dosages(text: &str, out: &mut BTreeSet<String>) {
     let tokens: Vec<&str> = text
@@ -151,12 +152,21 @@ fn extract_vitals(text: &str, out: &mut BTreeSet<String>) {
         };
         if matches!(lower.as_str(), "ад" | "bp") && is_bp_pair(next) {
             out.insert(format!("BP {next}"));
-        } else if lower == "spo2" && next.trim_end_matches('%').chars().all(|c| c.is_ascii_digit()) && !next.is_empty() {
+        } else if lower == "spo2"
+            && next
+                .trim_end_matches('%')
+                .chars()
+                .all(|c| c.is_ascii_digit())
+            && !next.is_empty()
+        {
             out.insert(format!("SpO2 {}%", next.trim_end_matches('%')));
         } else if matches!(lower.as_str(), "чсс" | "hr") && is_plain_number(next) {
             out.insert(format!("HR {next}"));
         } else if matches!(lower.as_str(), "t" | "т" | "temp") {
-            let trimmed = next.trim_end_matches("°C").trim_end_matches("°С").trim_end_matches('C');
+            let trimmed = next
+                .trim_end_matches("°C")
+                .trim_end_matches("°С")
+                .trim_end_matches('C');
             if is_plain_number(trimmed) {
                 out.insert(format!("t {trimmed}"));
             }

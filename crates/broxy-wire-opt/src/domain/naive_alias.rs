@@ -34,7 +34,9 @@ impl NaiveRenumberingAliaser {
             let canonical = CanonicalRef::from_handle(&span.handle)?;
             let key = canonical.lookup_key();
             *self.counts.entry(key.clone()).or_insert(0) += 1;
-            self.kinds.entry(key).or_insert_with(|| kind_for(&span.handle));
+            self.kinds
+                .entry(key)
+                .or_insert_with(|| kind_for(&span.handle));
         }
         self.history.push(turn_text.to_string());
 

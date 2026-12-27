@@ -65,14 +65,38 @@ fn validates_json_yaml_toml_and_sql() {
         .is_valid(),
         "sql valid select rejected"
     );
-    assert!(validate_syntax(FormatKind::Sql, "INSERT INTO logs (msg) VALUES ('ok''s');").is_valid());
-    assert!(validate_syntax(FormatKind::Sql, "CREATE TABLE users (id INT PRIMARY KEY);").is_valid());
+    assert!(
+        validate_syntax(FormatKind::Sql, "INSERT INTO logs (msg) VALUES ('ok''s');").is_valid()
+    );
+    assert!(
+        validate_syntax(FormatKind::Sql, "CREATE TABLE users (id INT PRIMARY KEY);").is_valid()
+    );
     assert!(validate_syntax(FormatKind::Sql, "ALTER TABLE users ADD COLUMN age INT;").is_valid());
-    assert!(validate_syntax(FormatKind::Sql, "ALTER MATERIALIZED VIEW mv_stats RENAME TO mv_new;").is_valid());
+    assert!(
+        validate_syntax(
+            FormatKind::Sql,
+            "ALTER MATERIALIZED VIEW mv_stats RENAME TO mv_new;"
+        )
+        .is_valid()
+    );
     assert!(validate_syntax(FormatKind::Sql, "DROP TABLE IF EXISTS tmp_users;").is_valid());
-    assert!(validate_syntax(FormatKind::Sql, "DROP MATERIALIZED VIEW IF EXISTS mv_stats;").is_valid());
-    assert!(validate_syntax(FormatKind::Sql, "WITH cte AS (SELECT 1) SELECT * FROM cte;").is_valid());
-    assert!(validate_syntax(FormatKind::Sql, "WITH RECURSIVE t(n) AS (SELECT 1) SELECT * FROM t;").is_valid());
+    assert!(
+        validate_syntax(
+            FormatKind::Sql,
+            "DROP MATERIALIZED VIEW IF EXISTS mv_stats;"
+        )
+        .is_valid()
+    );
+    assert!(
+        validate_syntax(FormatKind::Sql, "WITH cte AS (SELECT 1) SELECT * FROM cte;").is_valid()
+    );
+    assert!(
+        validate_syntax(
+            FormatKind::Sql,
+            "WITH RECURSIVE t(n) AS (SELECT 1) SELECT * FROM t;"
+        )
+        .is_valid()
+    );
     assert!(!validate_syntax(FormatKind::Sql, "CREATE").is_valid());
     assert!(!validate_syntax(FormatKind::Sql, "DROP").is_valid());
     assert!(!validate_syntax(FormatKind::Sql, "DROP foo bar").is_valid());
@@ -80,7 +104,13 @@ fn validates_json_yaml_toml_and_sql() {
     assert!(!validate_syntax(FormatKind::Sql, "DROP MATERIALIZED TABLE sample;").is_valid());
     assert!(!validate_syntax(FormatKind::Sql, "ALTER TABLE").is_valid());
     assert!(!validate_syntax(FormatKind::Sql, "ALTER foo bar baz").is_valid());
-    assert!(!validate_syntax(FormatKind::Sql, "ALTER MATERIALIZED TABLE sample ADD COLUMN x INT;").is_valid());
+    assert!(
+        !validate_syntax(
+            FormatKind::Sql,
+            "ALTER MATERIALIZED TABLE sample ADD COLUMN x INT;"
+        )
+        .is_valid()
+    );
     assert!(!validate_syntax(FormatKind::Sql, "WITH cte AS (SELECT 1)").is_valid());
     assert!(!validate_syntax(FormatKind::Sql, "WITH x AS SELECT").is_valid());
     assert!(!validate_syntax(FormatKind::Sql, "WITH x AS () SELECT 1").is_valid());
@@ -129,8 +159,14 @@ fn anti_spin_fsm_warns_trips_and_resets_on_success() {
         stderr_sample: "error[E0308]: mismatched types at line 99".to_string(),
     };
     assert_eq!(det.observe(&fail1), SpinVerdict::Continue);
-    assert!(matches!(det.observe(&fail2), SpinVerdict::Warn { count: 2, .. }));
-    assert!(matches!(det.observe(&fail1), SpinVerdict::BreakLoop { count: 3, .. }));
+    assert!(matches!(
+        det.observe(&fail2),
+        SpinVerdict::Warn { count: 2, .. }
+    ));
+    assert!(matches!(
+        det.observe(&fail1),
+        SpinVerdict::BreakLoop { count: 3, .. }
+    ));
     assert_eq!(det.state(), SpinState::Tripped { count: 3 });
 
     // Recovery resets cleanly
@@ -160,7 +196,11 @@ fn transactional_snapshot_and_rollback_preserves_bytes_and_mode_under_20ms() {
     let t_snap = Instant::now();
     let snap = store.snapshot(&target).expect("snapshot");
     let snap_ms = t_snap.elapsed().as_secs_f64() * 1000.0;
-    assert!(verify_file_sha256(&target, &snap.sha256).expect("verify").is_match());
+    assert!(
+        verify_file_sha256(&target, &snap.sha256)
+            .expect("verify")
+            .is_match()
+    );
 
     // Simulate external file corruption + permission damage (excluded from Broxy latency timing)
     fs::write(&target, b"CORRUPTED").expect("mutate");
@@ -191,7 +231,10 @@ fn transactional_snapshot_and_rollback_preserves_bytes_and_mode_under_20ms() {
     corrupted[0] ^= 0x01;
     fs::write(&blob_path, &corrupted).expect("corrupt blob");
     let err = store.rollback_id(&snap2.tx_id);
-    assert!(matches!(err, Err(broxy_ops::OpsError::CorruptSnapshot { .. })));
+    assert!(matches!(
+        err,
+        Err(broxy_ops::OpsError::CorruptSnapshot { .. })
+    ));
     assert_eq!(fs::read(&target2).expect("still v2"), b"good_v2");
 
     // Also test rollback of a file that did NOT exist prior to snapshot
@@ -199,7 +242,9 @@ fn transactional_snapshot_and_rollback_preserves_bytes_and_mode_under_20ms() {
     let snap_new = store.snapshot(&created_later).expect("snap missing");
     assert!(!snap_new.existed);
     fs::write(&created_later, b"accidental").expect("create");
-    let rolled_new = store.rollback_id(&snap_new.tx_id).expect("rollback missing");
+    let rolled_new = store
+        .rollback_id(&snap_new.tx_id)
+        .expect("rollback missing");
     assert!(rolled_new.deleted_new_file);
     assert!(!created_later.exists());
 
@@ -245,7 +290,10 @@ fn failed_rollback_rename_cleans_up_its_temporary_file() -> Result<(), Box<dyn s
     fs::remove_file(&target)?;
     fs::create_dir(&target)?;
 
-    assert!(matches!(store.rollback_id(&record.tx_id), Err(broxy_ops::OpsError::Io { .. })));
+    assert!(matches!(
+        store.rollback_id(&record.tx_id),
+        Err(broxy_ops::OpsError::Io { .. })
+    ));
     assert!(target.is_dir());
     assert_eq!(fs::read_dir(&dir)?.count(), 2);
     Ok(())

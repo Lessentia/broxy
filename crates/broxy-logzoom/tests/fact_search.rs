@@ -19,7 +19,12 @@ fn store_with(text: &str, jumps: Vec<(usize, usize)>, omitted: usize) -> Result<
         truncated: !jumps.is_empty(),
     };
     let map = LineMap::new(jumps, text.lines().count())?;
-    capture.report_partial(map, omitted, Some((&mut store, handle, 0)), ReportMode::Plain);
+    capture.report_partial(
+        map,
+        omitted,
+        Some((&mut store, handle, 0)),
+        ReportMode::Plain,
+    );
     Ok(store)
 }
 
@@ -64,25 +69,45 @@ fn context_does_not_publish_the_next_page_or_incomplete_fields() -> Result {
     let first = run_both(&mut store, &page_query(1)?)?;
     let notice = first.truncation_notice.as_deref().unwrap_or("");
     assert!(first.text.is_empty(), "{first:?}");
-    assert!(notice.contains("--from 3") && !notice.contains("no matches"), "{notice}");
+    assert!(
+        notice.contains("--from 3") && !notice.contains("no matches"),
+        "{notice}"
+    );
     let second = run_both(&mut store, &page_query(3)?)?;
     assert_eq!(second.text, "3: [proof 01] amount=420\n");
-    let mut json = store_with("msg=\"01\"\nmsg=\"01\"\n{\n  \"id\":\"01\",\"amount\":420\n}\n", vec![], 0)?;
+    let mut json = store_with(
+        "msg=\"01\"\nmsg=\"01\"\n{\n  \"id\":\"01\",\"amount\":420\n}\n",
+        vec![],
+        0,
+    )?;
     let first = run_both(&mut json, &page_query(1)?)?;
     assert!(first.text.is_empty(), "{first:?}");
-    assert!(first.truncation_notice.as_deref().is_some_and(|s| s.contains("--from 4")));
+    assert!(
+        first
+            .truncation_notice
+            .as_deref()
+            .is_some_and(|s| s.contains("--from 4"))
+    );
     let second = run_both(&mut json, &page_query(4)?)?;
     assert_eq!(second.text, "3: [id=01] amount=420 (@4)\n");
     let q = query("01", &["amount"])?;
     for log in ["proof 01 amount=\"42\n", "proof 01\n  amount='42\n"] {
         let page = run_both(&mut store_with(log, vec![], 0)?, &q)?;
         assert!(!page.text.contains("amount=42"), "{page:?}");
-        assert!(page.truncation_notice.as_deref().unwrap_or("").contains("incomplete block"));
+        assert!(
+            page.truncation_notice
+                .as_deref()
+                .unwrap_or("")
+                .contains("incomplete block")
+        );
     }
     let mut clipped = store_with("proof 01\n  amount=42… [line clipped]\n", vec![], 0)?;
     let page = run_both(&mut clipped, &q)?;
     let note = page.truncation_notice.ok_or("missing clip warning")?;
-    assert!(note.contains("clipped line at 2") && note.contains("2..2"), "{note}");
+    assert!(
+        note.contains("clipped line at 2") && note.contains("2..2"),
+        "{note}"
+    );
     for prefix in ["[INFO]", "[WARN]", "[ERROR]"] {
         let mut input = store_with(&format!("{prefix} proof 01 amount=420\n"), vec![], 0)?;
         let page = run_both(&mut input, &q)?;
@@ -105,7 +130,10 @@ fn projected_data_cannot_create_new_rows_or_verbosity_in_diagnostics() -> Result
     assert!(!page.text.contains(['\r', '\u{001b}', '\u{2028}']));
     assert!(page.text.contains("\\n2:"));
     let note = page.truncation_notice.ok_or("missing warning")?;
-    assert!(note.contains("#2") && !note.contains("canary_field"), "{note}");
+    assert!(
+        note.contains("#2") && !note.contains("canary_field"),
+        "{note}"
+    );
     assert!(!format!("{q:?}").contains("canary_field"));
     assert!(!format!("{:?}", FactKey::try_from("canary_key")?).contains("canary_key"));
     Ok(())
@@ -115,7 +143,12 @@ fn projected_data_cannot_create_new_rows_or_verbosity_in_diagnostics() -> Result
 fn record_budget_resumes_at_the_anchor_and_transport_preserves_the_whole_range() -> Result {
     let mut store = store_with("event 01\nnoise\nproof 01\n  amount=420\n", vec![], 0)?;
     let q = FactQuery::try_new(
-        FactKey::try_from("01")?, vec![], None, None, None, Some(ByteBudget::try_from(25)?),
+        FactKey::try_from("01")?,
+        vec![],
+        None,
+        None,
+        None,
+        Some(ByteBudget::try_from(25)?),
     )?;
     let page = run_both(&mut store, &q)?;
     assert_eq!(page.text, "1: event 01\n");
@@ -278,8 +311,16 @@ fn close_ids_and_special_characters_never_falsely_merge() -> Result {
         assert!(page.text.contains(expected_status), "{key}: {}", page.text);
         assert!(page.text.contains(expected_amount), "{key}: {}", page.text);
         assert!(!page.text.contains("wrong"), "{key}: {}", page.text);
-        assert!(!page.text.contains("500") && !page.text.contains("200"), "{key}: {}", page.text);
-        assert_eq!(page.truncation_notice, None, "{key}: {:?}", page.truncation_notice);
+        assert!(
+            !page.text.contains("500") && !page.text.contains("200"),
+            "{key}: {}",
+            page.text
+        );
+        assert_eq!(
+            page.truncation_notice, None,
+            "{key}: {:?}",
+            page.truncation_notice
+        );
     }
 
     // Separate bracketed-key check: `[01]` matches `[01]` and rejects `[[01]]`.
@@ -303,7 +344,11 @@ fn close_ids_and_special_characters_never_falsely_merge() -> Result {
     );
     let mut colon_store = store_with(&colon_text, vec![], 0)?;
     let colon_page = run_both(&mut colon_store, &query("01", &["status", "receipt"])?)?;
-    assert!(colon_page.text.contains("status=accepted"), "{}", colon_page.text);
+    assert!(
+        colon_page.text.contains("status=accepted"),
+        "{}",
+        colon_page.text
+    );
     assert!(
         colon_page
             .text
@@ -346,9 +391,16 @@ fn no_false_link_across_adjacent_records_timestamps_json_or_gaps() -> Result {
     let mut gapped = store_with("event 01\nstatus=wrong\n", vec![(2, 10)], 0)?;
     let q = query("01", &["status"])?;
     let page = run_both(&mut gapped, &q)?;
-    assert!(!page.text.contains("wrong"), "crossed capture gap: {}", page.text);
+    assert!(
+        !page.text.contains("wrong"),
+        "crossed capture gap: {}",
+        page.text
+    );
     let note = page.truncation_notice.as_deref().unwrap_or("");
-    assert!(note.contains("capture incomplete") && note.contains("missing fields: #1"), "{note}");
+    assert!(
+        note.contains("capture incomplete") && note.contains("missing fields: #1"),
+        "{note}"
+    );
     Ok(())
 }
 
@@ -365,9 +417,18 @@ fn explicit_ambiguity_duplicates_omissions_long_lines_and_incomplete_pages() -> 
     let q = query("01", &["status", "amount"])?;
     let page = run_both(&mut store, &q)?;
     let note = page.truncation_notice.as_deref().unwrap_or("");
-    assert!(note.contains("omitted 2 malformed private JSON lines"), "{note}");
-    assert!(note.contains("ambiguous") && note.contains("field #1"), "{note}");
-    assert!(note.contains("duplicate") && note.contains("field #2"), "{note}");
+    assert!(
+        note.contains("omitted 2 malformed private JSON lines"),
+        "{note}"
+    );
+    assert!(
+        note.contains("ambiguous") && note.contains("field #1"),
+        "{note}"
+    );
+    assert!(
+        note.contains("duplicate") && note.contains("field #2"),
+        "{note}"
+    );
     assert!(!note.contains("01"), "key leaked in notice: {note}");
 
     // 2. Duplicate JSON key on the SAME line must also be detected as ambiguous!
@@ -376,7 +437,10 @@ fn explicit_ambiguity_duplicates_omissions_long_lines_and_incomplete_pages() -> 
     let q_status = query("01", &["status"])?;
     let dup_page = run_both(&mut dup_json_store, &q_status)?;
     let dup_note = dup_page.truncation_notice.as_deref().unwrap_or("");
-    assert!(dup_note.contains("ambiguous") && dup_note.contains("field #1"), "{dup_note}");
+    assert!(
+        dup_note.contains("ambiguous") && dup_note.contains("field #1"),
+        "{dup_note}"
+    );
 
     // 3. Long intact line (20 KiB) projects compactly, clipped line & long value are disclosed.
     let big_noise = "x".repeat(19_500);
@@ -389,11 +453,22 @@ fn explicit_ambiguity_duplicates_omissions_long_lines_and_incomplete_pages() -> 
     let mut long_store = store_with(&long_text, vec![], 0)?;
     let q_long = query("01", &["status", "amount", "note"])?;
     let long_page = run_both(&mut long_store, &q_long)?;
-    assert!(long_page.text.contains("status=found_at_end"), "{}", long_page.text);
+    assert!(
+        long_page.text.contains("status=found_at_end"),
+        "{}",
+        long_page.text
+    );
     assert!(long_page.text.contains("amount=420"), "{}", long_page.text);
-    assert!(long_page.text.len() < 600, "wide line not projected: {} bytes", long_page.text.len());
+    assert!(
+        long_page.text.len() < 600,
+        "wide line not projected: {} bytes",
+        long_page.text.len()
+    );
     let long_note = long_page.truncation_notice.as_deref().unwrap_or("");
-    assert!(long_note.contains("long value truncated at line 2"), "{long_note}");
+    assert!(
+        long_note.contains("long value truncated at line 2"),
+        "{long_note}"
+    );
     assert!(long_note.contains("clipped line at 3"), "{long_note}");
     assert!(long_note.contains("broxy log slice --raw"), "{long_note}");
 
@@ -402,7 +477,10 @@ fn explicit_ambiguity_duplicates_omissions_long_lines_and_incomplete_pages() -> 
     let mut paged_store = store_with(paged_text, vec![], 0)?;
     let q_lim = FactQuery::try_new(
         FactKey::try_from("01")?,
-        vec![FieldName::try_from("status")?, FieldName::try_from("amount")?],
+        vec![
+            FieldName::try_from("status")?,
+            FieldName::try_from("amount")?,
+        ],
         Some(FactLimit::try_from(1)?),
         None,
         None,
@@ -411,7 +489,10 @@ fn explicit_ambiguity_duplicates_omissions_long_lines_and_incomplete_pages() -> 
     let p1 = run_both(&mut paged_store, &q_lim)?;
     assert!(p1.text.contains("status=ok") && !p1.text.contains("amount=420"));
     let n1 = p1.truncation_notice.as_deref().unwrap_or("");
-    assert!(n1.contains("match limit") && n1.contains("--from 3") && n1.contains("\"$key\""), "{n1}");
+    assert!(
+        n1.contains("match limit") && n1.contains("--from 3") && n1.contains("\"$key\""),
+        "{n1}"
+    );
     assert!(n1.contains("missing fields: #2"), "{n1}");
     assert!(!n1.contains("01"), "key leaked in continuation: {n1}");
 
@@ -425,11 +506,19 @@ fn explicit_ambiguity_duplicates_omissions_long_lines_and_incomplete_pages() -> 
     )?;
     let p2 = run_both(&mut paged_store, &q_from)?;
     assert!(p2.text.contains("amount=420"));
-    assert!(p2.truncation_notice.as_deref().unwrap_or("").contains("partial scan: started at line 3"));
+    assert!(
+        p2.truncation_notice
+            .as_deref()
+            .unwrap_or("")
+            .contains("partial scan: started at line 3")
+    );
 
     let q_tiny = FactQuery::try_new(
         FactKey::try_from("01")?,
-        vec![FieldName::try_from("status")?, FieldName::try_from("amount")?],
+        vec![
+            FieldName::try_from("status")?,
+            FieldName::try_from("amount")?,
+        ],
         None,
         None,
         None,
@@ -447,17 +536,33 @@ fn explicit_ambiguity_duplicates_omissions_long_lines_and_incomplete_pages() -> 
         ..Default::default()
     });
     let h = RefHandle::build(RefKind::Log, "cafe", b"log")?;
-    tiny_store.ingest(h, "event 01 status=ok\nproof 01 amount=420\n", &Default::default());
+    tiny_store.ingest(
+        h,
+        "event 01 status=ok\nproof 01 amount=420\n",
+        &Default::default(),
+    );
     let trunc_page = run_both(&mut tiny_store, &query("01", &["status", "amount"])?)?;
-    assert!(trunc_page.truncation_notice.as_deref().unwrap_or("").contains("capture incomplete"));
+    assert!(
+        trunc_page
+            .truncation_notice
+            .as_deref()
+            .unwrap_or("")
+            .contains("capture incomplete")
+    );
 
     // 6. Key-only mode (no --field) flags duplicate identical hits and enforces byte limits.
     let key_only_text = "event 01 identical_row\nnoise\nevent 01 identical_row\n";
     let mut key_only_store = store_with(key_only_text, vec![], 0)?;
     let ko = run_both(&mut key_only_store, &query("01", &[])?)?;
-    assert!(ko.text.contains("1: event 01 identical_row\n3: event 01 identical_row\n"));
+    assert!(
+        ko.text
+            .contains("1: event 01 identical_row\n3: event 01 identical_row\n")
+    );
     let ko_note = ko.truncation_notice.as_deref().unwrap_or("");
-    assert!(ko_note.contains("duplicate: identical hit at lines 1, 3"), "{ko_note}");
+    assert!(
+        ko_note.contains("duplicate: identical hit at lines 1, 3"),
+        "{ko_note}"
+    );
 
     // 7. Incomplete multi-line JSON block (cut off by small -C) and daemon byte-limit notice.
     let tall_json = "{\n  \"a\": 1,\n  \"b\": 2,\n  \"event\": \"01\",\n  \"status\": \"ok\"\n}\n";
@@ -490,7 +595,11 @@ fn explicit_ambiguity_duplicates_omissions_long_lines_and_incomplete_pages() -> 
             wire_handle.as_str(),
         )),
     };
-    let decoded = facts_from_view_page(wire_handle.as_str(), &query("01", &["status"])?, &simulated_wire)?;
+    let decoded = facts_from_view_page(
+        wire_handle.as_str(),
+        &query("01", &["status"])?,
+        &simulated_wire,
+    )?;
     let dec_note = decoded.truncation_notice.as_deref().unwrap_or("");
     assert!(
         dec_note.contains("incomplete page (byte limit at line 9)")
@@ -600,21 +709,24 @@ fn paired_comparison_with_ordinary_slice_and_recovery_proves_10x_gain_and_floor(
         // Baseline B: Realistic `log slice` with recovery when initial local window (±5) misses partner.
         let initial_end = (start_line + 5).min(end_line);
         let initial = store.slice(KEY, start_line, initial_end)?;
-        let (rec_calls, rec_bytes) = if initial.contains("status=accepted") && initial.contains("amount=420") {
-            (1, initial.len())
-        } else {
-            let recovery = store.slice(KEY, initial_end + 1, end_line)?;
-            assert!(
-                (initial.contains("status=accepted") || recovery.contains("status=accepted"))
-                    && (initial.contains("amount=420") || recovery.contains("amount=420"))
-            );
-            (2, initial.len() + recovery.len())
-        };
+        let (rec_calls, rec_bytes) =
+            if initial.contains("status=accepted") && initial.contains("amount=420") {
+                (1, initial.len())
+            } else {
+                let recovery = store.slice(KEY, initial_end + 1, end_line)?;
+                assert!(
+                    (initial.contains("status=accepted") || recovery.contains("status=accepted"))
+                        && (initial.contains("amount=420") || recovery.contains("amount=420"))
+                );
+                (2, initial.len() + recovery.len())
+            };
 
         // New single protected read over existing `log_view.v1` protocol.
         let q = query("01", &["status", "amount"])?;
         let fact_page = run_both(&mut store, &q)?;
-        assert!(fact_page.text.contains("status=accepted") && fact_page.text.contains("amount=420"));
+        assert!(
+            fact_page.text.contains("status=accepted") && fact_page.text.contains("amount=420")
+        );
         assert!(!fact_page.text.contains("wrong") && !fact_page.text.contains("999"));
         assert_eq!(fact_page.truncation_notice, None);
 
@@ -657,7 +769,10 @@ fn paired_comparison_with_ordinary_slice_and_recovery_proves_10x_gain_and_floor(
             facts_d0_wide.bytes += fact_bytes;
         } else {
             // Physical floor at d=0 on minimal short lines: no noise exists to remove.
-            assert!(fact_bytes < oracle.len(), "{label}: facts should still be smaller");
+            assert!(
+                fact_bytes < oracle.len(),
+                "{label}: facts should still be smaller"
+            );
             oracle_slice_d0_short.calls += 1;
             oracle_slice_d0_short.bytes += oracle.len();
             facts_d0_short.calls += 1;
