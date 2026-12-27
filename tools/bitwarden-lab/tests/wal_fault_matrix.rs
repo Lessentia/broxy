@@ -18,16 +18,18 @@ type TestRes = Result<(), Box<dyn std::error::Error>>;
 
 fn temp_wal_dir(tag: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
     let dir = std::env::temp_dir().join(format!("broxy-w4-wal-test-{tag}-{}", std::process::id()));
-    if dir.exists() {
-        fs::remove_dir_all(&dir)?;
-    }
+    fs::create_dir(&dir)?;
     Ok(dir)
 }
 
 #[test]
 fn all_14_wal_fault_injection_scenarios_satisfy_all_four_invariants() -> TestRes {
     let base = temp_wal_dir("matrix14")?;
+    fs::create_dir(base.join("s01"))?;
+    let marker = base.join("s01/prior-report");
+    fs::write(&marker, b"keep")?;
     let outcomes = run_all_14_wal_scenarios(&base)?;
+    assert_eq!(fs::read(&marker)?, b"keep");
     assert_eq!(outcomes.len(), 14);
     for out in &outcomes {
         assert!(
@@ -62,6 +64,8 @@ fn all_14_wal_fault_injection_scenarios_satisfy_all_four_invariants() -> TestRes
             out.name
         );
     }
+    assert_eq!(run_all_14_wal_scenarios(&base)?.len(), 14);
+    assert_eq!(fs::read(&marker)?, b"keep");
     fs::remove_dir_all(&base)?;
     Ok(())
 }

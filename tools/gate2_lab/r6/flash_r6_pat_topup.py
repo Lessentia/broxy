@@ -62,8 +62,9 @@ def build_jobs() -> list[dict]:
 
 
 def main():
+    decode_only = flash_r6.parse_decode_only()
     batch = Batch(TOPUP_DIR, flash_r6.system_prompt(), "topup_id", "p", flash_r6.render_pair, count=2)
-    run_batch(batch, build_jobs(), flash_r6.TRANSPORT, "--decode-only" in sys.argv, workers=10)
+    run_batch(batch, build_jobs(), flash_r6.TRANSPORT, decode_only, workers=10)
 
 
 if __name__ == "__main__":

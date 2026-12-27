@@ -9,6 +9,63 @@ use broxy_medical::{
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+#[test]
+fn decimal_commas_are_not_separators_between_clinical_signals() {
+    let raw = "0,5 мг,1,25мл; CRP=12,5,Hb 91, t 38,6°C";
+    let altered = "5 мг,25мл; CRP=12,Hb 91, t 38°C";
+    let missing = broxy_medical::verify_signal_preservation(raw, altered);
+    assert_eq!(missing.missing_dosages, ["0,5 мг", "1,25 мл"]);
+    assert_eq!(missing.missing_labs, ["CRP 12,5"]);
+    assert_eq!(missing.missing_vitals, ["t 38,6"]);
+    assert!(
+        broxy_medical::extract_clinical_signals(raw)
+            .lab_tokens
+            .contains("Hb 91")
+    );
+    assert!(broxy_medical::verify_signal_preservation(raw, raw).is_fully_preserved());
+}
+
+#[test]
+fn a_comma_after_a_complete_measurement_starts_the_next_token() {
+    for (raw, expected) in [
+        ("АД 120/80,500 мг", "BP 120/80"),
+        ("t 38.6,500 мг", "t 38.6"),
+        ("CRP=12,5,500 мг", "CRP 12,5"),
+    ] {
+        let missing = broxy_medical::verify_signal_preservation(raw, "");
+        assert_eq!(missing.missing_dosages, ["500 мг"]);
+        assert!(
+            missing
+                .missing_vitals
+                .iter()
+                .chain(&missing.missing_labs)
+                .any(|s| s == expected)
+        );
+    }
+}
+
+#[test]
+fn a_dose_after_a_vital_keeps_its_own_digits() {
+    for (raw, vital, dose) in [
+        ("SpO2 98,500 мг", "SpO2 98%", "500 мг"),
+        ("spo2=97,0,5мл", "SpO2 97%", "0,5 мл"),
+        ("ЧСС 80,500мг", "HR 80", "500 мг"),
+        ("t 38,6,500 мг", "t 38,6", "500 мг"),
+    ] {
+        let missing = broxy_medical::verify_signal_preservation(raw, "");
+        assert_eq!(missing.missing_dosages, [dose], "{raw}");
+        assert_eq!(missing.missing_vitals, [vital], "{raw}");
+    }
+}
+
+#[test]
+fn a_decimal_dose_after_a_comma_is_a_separate_measurement() {
+    let missing = broxy_medical::verify_signal_preservation("HR 80,0.5 мг; CRP=12,1.25мл", "");
+    assert_eq!(missing.missing_dosages, ["0.5 мг", "1.25 мл"]);
+    assert_eq!(missing.missing_vitals, ["HR 80"]);
+    assert_eq!(missing.missing_labs, ["CRP 12"]);
+}
+
 fn anchor_2026_02_03() -> Result<TimelineAnchor, MedicalError> {
     Ok(TimelineAnchor::new(ClinicalDate::new(2026, 2, 3)?))
 }

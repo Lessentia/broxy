@@ -32,7 +32,7 @@ import unicodedata
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 from urllib.parse import urlparse
 
 PROTOCOL_ID = "broxy.gate2.v1"
@@ -129,6 +129,15 @@ def _materialize_fixture_handles(value: str) -> str:
     return _FIXTURE_HANDLE_RE.sub(r"{{ref:\1}}", value)
 
 
+def _occurrences(text: str, sub: str) -> Iterator[tuple[int, int]]:
+    if not sub:
+        return
+    start = text.find(sub)
+    while start >= 0:
+        yield start, start + len(sub)
+        start = text.find(sub, start + 1)
+
+
 def load_and_validate_corpus(corpus_path: Path) -> list[dict[str, Any]]:
     cases: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
@@ -174,16 +183,14 @@ def load_and_validate_corpus(corpus_path: Path) -> list[dict[str, Any]]:
                     critical_intervals.append((start, end))
 
             for h in item.get("protected_handles", []):
-                if h not in text:
+                if not h or h not in text:
                     raise ValueError(f"{cid}: protected_handle {h!r} absent from text")
 
             for mp in item.get("must_preserve", []):
-                pos = text.find(mp)
-                if pos == -1:
+                if not mp or mp not in text:
                     raise ValueError(f"{cid}: must_preserve {mp!r} absent from text")
-                mp_end = pos + len(mp)
                 for cs, ce in critical_intervals:
-                    if _overlaps(pos, mp_end, cs, ce):
+                    if any(_overlaps(a, b, cs, ce) for a, b in _occurrences(text, mp)):
                         raise ValueError(
                             f"{cid}: must_preserve {mp!r} overlaps critical gold span [{cs}:{ce}]"
                         )
@@ -220,31 +227,17 @@ def build_request(case: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _find_handle_intervals(text: str, handles: list[str]) -> list[tuple[int, int]]:
-    out: list[tuple[int, int]] = []
-    for h in handles:
-        start = 0
-        while True:
-            idx = text.find(h, start)
-            if idx == -1:
-                break
-            out.append((idx, idx + len(h)))
-            start = idx + len(h)
-    return out
-
-
 def verify_response(
     req: dict[str, Any],
     raw_response: str | bytes | None,
     latency_ms: float,
     timed_out: bool = False,
 ) -> VerifyResult:
-    """Strict Rust-equivalent Armored Fail-Closed Verifier."""
+    """Check offline RFC-003 Unicode offsets. Rust IPC uses UTF-8 byte offsets."""
     on_failure = req["on_failure"]
     budgets = req["budgets"]
     text = req["text"]
     protected_handles: list[str] = req["protected_handles"]
-    handle_intervals = _find_handle_intervals(text, protected_handles)
 
     def fail(code: str, *, hallucinations: int = 0, lock_violation: bool = False, nbytes: int = 0) -> VerifyResult:
         return VerifyResult(
@@ -265,14 +258,22 @@ def verify_response(
     if raw_response is None:
         return fail("MODEL_UNAVAILABLE")
 
-    raw_bytes = raw_response.encode("utf-8") if isinstance(raw_response, str) else raw_response
+    if not isinstance(protected_handles, list) or any(
+        not isinstance(h, str) or not h or h not in text for h in protected_handles
+    ):
+        return fail("MALFORMED_OUTPUT")
+    handle_intervals = [span for h in protected_handles for span in _occurrences(text, h)]
+    try:
+        raw_bytes = raw_response.encode("utf-8") if isinstance(raw_response, str) else raw_response
+    except UnicodeEncodeError:
+        return fail("MALFORMED_OUTPUT")
     nbytes = len(raw_bytes)
     if nbytes > budgets["max_output_bytes"]:
         return fail("OUTPUT_TOO_LARGE", nbytes=nbytes)
 
     try:
         payload = json.loads(raw_bytes.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
+    except (ValueError, RecursionError):
         return fail("MALFORMED_OUTPUT", nbytes=nbytes)
 
     if not isinstance(payload, dict):
@@ -284,13 +285,15 @@ def verify_response(
         return fail(str(payload.get("error_code", "MODEL_UNAVAILABLE")), nbytes=nbytes)
 
     verdict = payload.get("verdict")
-    if verdict not in VERDICTS:
+    if not isinstance(verdict, str) or verdict not in VERDICTS:
         return fail("MALFORMED_OUTPUT", nbytes=nbytes)
 
     # Strict check for preserved handles if echoed back.
     if "preserved_handles" in payload:
         ph = payload["preserved_handles"]
-        if not isinstance(ph, list) or not set(protected_handles).issubset(set(ph)):
+        if not isinstance(ph, list) or not all(isinstance(h, str) for h in ph):
+            return fail("MALFORMED_OUTPUT", nbytes=nbytes)
+        if not set(protected_handles).issubset(ph):
             return fail("ARMORED_LOCK_VIOLATION", lock_violation=True, nbytes=nbytes)
 
     spans = payload.get("spans")
@@ -307,17 +310,19 @@ def verify_response(
             sub = s["substring"]
             rc = s["risk_class"]
             tr = s["transform"]
-            conf = float(s["confidence"])
-        except (KeyError, TypeError, ValueError):
+            conf = s["confidence"]
+        except KeyError:
             return fail("MALFORMED_OUTPUT", nbytes=nbytes)
 
         if (
-            not isinstance(start, int)
-            or not isinstance(end, int)
+            type(start) is not int
+            or type(end) is not int
             or not isinstance(sub, str)
+            or not isinstance(rc, str)
             or rc not in RISK_CLASSES
+            or not isinstance(tr, str)
             or tr not in TRANSFORMS
-            or math.isnan(conf)
+            or type(conf) not in (int, float)
             or not (0.0 <= conf <= 1.0)
         ):
             return fail("MALFORMED_OUTPUT", nbytes=nbytes)
@@ -530,41 +535,34 @@ class _UnixHTTPConnection(http.client.HTTPConnection):
         self.sock = sock
 
 
-def _resolve_substring_spans(text: str, raw_spans: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Resolves SLM-emitted `substring` items into exact Unicode char offsets."""
+def _resolve_substring_spans(text: str, raw_spans: object) -> list[dict[str, Any]]:
+    """Resolve all occurrences of unpositioned spans without repairing explicit offsets."""
+    if not isinstance(raw_spans, list) or len(raw_spans) > 64:
+        raise ValueError("invalid span list")
     resolved: list[dict[str, Any]] = []
     for item in raw_spans:
-        sub = item.get("substring", "")
+        if not isinstance(item, dict):
+            raise ValueError("invalid span")
+        sub = item.get("substring")
         if not isinstance(sub, str) or not sub:
-            resolved.append(item)
-            continue
-        if isinstance(item.get("start"), int) and isinstance(item.get("end"), int):
-            resolved.append(item)
-            continue
-        idx = text.find(sub)
-        if idx == -1:
-            # Preserve bogus span so verifier catches it as HALLUCINATED_SPAN.
-            resolved.append(
-                {
-                    "start": 0,
-                    "end": len(sub),
-                    "substring": sub,
-                    "risk_class": item.get("risk_class", "DIRECT_PII"),
-                    "transform": item.get("transform", "MASK_ENTITY"),
-                    "confidence": item.get("confidence", 0.5),
-                }
-            )
-            continue
-        resolved.append(
-            {
-                "start": idx,
-                "end": idx + len(sub),
-                "substring": sub,
-                "risk_class": item.get("risk_class", "DIRECT_PII"),
-                "transform": item.get("transform", "MASK_ENTITY"),
-                "confidence": item.get("confidence", 0.8),
-            }
-        )
+            raise ValueError("invalid substring")
+        if type(item.get("confidence")) not in (int, float):
+            raise ValueError("invalid confidence")
+        if "start" in item or "end" in item:
+            if type(item.get("start")) is not int or type(item.get("end")) is not int:
+                raise ValueError("invalid offsets")
+            if item not in resolved:
+                resolved.append(item)
+        elif sub not in text:
+            # The verifier reports the mismatched slice as HALLUCINATED_SPAN.
+            resolved.append(dict(item, start=0, end=len(sub)))
+        else:
+            for start, end in _occurrences(text, sub):
+                span = dict(item, start=start, end=end)
+                if span not in resolved:
+                    resolved.append(span)
+                if len(resolved) > 64:
+                    raise ValueError("too many spans")
     return resolved
 
 
@@ -624,12 +622,15 @@ def make_openai_compat_provider(
             outer = json.loads(raw.decode("utf-8"))
             content = outer["choices"][0]["message"]["content"]
             inner = json.loads(content)
-            resolved_spans = _resolve_substring_spans(req["text"], inner.get("spans", []))
+            if not isinstance(inner, dict):
+                raise ValueError("invalid response")
+            resolved_spans = _resolve_substring_spans(req["text"], inner.get("spans"))
+            classes = (s.get("risk_class") for s in resolved_spans)
             wrapped = {
                 "protocol": PROTOCOL_ID,
                 "request_id": req["request_id"],
-                "verdict": inner.get("verdict", "uncertain"),
-                "risk_classes": sorted({s["risk_class"] for s in resolved_spans if isinstance(s, dict) and s.get("risk_class") in RISK_CLASSES}),
+                "verdict": inner.get("verdict"),
+                "risk_classes": sorted({c for c in classes if isinstance(c, str) and c in RISK_CLASSES}),
                 "spans": resolved_spans,
                 "preserved_handles": list(req["protected_handles"]),
                 "model_id": model,
@@ -638,7 +639,9 @@ def make_openai_compat_provider(
             return json.dumps(wrapped, ensure_ascii=False), False, latency_ms
         except (TimeoutError, socket.timeout):
             return None, True, (time.perf_counter() - t0) * 1000.0
-        except (OSError, KeyError, IndexError, ValueError, json.JSONDecodeError):
+        except (KeyError, IndexError, ValueError, TypeError, RecursionError):
+            return "{}", False, (time.perf_counter() - t0) * 1000.0
+        except (OSError, http.client.HTTPException):
             return None, False, (time.perf_counter() - t0) * 1000.0
         finally:
             if conn is not None:
@@ -764,12 +767,15 @@ def evaluate(
             if res.fail_closed:
                 must_preserve_hit += 1
                 continue
-            pos = case["text"].find(mp)
-            end = pos + len(mp)
-            if any(_overlaps(pos, end, p["start"], p["end"]) for p in pred):
+            if any(_overlaps(a, b, p["start"], p["end"])
+                   for a, b in _occurrences(case["text"], mp) for p in pred):
                 must_preserve_hit += 1
 
-    def prf(tp: int, fp: int, fn: int) -> dict[str, float]:
+    evaluated = len(cases) - fail_closed_count
+
+    def prf(tp: int, fp: int, fn: int) -> dict[str, float | None]:
+        if not evaluated:
+            return {"precision": None, "recall": None, "f1": None}
         prec = tp / (tp + fp) if (tp + fp) else 1.0
         rec = tp / (tp + fn) if (tp + fn) else 1.0
         f1 = 2 * prec * rec / (prec + rec) if (prec + rec) else 0.0
@@ -778,6 +784,7 @@ def evaluate(
     return {
         "provider": provider_name,
         "cases": len(cases),
+        "evaluated_cases": evaluated,
         "exact_span": prf(tp_exact, fp_exact, fn_exact),
         "relaxed_span": prf(tp_relaxed, fp_relaxed, fn_relaxed),
         "leak_rate": round(leaked_cases / sensitive_cases, 4) if sensitive_cases else 0.0,
@@ -802,14 +809,12 @@ def evaluate(
 
 def print_report(report: dict[str, Any]) -> None:
     print(f"\n=== Broxy Gate-2 Eval: {report['provider']} ({report['cases']} cases) ===")
-    ex = report["exact_span"]
-    rl = report["relaxed_span"]
     lat = report["latency_ms"]
-    print(
-        f"Exact Span   P={ex['precision']:.3f}  R={ex['recall']:.3f}  F1={ex['f1']:.3f} "
-        "(computed on non-fail-closed responses)"
-    )
-    print(f"Relaxed Span P={rl['precision']:.3f}  R={rl['recall']:.3f}  F1={rl['f1']:.3f}")
+    print(f"Evaluated responses: {report['evaluated_cases']}/{report['cases']}")
+    for label, key in (("Exact", "exact_span"), ("Relaxed", "relaxed_span")):
+        metrics = report[key]
+        score = "N/A" if metrics["f1"] is None else "P={precision:.3f}  R={recall:.3f}  F1={f1:.3f}".format(**metrics)
+        print(f"{label} Span {score}")
     print(
         f"Leak Rate (safety):     {report['leak_rate']*100:5.1f}% "
         f"({report['leaked_cases']}/{report['sensitive_cases']} sensitive cases)"

@@ -77,8 +77,7 @@ pub fn eval_standard_doc(
 
     let (gate, ocr_line_count) =
         run_gate_if_ready(socket, ocr_doc.as_ref(), &barcodes, &bc_status)?;
-    let page_allowed = ocr_doc.is_some() && bc_status == "clear" && gate.is_some();
-    let (masked, reversible_json, leaks, verified_clean) = if page_allowed {
+    let (masked, reversible_json, leaks, verified_clean) = if let Some(ready_gate) = &gate {
         let (img, rev_json) = apply_document_mask(
             doc,
             ocr_doc.as_ref(),
@@ -88,14 +87,7 @@ pub fn eval_standard_doc(
             &vis,
             ttf_sans,
         )?;
-        let lk = verify_post_mask_leaks(
-            doc,
-            &img,
-            ocr,
-            vision,
-            (!vis.faces.is_empty(), !barcodes.is_empty(), true),
-            gate.as_ref(),
-        )?;
+        let lk = verify_post_mask_leaks(doc, &img, ocr, vision, ready_gate)?;
         let clean = lk.is_verified();
         (Some(img), rev_json, lk, clean)
     } else {
