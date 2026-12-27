@@ -1,5 +1,7 @@
 //! Lossless Windows-1251 decoder, fail-closed binary magic detector, and 1C +2000-year date normalizer.
 
+use std::borrow::Cow;
+
 /// Known binary payload kinds that may embed burned-in PHI/PII pixels or archives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BinaryKind {
@@ -137,12 +139,22 @@ pub fn decode_bytes(bytes: &[u8]) -> DecodedInput {
         return DecodedInput::BinaryBlocked(kind);
     }
     let (raw_text, source_encoding) = match std::str::from_utf8(bytes) {
-        Ok(valid) => (valid.to_owned(), SourceEncoding::Utf8),
-        Err(_) => (decode_cp1251(bytes), SourceEncoding::Windows1251),
+        Ok(valid) => (Cow::Borrowed(valid), SourceEncoding::Utf8),
+        Err(_) => (
+            Cow::Owned(decode_cp1251(bytes)),
+            SourceEncoding::Windows1251,
+        ),
     };
-    let is_client_bank = raw_text.starts_with("1CClientBankExchange")
-        || raw_text.contains("\n1CClientBankExchange");
-    let (text, dates_1c) = normalize_1c_dates(&raw_text);
+    let is_client_bank =
+        raw_text.starts_with("1CClientBankExchange") || raw_text.contains("\n1CClientBankExchange");
+    let (rewritten, dates_1c) = match normalize_1c_dates_cow(&raw_text) {
+        (Cow::Borrowed(_), dates) => (None, dates),
+        (Cow::Owned(normalized), dates) => (Some(normalized), dates),
+    };
+    let text = match rewritten {
+        Some(normalized) => normalized,
+        None => raw_text.into_owned(),
+    };
     DecodedInput::Text(DecodedText {
         text,
         source_encoding,
@@ -154,47 +166,83 @@ pub fn decode_bytes(bytes: &[u8]) -> DecodedInput {
 /// Normalizes 1C PostgreSQL `+2000`-year timestamps (`4026-03-14` -> `2026-03-14`).
 #[must_use]
 pub fn normalize_1c_dates(input: &str) -> (String, Vec<Date1cMapping>) {
-    let bytes = input.as_bytes();
+    let (normalized, mappings) = normalize_1c_dates_cow(input);
+    (normalized.into_owned(), mappings)
+}
+
+fn normalize_1c_dates_cow(input: &str) -> (Cow<'_, str>, Vec<Date1cMapping>) {
+    if input.len() < 10 {
+        return (Cow::Borrowed(input), Vec::new());
+    }
+    let Some((first_start, first_rewritten)) = find_next_plus2000_date(input, 0) else {
+        return (Cow::Borrowed(input), Vec::new());
+    };
+
     let mut out = String::with_capacity(input.len());
     let mut mappings = Vec::new();
-    let mut cursor = 0;
-    let mut i = 0;
+    let mut cursor = 0usize;
+    let mut next = Some((first_start, first_rewritten));
 
-    while i + 10 <= bytes.len() {
-        if let Some(rewritten) = parse_plus2000_date(bytes, i) {
-            if let Some(prefix) = input.get(cursor..i) {
-                out.push_str(prefix);
-            }
-            let original = input.get(i..i + 10).unwrap_or_default().to_owned();
-            mappings.push(Date1cMapping {
-                original,
-                normalized: rewritten.clone(),
-                byte_start: i,
-                byte_end: i + 10,
-            });
-            out.push_str(&rewritten);
-            cursor = i + 10;
-            i += 10;
-        } else {
-            i += 1;
+    while let Some((start, rewritten)) = next {
+        if let Some(prefix) = input.get(cursor..start) {
+            out.push_str(prefix);
         }
+        if let Some(original) = input.get(start..start + 10) {
+            mappings.push(Date1cMapping {
+                original: original.to_owned(),
+                normalized: rewritten.clone(),
+                byte_start: start,
+                byte_end: start + 10,
+            });
+        }
+        out.push_str(&rewritten);
+        cursor = start + 10;
+        next = find_next_plus2000_date(input, cursor);
     }
 
     if let Some(tail) = input.get(cursor..) {
         out.push_str(tail);
     }
-    (out, mappings)
+    (Cow::Owned(out), mappings)
+}
+
+fn find_next_plus2000_date(input: &str, min_start: usize) -> Option<(usize, String)> {
+    let bytes = input.as_bytes();
+    let mut search_from = min_start;
+    while let Some(rest) = input.get(search_from..) {
+        let rel_hyphen = rest.find('-')?;
+        let hyphen_pos = search_from + rel_hyphen;
+        let Some(start) = hyphen_pos.checked_sub(4) else {
+            search_from = hyphen_pos + 1;
+            continue;
+        };
+        if start < min_start {
+            search_from = hyphen_pos + 1;
+            continue;
+        }
+        if start + 10 > bytes.len() {
+            return None;
+        }
+        if let Some(rewritten) = parse_plus2000_date(bytes, start) {
+            return Some((start, rewritten));
+        }
+        search_from = hyphen_pos + 1;
+    }
+    None
 }
 
 fn parse_plus2000_date(bytes: &[u8], start: usize) -> Option<String> {
+    let slice = bytes.get(start..start + 10)?;
+    if slice.get(7) != Some(&b'-')
+        || slice.get(4) != Some(&b'-')
+        || !matches!(slice.first(), Some(b'3' | b'4'))
+    {
+        return None;
+    }
     if start > 0 && bytes.get(start - 1).is_some_and(u8::is_ascii_digit) {
         return None;
     }
     if bytes.get(start + 10).is_some_and(u8::is_ascii_digit) {
-        return None;
-    }
-    let slice = bytes.get(start..start + 10)?;
-    if slice.get(4) != Some(&b'-') || slice.get(7) != Some(&b'-') {
         return None;
     }
     let year = parse_ascii_digits(slice.get(0..4)?)?;
