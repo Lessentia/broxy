@@ -190,11 +190,11 @@ pub(crate) fn widen_with_locks(
     }
     add(left..clause.end)
 }
-pub fn widen(
+pub(super) fn widen(
     text: &str,
     clause: Range<usize>,
     kind: Kind,
-    result: &mut Vec<(Range<usize>, Kind)>,
+    result: &mut Vec<Piece>,
 ) -> Result<(), &'static str> {
     widen_with_locks(text, clause, kind, &ArmoredLocks::scan(text), result)
 }
@@ -310,39 +310,4 @@ fn review(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::domain::defense::expand;
-
-    #[test]
-    fn expand_clause_matches_linear_expand_including_errors() {
-        let text = "Альфа.  Бета!\nГамма";
-        let pts = breaks(text);
-        let eq = |r: Range<usize>, p: &[usize]| {
-            assert_eq!(expand_clause(text, r.clone(), p), expand(text, r, p));
-        };
-        for range in [0..4, 0..10, 13..21, 23..text.len()] {
-            eq(range, &pts);
-        }
-        eq(2..4, &[0, 0, 10, 10]);
-        let bad = [0, 1, text.len()];
-        assert_eq!(expand_clause(text, 0..2, &[5, 10]), Err("clause head"));
-        assert_eq!(expand_clause(text, 0..12, &[0, 10]), Err("clause tail"));
-        assert_eq!(expand_clause(text, 0..1, &bad), Err("bad clause"));
-        assert_eq!(expand_clause(text, 1..2, &bad), Err("bad clause"));
-    }
-
-    #[test]
-    fn armored_locks_merge_overlaps_but_preserve_adjacent_boundaries() {
-        let text = concat!(
-            "А @P1@P2 {{",
-            "ref:x@P3}} [ООО:{{",
-            "ref:org_0123abcd}}] конец"
-        );
-        let locks = ArmoredLocks::scan(text);
-        assert!(locks.0.windows(2).all(|w| {
-            matches!(w, [a, b] if a.start < a.end && a.end <= b.start && b.start < b.end)
-        }));
-        assert_eq!(locks.0.len(), 4);
-    }
-}
+mod tests;

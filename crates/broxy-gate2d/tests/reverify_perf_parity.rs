@@ -4,7 +4,7 @@
 use broxy_gate2d::domain::{
     adjudicate::{boundaries, strictest},
     defense::{Mode, compose},
-    reverify::{Markers, apply, structured, structured_local, widen, with_markers},
+    reverify::{Markers, apply, structured, structured_local, with_markers},
     wire::{Hit, Kind},
 };
 use broxy_proxy::domain::gate2_proto::armored_ranges;
@@ -33,10 +33,6 @@ fn clone_hits(hits: &[Hit]) -> Vec<Hit> {
 
 fn normalize_hits(hits: Vec<Hit>) -> Vec<(String, Kind)> {
     hits.into_iter().map(|h| (h.substring, h.kind)).collect()
-}
-
-fn inverted_range(start: usize, end: usize) -> Range<usize> {
-    start..end
 }
 
 // ---------------------------------------------------------------------------
@@ -372,136 +368,7 @@ fn assert_structured_parity(
 }
 
 // ---------------------------------------------------------------------------
-// 1. Direct `widen` parity across adjacent, nested, partial, and error cases.
-// ---------------------------------------------------------------------------
-
-#[test]
-fn widen_parity_across_adjacent_nested_partial_and_error_locks() -> Result<(), &'static str> {
-    let check = |text: &str, clause: Range<usize>, kind: Kind| {
-        let mut actual_out = Vec::new();
-        let actual = widen(text, clause.clone(), kind, &mut actual_out);
-        let mut oracle_out = Vec::new();
-        let expected = oracle_widen(text, clause.clone(), kind, &mut oracle_out);
-        assert_eq!(
-            actual, expected,
-            "widen status mismatch for {clause:?} in {text:?}"
-        );
-        if actual.is_ok() {
-            assert_eq!(
-                actual_out, oracle_out,
-                "widen spans mismatch for {clause:?} in {text:?}"
-            );
-        }
-    };
-
-    // Lock-free text including angle tags and plain brackets (not armored locks).
-    let plain = "  Условия <tag> [черновик] <49> по договору  ";
-    check(plain, 0..plain.len(), Kind::CommercialSecret);
-    check(plain, 2..plain.len() - 2, Kind::Person);
-    check(plain, 0..0, Kind::Person);
-
-    // Adjacent locks: clause covering both, starting between them, and ending between them.
-    let adjacent = concat!(
-        "Начало @P1@P2 {{",
-        "ref:sec_0123abcd}}{{",
-        "ref:sec_4567ef89}} [ООО:{{",
-        "ref:org_0123abcd}}]@O9 конец"
-    );
-    let p2 = adjacent.find("@P2").ok_or("@P2")?;
-    let ref2 = adjacent
-        .find(concat!("{{", "ref:sec_4567ef89}}"))
-        .ok_or("ref2")?;
-    let o9 = adjacent.find("@O9").ok_or("@O9")?;
-    for clause in [
-        0..adjacent.len(),
-        p2..adjacent.len(),
-        0..p2,
-        ref2..adjacent.len(),
-        0..ref2,
-        o9..adjacent.len(),
-        0..o9,
-        p2..o9,
-        p2..p2,
-        p2 + 1..adjacent.len(),
-        0..p2 + 1,
-    ] {
-        check(adjacent, clause, Kind::Employee);
-    }
-
-    // Nested locks: semantic token enclosing {{ref:...}}, {{ref:...}} enclosing @P1,
-    // and deeply nested unclosed/closed {{ref:...}} with 40 inner @P aliases (non-monotonic end!).
-    let nested = concat!(
-        "тайна {{",
-        "ref:opaque@P1}} и [ООО:{{",
-        "ref:org_0123abcd}}] после"
-    );
-    let at_inner = nested.find("@P1").ok_or("@P1")?;
-    let org_ref = concat!("{{", "ref:org_0123abcd}}");
-    let org_inner = nested.find(org_ref).ok_or("org_inner")?;
-    for clause in [
-        0..nested.len(),
-        at_inner..at_inner + 3,
-        at_inner + 3..nested.len(),
-        org_inner..org_inner + org_ref.len(),
-        org_inner + 4..nested.len(),
-    ] {
-        check(nested, clause, Kind::Patient);
-    }
-
-    let mut deep_closed = String::from("До {{ref:bulk");
-    for idx in 1..=40 {
-        let _ = write!(&mut deep_closed, " @P{idx}");
-    }
-    deep_closed.push_str(" secret}} после");
-    let secret_pos = deep_closed.find("secret").ok_or("secret")?;
-    for clause in [
-        0..deep_closed.len(),
-        secret_pos..deep_closed.len(),
-        secret_pos..secret_pos + 6,
-        0..secret_pos + 6,
-    ] {
-        check(&deep_closed, clause, Kind::CommercialSecret);
-    }
-
-    let mut deep_unclosed = String::from("До {{ref:unclosed");
-    for idx in 1..=40 {
-        let _ = write!(&mut deep_unclosed, " @P{idx}");
-    }
-    deep_unclosed.push_str(" tail");
-    let tail_pos = deep_unclosed.find("tail").ok_or("tail")?;
-    check(&deep_unclosed, 0..deep_unclosed.len(), Kind::Person);
-    check(&deep_unclosed, tail_pos..deep_unclosed.len(), Kind::Person);
-    check(&deep_unclosed, tail_pos..tail_pos, Kind::Person);
-
-    // Partially overlapping locks: outer `{{ref:...}}` overlaps inner semantic token `[ООО:...]`.
-    let partial_overlap = concat!("до {{", "ref:x[ООО:{{", "ref:org_0123abcd}}] после");
-    let close_braces = partial_overlap.find("}}").ok_or("}}")? + 2;
-    let open_bracket = partial_overlap.find('[').ok_or("[")?;
-    for clause in [
-        0..partial_overlap.len(),
-        0..close_braces,
-        open_bracket..partial_overlap.len(),
-        close_braces..partial_overlap.len(),
-    ] {
-        check(partial_overlap, clause, Kind::CommercialSecret);
-    }
-
-    // Invalid UTF-8 boundary (`split lock`) and inverted range.
-    let cyr = "Кириллица @P1 текст";
-    check(cyr, 1..cyr.len(), Kind::Person);
-    check(cyr, 0..cyr.len() - 1, Kind::Person);
-    check(cyr, inverted_range(12, 4), Kind::Person);
-    let inside_lock = concat!("а {{", "ref:0123456789abcdef}} б");
-    check(inside_lock, inverted_range(16, 10), Kind::Person);
-
-    // Clause containing only locks and whitespace emits zero spans.
-    let only_locks = concat!("  @P1   {{", "ref:sec_0123abcd}}  ");
-    check(only_locks, 0..only_locks.len(), Kind::Person);
-    Ok(())
-}
-
-// ---------------------------------------------------------------------------
-// 2. 64 KiB multi-clause documents with hundreds of armored locks.
+// 1. 64 KiB multi-clause documents with hundreds of armored locks.
 // ---------------------------------------------------------------------------
 
 fn build_large_locked_document() -> (String, Vec<Hit>) {
@@ -637,7 +504,7 @@ fn review_parity_on_64kib_lock_free_document_and_empty_hits() -> Result<(), &'st
 }
 
 // ---------------------------------------------------------------------------
-// 3. Adversarial nested/overlapping lock protection in `exact` (no bypass!).
+// 2. Adversarial nested/overlapping lock protection in `exact` (no bypass!).
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -677,7 +544,7 @@ fn nested_and_overlapping_locks_cannot_be_bypassed_in_exact() {
 }
 
 // ---------------------------------------------------------------------------
-// 4. Boundary errors and subtle clause-merging parity with `40d33fc`.
+// 3. Boundary errors and subtle clause-merging parity with `40d33fc`.
 // ---------------------------------------------------------------------------
 
 #[test]
