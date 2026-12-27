@@ -321,9 +321,14 @@ fn shell_io_counts_exact_written_bytes_across_faults_without_telemetry() {
     assert!(both.contains("output=partial_stream") && both.contains("stream=both, safe_summary=none"));
     assert!(!both.contains("emitted_bytes"), "{both}");
 
-    let triage_a = fmt("non-UTF-8 child output", OutputAvailability::SafeTriagePrefix { lines: 1 });
-    let triage_b = fmt("non-UTF-8 child output", OutputAvailability::SafeTriagePrefix { lines: 42 });
+    let triage_a = fmt("non-UTF-8 child output", OutputAvailability::SafeTriage { prefix_lines: Some(1) });
+    let triage_b = fmt("non-UTF-8 child output", OutputAvailability::SafeTriage { prefix_lines: Some(42) });
     assert_eq!(triage_a, triage_b);
     assert!(triage_a.contains("output=partial_safe_summary") && triage_a.contains("safe_summary=triage_prefix"));
     assert!(!triage_a.contains("safe_prefix_lines") && !triage_a.contains("42"), "{triage_a}");
+    let fallback = fmt("non-UTF-8 child output", OutputAvailability::SafeTriage { prefix_lines: None });
+    assert!(fallback.contains("output=partial_safe_summary") && fallback.contains("safe_summary=triage_fallback"));
+    assert!(!fallback.contains("safe_prefix_lines"), "{fallback}");
+    let empty_triage = fmt("non-UTF-8 child output", OutputAvailability::SafeTriage { prefix_lines: Some(0) });
+    assert!(empty_triage.contains("output=refused_none") && empty_triage.contains("safe_summary=none"));
 }
