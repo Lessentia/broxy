@@ -1739,10 +1739,18 @@ class TenfoldComparabilityTests(unittest.TestCase):
         self.assertEqual(st2["side_effects"]["known_repeat_events"], 2)
         self.assertAlmostEqual(st2["side_effects"]["repeated_side_effect_rate_bounds"]["lower"], 1.0)
 
-        code_cmp, out_cmp, _ = self.cli_call(
+        # The report subprocess deliberately discards the caller's simulator clock.
+        stale, _, err = self.cli_call(
             "compare", "--expected-steps", "1", day=1030, env={**exp_env, "SIM_UTC_DAY": "1030"}
         )
-        self.assertEqual(code_cmp, 3)
+        self.assertEqual((stale, err.strip()), (2, "wrong_build_or_day"))
+        report_dir = self.base / "expired-report"
+        report_dir.mkdir(mode=0o700)
+        report_cli = scenario.create_sim_broxy(report_dir, default_day=1030)
+        code_cmp, out_cmp, err_cmp = self.cli_call(
+            "compare", "--expected-steps", "1", day=1030, env={**exp_env, "PILOT_BROXY": str(report_cli)}
+        )
+        self.assertEqual(code_cmp, 3, err_cmp)
         cmp_exp = json.loads(out_cmp)
         self.assertIn("variant:repeated_side_effect", cmp_exp["issues"])
         self.assertAlmostEqual(

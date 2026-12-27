@@ -44,7 +44,7 @@ from step_schema import TaskProfile, TrialPlan  # noqa: E402
 # store under `$XDG_STATE_HOME/sim-efficiency1.json`. Supports controlled fault
 # injection (e.g. `SIM_DROP_CALL=1`, `SIM_DROP_STEP=1`, `SIM_REFUSE_PRESENTATION=1`)
 # without touching any real user state or running any external commands.
-SIM_BROXY_PY = r'''#!{python}
+_SIM_TEMPLATE = r'''#!{python}
 from contextlib import contextmanager
 import fcntl
 import json
@@ -53,7 +53,7 @@ from pathlib import Path
 import sys
 
 BUILD = "0.2.7-efficiency1"
-DAY = int(os.environ.get("SIM_UTC_DAY", "1000"))
+DAY = int(os.environ.get("SIM_UTC_DAY", "{default_day}"))
 GROUPS = ("pairs", "logs", "raw", "local")
 FORCED = ("missing_detail", "capture_gap", "reference_unavailable")
 PURPOSE = ("initial", "verify", "drill", "retry", "unknown")
@@ -295,9 +295,14 @@ if __name__ == "__main__":
 '''
 
 
-def create_sim_broxy(base: Path) -> Path:
+SIM_BROXY_PY = _SIM_TEMPLATE.replace("{default_day}", "1000")
+
+
+def create_sim_broxy(base: Path, *, default_day: int = 1000) -> Path:
+    """Set the simulator's own clock for report reads with a clean environment."""
     cli = base / "sim-broxy"
-    script = SIM_BROXY_PY.replace("{python}", sys.executable)
+    script = _SIM_TEMPLATE.replace("{default_day}", str(pilot.number(default_day)))
+    script = script.replace("{python}", sys.executable)
     with os.fdopen(os.open(cli, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o700), "w", encoding="utf-8") as f:
         f.write(script)
     return cli
