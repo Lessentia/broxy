@@ -177,15 +177,12 @@ fn push_health_result(
     updates.push((schema, delta));
 }
 
-pub(in crate::shell) fn record_fallback_impact(dir: &Path, sample: Sample) {
-    let _guard = match FallbackLock::exclusive(dir, LockBudget::OverflowWrite) {
-        Ok(lock) => lock,
-        Err(err) => {
-            let missed = Miss::Automatic(vec![(StorageSchema::Impact, err.reason)]);
-            let _recorded = losses::note(dir, missed);
-            return;
-        }
-    };
+pub(in crate::shell) fn note_missed_impact(dir: &Path, reason: DropReason) {
+    let missed = Miss::Automatic(vec![(StorageSchema::Impact, reason)]);
+    let _recorded = losses::note(dir, missed);
+}
+
+pub(in crate::shell) fn record_fallback_impact(dir: &Path, _guard: FallbackLock, sample: Sample) {
     let Ok(now) = utc_day_now(ErrorText::FeedbackClock) else {
         return;
     };
@@ -207,25 +204,28 @@ pub(in crate::shell) fn needs_reason(event: &Event) -> bool {
         if call.stage != Stage::Ok || *delivery != Delivery::Complete || call.partial_omissions > 0)
 }
 
+pub(in crate::shell) fn note_missed_efficiency(
+    dir: &Path,
+    event: &Event,
+    has_sample: bool,
+    reason: DropReason,
+) {
+    let mut missed = vec![(StorageSchema::Efficiency, reason)];
+    if has_sample {
+        missed.push((StorageSchema::Impact, reason));
+    }
+    if needs_reason(event) {
+        missed.push((StorageSchema::Reasons, reason));
+    }
+    let _recorded = losses::note(dir, Miss::Automatic(missed));
+}
+
 pub(in crate::shell) fn record_fallback_efficiency(
     dir: &Path,
+    _guard: FallbackLock,
     event: Event,
     sample: Option<Sample>,
 ) {
-    let _guard = match FallbackLock::exclusive(dir, LockBudget::OverflowWrite) {
-        Ok(lock) => lock,
-        Err(err) => {
-            let mut missed = vec![(StorageSchema::Efficiency, err.reason)];
-            if sample.is_some() {
-                missed.push((StorageSchema::Impact, err.reason));
-            }
-            if needs_reason(&event) {
-                missed.push((StorageSchema::Reasons, err.reason));
-            }
-            let _recorded = losses::note(dir, Miss::Automatic(missed));
-            return;
-        }
-    };
     let Ok(now) = utc_day_now(ErrorText::EfficiencyClock) else {
         return;
     };

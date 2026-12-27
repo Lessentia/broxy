@@ -17,7 +17,7 @@ const FALLBACK_LOCK_NAME: &str = concat!(env!("CARGO_PKG_VERSION"), "-storage1.l
 const HEALTH_ARCHIVE_LIMIT: usize = 48 * 1024;
 const HEALTH_ACTIVE_LIMIT: usize = 4 * 1024;
 
-const HEALTH_STORE: StoreLayout = StoreLayout {
+pub(in crate::shell) const HEALTH_STORE: StoreLayout = StoreLayout {
     prefix: HEALTH_PREFIX,
     archive_limit: HEALTH_ARCHIVE_LIMIT,
     active_limit: HEALTH_ACTIVE_LIMIT,
@@ -181,7 +181,11 @@ impl FallbackLock {
         Self::exclusive_file(&dir.join(FALLBACK_LOCK_NAME), budget)
     }
 
-    pub(super) fn exclusive_file(path: &Path, budget: LockBudget) -> Result<Self, StorageError> {
+    pub(super) fn open_exclusive_unlocked(dir: &Path) -> Result<File, StorageError> {
+        Self::open_file_unlocked(&dir.join(FALLBACK_LOCK_NAME))
+    }
+
+    pub(super) fn open_file_unlocked(path: &Path) -> Result<File, StorageError> {
         let file = File::options()
             .read(true)
             .write(true)
@@ -196,8 +200,17 @@ impl FallbackLock {
                 _ => StorageError::io(),
             })?;
         validate_private_file(&file, ErrorText::InvalidStorage)?;
+        Ok(file)
+    }
+
+    pub(super) const fn from_locked_file(file: File) -> Self {
+        Self(file)
+    }
+
+    pub(super) fn exclusive_file(path: &Path, budget: LockBudget) -> Result<Self, StorageError> {
+        let file = Self::open_file_unlocked(path)?;
         acquire_lock(&file, LockMode::Exclusive, budget)?;
-        Ok(Self(file))
+        Ok(Self::from_locked_file(file))
     }
 }
 
