@@ -28,8 +28,12 @@ impl DiffHunk {
     /// or `None` when `span` lies strictly within untouched context lines.
     #[must_use]
     pub fn added_line_for_span(&self, span: Range<usize>) -> Option<usize> {
+        let idx = self
+            .added_lines
+            .partition_point(|line| line.range.end <= span.start);
         self.added_lines
-            .iter()
+            .get(idx)
+            .into_iter()
             .find(|line| span.start < line.range.end && line.range.start < span.end)
             .map(|line| line.file_line)
     }

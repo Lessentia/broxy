@@ -191,15 +191,18 @@ pub(super) fn alias(value: &str) -> Option<&'static str> {
 
 fn find_internal_hosts(text: &str, out: &mut Vec<DetectedSpan>) {
     let bytes = text.as_bytes();
+    let mut cursor = HostRunCursor::default();
     for (idx, _) in text.match_indices('.') {
         let rest = bytes.get(idx..).unwrap_or(&[]);
         let matched_len = INTERNAL_SUFFIXES
             .iter()
             .filter(|s| {
                 let sb = s.as_bytes();
-                rest.len() >= sb.len() && rest.get(..sb.len()).is_some_and(|w| w.eq_ignore_ascii_case(sb))
+                rest.len() >= sb.len()
+                    && rest.get(..sb.len()).is_some_and(|w| w.eq_ignore_ascii_case(sb))
             })
-            .map(|s| s.len()).max();
+            .map(|s| s.len())
+            .max();
         if let Some(slen) = matched_len {
             let suffix_end = idx + slen;
             let after_ok = match bytes.get(suffix_end) {
@@ -210,14 +213,14 @@ fn find_internal_hosts(text: &str, out: &mut Vec<DetectedSpan>) {
                 Some(b) => !(b.is_ascii_alphanumeric() || *b == b'-'),
             };
             if after_ok {
-                let host_start = scan_hostname_left(bytes, idx);
+                let host_start = cursor.host_start(bytes, idx);
                 if host_start < idx {
                     let prev = host_start.checked_sub(1).and_then(|i| bytes.get(i)).copied();
                     let host_prefix = text.get(host_start..idx).unwrap_or("");
                     let preceded_by_host_marker = matches!(prev, Some(b'/' | b'@'));
-                    let is_code_attr = !host_prefix.contains('.')
-                        && !preceded_by_host_marker
-                        && super::lex::is_code_receiver(host_prefix);
+                    let is_code_attr = !preceded_by_host_marker
+                        && super::lex::is_code_receiver(host_prefix)
+                        && !host_prefix.contains('.');
                     if !is_code_attr {
                         let context_start = if preceded_by_host_marker {
                             host_start.saturating_sub(1)
@@ -237,17 +240,64 @@ fn find_internal_hosts(text: &str, out: &mut Vec<DetectedSpan>) {
     }
 }
 
-fn scan_hostname_left(bytes: &[u8], suffix_start: usize) -> usize {
-    let mut pos = suffix_start;
-    while let Some(&b) = pos.checked_sub(1).and_then(|i| bytes.get(i)) {
-        if b.is_ascii_alphanumeric() || b == b'-' || b == b'.' {
-            pos -= 1;
+#[derive(Clone, Copy)]
+enum HostRunFirstNonDot {
+    AllDots,
+    At(usize),
+}
+
+/// Caches the earliest non-dot byte of the host-byte run at the previous `.` match.
+/// Because `find_internal_hosts` visits `.` indices in ascending order, backward and
+/// forward scans stay within disjoint slices and run in amortized `O(N)` total time.
+#[derive(Default)]
+struct HostRunCursor {
+    last: Option<(usize, HostRunFirstNonDot)>,
+}
+
+impl HostRunCursor {
+    fn host_start(&mut self, bytes: &[u8], suffix_start: usize) -> usize {
+        let floor = self.last.map_or(0, |(prev_dot, _)| prev_dot);
+        let mut pos = suffix_start;
+        while pos > floor {
+            let prev = pos - 1;
+            let Some(&b) = bytes.get(prev) else {
+                break;
+            };
+            if is_host_byte(b) {
+                pos = prev;
+            } else {
+                break;
+            }
+        }
+        let first_non_dot = if let Some((prev_dot, prev_state)) = self.last
+            && pos == prev_dot
+        {
+            match prev_state {
+                HostRunFirstNonDot::At(first) => HostRunFirstNonDot::At(first),
+                HostRunFirstNonDot::AllDots => scan_first_non_dot(bytes, prev_dot, suffix_start),
+            }
         } else {
-            break;
+            scan_first_non_dot(bytes, pos, suffix_start)
+        };
+        self.last = Some((suffix_start, first_non_dot));
+        match first_non_dot {
+            HostRunFirstNonDot::At(first) => first,
+            HostRunFirstNonDot::AllDots => suffix_start,
         }
     }
-    while pos < suffix_start && bytes.get(pos) == Some(&b'.') {
+}
+
+fn is_host_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'-' || b == b'.'
+}
+
+fn scan_first_non_dot(bytes: &[u8], mut pos: usize, limit: usize) -> HostRunFirstNonDot {
+    while pos < limit && bytes.get(pos) == Some(&b'.') {
         pos += 1;
     }
-    pos
+    if pos < limit {
+        HostRunFirstNonDot::At(pos)
+    } else {
+        HostRunFirstNonDot::AllDots
+    }
 }
