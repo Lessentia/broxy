@@ -1,9 +1,16 @@
 //! Symbolic Bash words and the environment carried between statements.
 
-use broxy_vault::is_tainted_text;
+use ProtectedSymbol::{Cwd, Home};
+use WordKind::{Literal, Symbolic, Unknown};
+use broxy_vault::{MAX_HANDLE_BYTES, is_tainted_text};
 mod environment;
 pub use environment::TaintEnv;
 use tree_sitter::Node;
+
+type Inspect<'a> = &'a mut dyn FnMut(Node<'_>) -> bool;
+
+/// Maximum byte length retained for an evaluated literal or symbolic path suffix.
+pub const MAX_LITERAL_BYTES: usize = 64 * 1024;
 
 /// Public view of a variable binding.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -62,57 +69,35 @@ impl WordKind {
 
     pub fn path_suffix(&self) -> Option<&str> {
         match self {
-            Self::Literal(s)
-            | Self::Symbolic(ProtectedSymbol::Home(s) | ProtectedSymbol::Cwd(s)) => Some(s),
+            Self::Literal(s) | Self::Symbolic(Home(s) | Cwd(s)) => Some(s),
             Self::Unknown => None,
-        }
-    }
-
-    fn append(&mut self, suffix: Self) {
-        match (&mut *self, suffix) {
-            (_, Self::Literal(s)) if s.is_empty() => {}
-            (Self::Literal(prefix), suffix) if prefix.is_empty() => *self = suffix,
-            (Self::Literal(prefix), Self::Literal(s)) => prefix.push_str(&s),
-            (
-                Self::Symbolic(ProtectedSymbol::Home(tail) | ProtectedSymbol::Cwd(tail)),
-                Self::Literal(s),
-            ) if !tail.is_empty() || s.starts_with('/') => tail.push_str(&s),
-            _ => *self = Self::Unknown,
         }
     }
 }
 
 impl WordValue {
+    const fn new(kind: WordKind, taint: TaintState) -> Self {
+        Self { kind, taint }
+    }
+
     fn literal(text: String) -> Self {
         let taint = TaintState::Clean.including(is_tainted_text(&text));
-        Self {
-            kind: WordKind::Literal(text),
-            taint,
-        }
+        Self::new(Literal(text), taint)
     }
 
     fn implicit(name: &str) -> Self {
         let kind = match name {
-            "HOME" => WordKind::Symbolic(ProtectedSymbol::Home(String::new())),
-            "PWD" => WordKind::Symbolic(ProtectedSymbol::Cwd(String::new())),
-            _ => WordKind::Unknown,
+            "HOME" => Symbolic(Home(String::new())),
+            "PWD" => Symbolic(Cwd(String::new())),
+            _ => Unknown,
         };
-        Self {
-            kind,
-            taint: TaintState::Clean,
-        }
+        Self::new(kind, TaintState::Clean)
     }
 
     fn join(&self, other: &Self) -> Self {
-        let kind = if self.kind == other.kind {
-            self.kind.clone()
-        } else {
-            WordKind::Unknown
-        };
-        Self {
-            kind,
-            taint: self.taint.including(other.taint == TaintState::Tainted),
-        }
+        let kind = (self.kind == other.kind).then(|| self.kind.clone());
+        let taint = self.taint.including(other.taint == TaintState::Tainted);
+        Self::new(kind.unwrap_or(Unknown), taint)
     }
 }
 
@@ -132,6 +117,7 @@ pub(super) struct Word {
     pub raw: String,
     has_command_sub: bool,
     pub has_process_sub: bool,
+    seam: (String, String),
 }
 
 impl Word {
@@ -157,10 +143,57 @@ impl Word {
 
     fn append(&mut self, part: Self) {
         self.value.taint = self.value.taint.including(part.tainted());
-        self.value.kind.append(part.value.kind);
         self.has_command_sub |= part.has_command_sub;
         self.has_process_sub |= part.has_process_sub;
+        if !self.tainted() {
+            let lhs = self.value.kind.path_suffix().unwrap_or(&self.seam.1);
+            let rhs = part.literal().unwrap_or(&part.seam.0);
+            self.value.taint = self.value.taint.including(seam_tainted(lhs, rhs));
+        }
+        let fits = |a: &str, b: &str| a.len().saturating_add(b.len()) <= MAX_LITERAL_BYTES;
+        match (&mut self.value.kind, part.value.kind) {
+            (_, Literal(s)) if s.is_empty() => {}
+            (Literal(p), x) if p.is_empty() => (self.value.kind, self.seam) = (x, part.seam),
+            (Literal(b), Literal(s)) if fits(b, &s) => b.push_str(&s),
+            (Symbolic(Home(b) | Cwd(b)), Literal(s))
+                if (!b.is_empty() || s.starts_with('/')) && fits(b, &s) =>
+            {
+                b.push_str(&s)
+            }
+            (_, suffix) => self.degrade(suffix, part.seam),
+        }
     }
+
+    fn degrade(&mut self, suffix: WordKind, (r_head, r_tail): (String, String)) {
+        let w = MAX_HANDLE_BYTES;
+        let lhs = self.value.kind.path_suffix().unwrap_or(&self.seam.1);
+        let rhs = suffix.literal().unwrap_or(&r_head);
+        let head = match &self.value.kind {
+            Literal(p) => format!("{}{}", hwin(p, w), hwin(rhs, w.saturating_sub(p.len()))),
+            Symbolic(_) => String::new(),
+            Unknown => std::mem::take(&mut self.seam.0),
+        };
+        let tail = match suffix {
+            Literal(s) => format!("{}{}", twin(lhs, w.saturating_sub(s.len())), twin(&s, w)),
+            Symbolic(Home(t) | Cwd(t)) => twin(&t, w).to_owned(),
+            Unknown => r_tail,
+        };
+        (self.value.kind, self.seam) = (Unknown, (head, tail));
+    }
+}
+
+fn hwin(s: &str, n: usize) -> &str {
+    s.get(..s.ceil_char_boundary(s.len().min(n))).unwrap_or(s)
+}
+
+fn twin(s: &str, n: usize) -> &str {
+    s.get(s.floor_char_boundary(s.len().saturating_sub(n))..)
+        .unwrap_or(s)
+}
+
+fn seam_tainted(l: &str, r: &str) -> bool {
+    let (a, b) = (twin(l, MAX_HANDLE_BYTES), hwin(r, MAX_HANDLE_BYTES));
+    !a.is_empty() && !b.is_empty() && is_tainted_text(&format!("{a}{b}"))
 }
 
 #[must_use]
@@ -180,49 +213,36 @@ where
         has_process_sub: word.has_process_sub,
         raw: word.raw,
         resolved: match word.value.kind {
-            WordKind::Literal(text) => Some(text),
-            WordKind::Symbolic(_) | WordKind::Unknown => None,
+            Literal(text) => Some(text),
+            Symbolic(_) | Unknown => None,
         },
     }
 }
 
-pub(super) fn evaluate<F>(node: Node<'_>, src: &str, env: &TaintEnv, inspect: &mut F) -> Word
-where
-    F: FnMut(Node<'_>) -> bool,
-{
+pub(super) fn evaluate(node: Node<'_>, src: &str, env: &TaintEnv, inspect: Inspect<'_>) -> Word {
     let raw = node_text(node, src);
     let mut word = Word::default();
-    let kind = match node.kind() {
-        "raw_string" => WordKind::Literal(
-            raw.strip_prefix('\'')
-                .and_then(|s| s.strip_suffix('\''))
-                .unwrap_or(raw)
-                .to_owned(),
-        ),
-        "ansi_c_string" => {
-            let inner = raw
-                .strip_prefix("$'")
-                .and_then(|s| s.strip_suffix('\''))
-                .unwrap_or(raw);
-            decode_ansi_c_escapes(inner).map_or(WordKind::Unknown, WordKind::Literal)
-        }
-        "string_content" => WordKind::Literal(unescape(raw, Quoting::Double)),
+    let composite = matches!(node.kind(), "string" | "concatenation" | "heredoc_body");
+    let mut kind = match node.kind() {
+        "raw_string" => Literal(unquote(raw, "'").to_owned()),
+        "ansi_c_string" => decode_ansi_c_escapes(unquote(raw, "$'")).map_or(Unknown, Literal),
+        "string_content" => Literal(unescape(raw, Quoting::Double)),
         "simple_expansion" | "expansion" => {
             let name = extract_var_name(node, src, raw);
             word.value = env.lookup(&name);
             if node.kind() == "simple_expansion" || raw == format!("${{{name}}}") {
                 word.value.kind
             } else {
-                let parts = evaluate_parts(node, src, env, inspect);
+                let p = parts(node, src, env, inspect);
                 let indirect = raw.starts_with("${!") && env.has_any_tainted();
-                word.value.taint = word.value.taint.including(parts.tainted() || indirect);
-                word.has_command_sub = parts.has_command_sub;
-                word.has_process_sub = parts.has_process_sub;
-                WordKind::Unknown
+                word.value.taint = word.value.taint.including(p.tainted() || indirect);
+                word.has_command_sub = p.has_command_sub;
+                word.has_process_sub = p.has_process_sub;
+                Unknown
             }
         }
         "string" | "concatenation" | "heredoc_body" => {
-            word = evaluate_parts(node, src, env, inspect);
+            word = parts(node, src, env, inspect);
             word.value.kind
         }
         "command_substitution"
@@ -233,41 +253,46 @@ where
             word.has_command_sub = node.kind() == "command_substitution";
             word.has_process_sub = node.kind() == "process_substitution";
             word.value.taint = word.value.taint.including(inspect(node));
-            WordKind::Unknown
+            Unknown
         }
-        _ => WordKind::Literal(unescape(raw, Quoting::Bare)),
+        _ => Literal(unescape(raw, Quoting::Bare)),
     };
-    let tainted = is_tainted_text(raw) || kind.literal().is_some_and(is_tainted_text);
-    word.value = WordValue {
-        kind,
-        taint: word.value.taint.including(tainted),
-    };
+    let tainted = word.value.taint != TaintState::Tainted
+        && (is_tainted_text(raw) || (!composite && kind.literal().is_some_and(is_tainted_text)));
+    if let Some(s) = kind.path_suffix().filter(|s| s.len() > MAX_LITERAL_BYTES) {
+        let w = MAX_HANDLE_BYTES;
+        let h = kind.literal().map_or("", |t| hwin(t, w)).to_owned();
+        (kind, word.seam) = (Unknown, (h, twin(s, w).to_owned()));
+    }
+    word.value = WordValue::new(kind, word.value.taint.including(tainted));
     word.raw = raw.to_owned();
     word
 }
 
-fn evaluate_parts<F>(node: Node<'_>, src: &str, env: &TaintEnv, inspect: &mut F) -> Word
-where
-    F: FnMut(Node<'_>) -> bool,
-{
+fn unquote<'a>(s: &'a str, open: &str) -> &'a str {
+    s.strip_prefix(open)
+        .map_or(s, |t| t.strip_suffix('\'').unwrap_or(s))
+}
+
+fn parts(n: Node<'_>, src: &str, env: &TaintEnv, inspect: Inspect<'_>) -> Word {
     let mut word = Word::literal_argument("");
-    let mut cursor = node.walk();
-    for part in node.named_children(&mut cursor) {
+    let mut cursor = n.walk();
+    for part in n.named_children(&mut cursor) {
         word.append(evaluate(part, src, env, inspect));
     }
     word
 }
 
 fn extract_var_name(node: Node<'_>, src: &str, raw: &str) -> String {
-    let mut cursor = node.walk();
-    for child in node.named_children(&mut cursor) {
-        if child.kind() == "variable_name" {
-            return node_text(child, src).to_string();
+    let mut c = node.walk();
+    for n in node.named_children(&mut c) {
+        if n.kind() == "variable_name" {
+            return node_text(n, src).to_owned();
         }
     }
     raw.trim_start_matches(['$', '{'])
         .chars()
-        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
         .collect()
 }
 
@@ -282,18 +307,14 @@ fn unescape(raw: &str, quoting: Quoting) -> String {
     while let Some(ch) = chars.next() {
         if ch != '\\' {
             out.push(ch);
-            continue;
+        } else if let Some(next) = chars.next()
+            && next != '\n'
+        {
+            if matches!(quoting, Quoting::Double) && !matches!(next, '"' | '\\' | '$' | '`') {
+                out.push('\\');
+            }
+            out.push(next);
         }
-        let Some(next) = chars.next() else {
-            break;
-        };
-        if next == '\n' {
-            continue;
-        }
-        if matches!(quoting, Quoting::Double) && !matches!(next, '"' | '\\' | '$' | '`') {
-            out.push('\\');
-        }
-        out.push(next);
     }
     out
 }
@@ -310,17 +331,12 @@ fn decode_ansi_c_escapes(raw: &str) -> Option<String> {
             b'n' => b'\n',
             b't' => b'\t',
             b'r' => b'\r',
-            b'x' => {
-                let mut value = None;
-                for _ in 0..2 {
-                    let Some(digit) = bytes.next_if(u8::is_ascii_hexdigit) else {
-                        break;
-                    };
-                    let nibble = u8::try_from(char::from(digit).to_digit(16)?).ok()?;
-                    value = Some(value.unwrap_or(0) * 16 + nibble);
-                }
-                value.unwrap_or(b'x')
-            }
+            b'x' => (0..2)
+                .map_while(|_| bytes.next_if(u8::is_ascii_hexdigit))
+                .fold(None, |a, d| {
+                    Some(a.unwrap_or(0) * 16 + (d & 15) + 9 * u8::from(d > b'9'))
+                })
+                .unwrap_or(b'x'),
             escaped @ (b'\\' | b'\'' | b'"') => escaped,
             // Octal, Unicode and control escapes are unresolved until modeled.
             _ => return None,
