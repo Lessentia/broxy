@@ -656,9 +656,7 @@ fn financial_priority_suppression_yo_and_large_clean_prompts_match_baseline() {
 }
 
 #[test]
-fn below_and_above_ac_threshold_branches_match_baseline() {
-    // 9+ KiB neutral padding guarantees `folded.len() >= AC_MIN_BYTES (8192)` to exercise the
-    // ContiguousNFA Aho-Corasick branch, while unpadded inputs exercise the `< AC_MIN_BYTES` path.
+fn short_and_long_inputs_match_baseline() {
     let pad = "нейтральный текст для проверки порога автомата ".repeat(110);
     assert!(pad.len() > 8192);
 
@@ -691,12 +689,10 @@ fn below_and_above_ac_threshold_branches_match_baseline() {
     ];
 
     for case in scenarios {
-        // Branch 1: short input (< AC_MIN_BYTES, linear scan without LazyLock init).
         assert!(case.len() < 8192);
         assert_details_parity(case);
 
-        // Branch 2: long input (>= AC_MIN_BYTES, ContiguousNFA Aho-Corasick branch),
-        // placing signal at both the end and the start of the buffer.
+        // Place the signal at both ends of a long input.
         let tail_case = format!("{pad}{case}");
         assert!(tail_case.len() >= 8192);
         assert_details_parity(&tail_case);
@@ -706,7 +702,7 @@ fn below_and_above_ac_threshold_branches_match_baseline() {
         assert_details_parity(&head_case);
     }
 
-    // Exact UTF-8 byte lengths straddling the 8192-byte threshold (8191, 8192, 8193 bytes).
+    // Check exact UTF-8 byte lengths around 8 KiB.
     let marker = " бонусная схема и оклад";
     for target_len in [8191usize, 8192, 8193] {
         let prefix_len = target_len.saturating_sub(marker.len());

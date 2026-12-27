@@ -1,6 +1,10 @@
 //! Clinical, initials/name-fragment, and financial/commercial quasi-identifier extractors.
 
+mod bigram;
+
 use std::ops::ControlFlow;
+
+use bigram::BigramIndex;
 
 use super::super::{
     ExtractedSignal,
@@ -9,7 +13,6 @@ use super::super::{
     push_best,
 };
 
-const BIGRAM_SLOTS: usize = 32 * 33;
 const NAME_FRAG_PHRASES: &[&str] = &[
     "по фамилии на ",
     "фамилия начинается",
@@ -21,154 +24,18 @@ const CLIN_PERSONAL_LEN: usize = PERSONAL_CLINICAL_PHRASES.len();
 const CLIN_PUBLIC_END: usize = CLIN_PERSONAL_LEN + PUBLIC_MEDICAL_NORM_PHRASES.len();
 const FIN_PUBLIC_LEN: usize = PUBLIC_COMMERCIAL_PHRASES.len();
 
-static CLINICAL_IDX: BigramIndex<{ CLIN_PUBLIC_END + RARE_CLINICAL_STEMS.len() }> =
+type IndexedPatterns<const N: usize> = (BigramIndex<N>, [&'static [u8]; N]);
+
+static CLINICAL: IndexedPatterns<{ CLIN_PUBLIC_END + RARE_CLINICAL_STEMS.len() }> =
     BigramIndex::build(&[
         PERSONAL_CLINICAL_PHRASES,
         PUBLIC_MEDICAL_NORM_PHRASES,
         RARE_CLINICAL_STEMS,
     ]);
-static NAME_FRAG_IDX: BigramIndex<5> = BigramIndex::build(&[NAME_FRAG_PHRASES]);
-static FINANCIAL_IDX: BigramIndex<{ FIN_PUBLIC_LEN + FINANCIAL_DEAL_PHRASES.len() }> =
+static NAME_FRAG: IndexedPatterns<{ NAME_FRAG_PHRASES.len() }> =
+    BigramIndex::build(&[NAME_FRAG_PHRASES]);
+static FINANCIAL: IndexedPatterns<{ FIN_PUBLIC_LEN + FINANCIAL_DEAL_PHRASES.len() }> =
     BigramIndex::build(&[PUBLIC_COMMERCIAL_PHRASES, FINANCIAL_DEAL_PHRASES]);
-
-struct BigramIndex<const N: usize> {
-    first_mask: u32,
-    spans: [(u8, u8); BIGRAM_SLOTS],
-    entries: [(&'static [u8], u8); N],
-}
-
-impl<const N: usize> BigramIndex<N> {
-    const fn build(tables: &[&[&'static str]]) -> Self {
-        assert!(N <= 255, "bigram index exceeds u8 capacity");
-        let (mut keys, mut entries) = ([0usize; N], [(b"".as_slice(), 0u8); N]);
-        let (mut first_mask, mut total, mut ti) = (0u32, 0usize, 0usize);
-        while ti < tables.len() {
-            let mut pi = 0usize;
-            while pi < tables[ti].len() {
-                let decoded = decode_pattern(tables[ti][pi]);
-                assert!(decoded.is_some(), "pattern outside Cyrillic bigram set");
-                if let Some((c0, slot, tail)) = decoded {
-                    assert!(total < N, "bigram index entry count mismatch");
-                    first_mask |= 1u32 << c0;
-                    let mut j = total;
-                    while j > 0 && keys[j - 1] > slot {
-                        keys[j] = keys[j - 1];
-                        entries[j] = entries[j - 1];
-                        j -= 1;
-                    }
-                    keys[j] = slot;
-                    entries[j] = (tail, const_u8(total));
-                    total += 1;
-                }
-                pi += 1;
-            }
-            ti += 1;
-        }
-        assert!(total == N, "bigram index entry count mismatch");
-        let (mut spans, mut i) = ([(0u8, 0u8); BIGRAM_SLOTS], 0usize);
-        while i < N {
-            let (slot, start) = (keys[i], i);
-            while i < N && keys[i] == slot {
-                i += 1;
-            }
-            spans[slot] = (const_u8(start), const_u8(i - start));
-        }
-        Self {
-            first_mask,
-            spans,
-            entries,
-        }
-    }
-
-    fn scan(
-        &self,
-        folded: &str,
-        mut on_match: impl FnMut(u8, usize) -> ControlFlow<()>,
-    ) -> ControlFlow<()> {
-        let total_len = folded.len();
-        let mut rest = folded.as_bytes();
-        while let Some((&b0, after_b0)) = rest.split_first() {
-            if b0 != 0xD0 && b0 != 0xD1 {
-                rest = after_b0;
-                continue;
-            }
-            let Some((&b1, after_c0)) = after_b0.split_first() else {
-                break;
-            };
-            if let Some(c0) = cyr_idx(b0, b1)
-                && (self.first_mask & (1u32 << c0)) != 0
-                && let Some((c1, tail)) = split_second(after_c0)
-                && let Some(&(s, c)) = self.spans.get(usize::from(c0) * 33 + usize::from(c1))
-                && c > 0
-                && let Some(bucket) = self
-                    .entries
-                    .get(usize::from(s)..usize::from(s) + usize::from(c))
-            {
-                let pos = total_len.saturating_sub(rest.len());
-                for &(pat_tail, id) in bucket {
-                    if tail.starts_with(pat_tail) {
-                        on_match(id, pos)?;
-                    }
-                }
-            }
-            rest = after_c0;
-        }
-        ControlFlow::Continue(())
-    }
-}
-
-const fn decode_pattern(pat: &'static str) -> Option<(u8, usize, &'static [u8])> {
-    let [b0, b1, rest @ ..] = pat.as_bytes() else {
-        return None;
-    };
-    let (Some(c0), Some((c1, tail))) = (cyr_idx(*b0, *b1), split_second(rest)) else {
-        return None;
-    };
-    Some((c0, const_usize(c0) * 33 + const_usize(c1), tail))
-}
-
-#[inline]
-const fn cyr_idx(b0: u8, b1: u8) -> Option<u8> {
-    if b0 == 0xD0 && matches!(b1, 0xB0..=0xBF) {
-        Some(b1 - 0xB0)
-    } else if b0 == 0xD1 && matches!(b1, 0x80..=0x8F) {
-        Some(b1 - 0x80 + 16)
-    } else {
-        None
-    }
-}
-
-#[inline]
-const fn split_second(rest: &[u8]) -> Option<(u8, &[u8])> {
-    if let [b' ', tail @ ..] = rest {
-        return Some((32, tail));
-    }
-    if let [b2, b3, tail @ ..] = rest
-        && let Some(c1) = cyr_idx(*b2, *b3)
-    {
-        return Some((c1, tail));
-    }
-    None
-}
-
-const fn const_u8(mut rem: usize) -> u8 {
-    assert!(rem <= 255, "value exceeds u8::MAX");
-    let mut out = 0u8;
-    while rem > 0 {
-        out += 1;
-        rem -= 1;
-    }
-    out
-}
-
-const fn const_usize(mut rem: u8) -> usize {
-    let mut out = 0usize;
-    while rem > 0 {
-        out += 1;
-        rem -= 1;
-    }
-    out
-}
 
 fn emit<T>(
     category: QuasiCategory,
@@ -195,7 +62,8 @@ pub(super) fn extract_clinical<T>(
     slot: &mut Option<ExtractedSignal<T>>,
 ) {
     let (mut best_personal, mut has_public_norm, mut best_rare) = (None, false, None);
-    let _ = CLINICAL_IDX.scan(folded, |raw_id, pos| {
+    let (index, tails) = &CLINICAL;
+    let _ = index.scan(tails, folded, |raw_id, pos| {
         let pat = usize::from(raw_id);
         if pat < CLIN_PERSONAL_LEN {
             best_personal = Some(best_personal.map_or(pat, |prev: usize| prev.min(pat)));
@@ -231,10 +99,11 @@ pub(super) fn extract_initials_or_name<T>(
     tag: &mut impl FnMut(QuasiCategory, &str) -> T,
     slot: &mut Option<ExtractedSignal<T>>,
 ) {
+    let (index, tails) = &NAME_FRAG;
     if let Some(init_key) = detect_initials(text) {
         emit(InitialsOrNameFragment, &init_key, 8, tag, slot);
-    } else if NAME_FRAG_IDX
-        .scan(folded, |_, _| ControlFlow::Break(()))
+    } else if index
+        .scan(tails, folded, |_, _| ControlFlow::Break(()))
         .is_break()
     {
         emit(InitialsOrNameFragment, "name_frag", 8, tag, slot);
@@ -330,8 +199,9 @@ pub(super) fn extract_financial<T>(
     slot: &mut Option<ExtractedSignal<T>>,
 ) {
     let mut best_deal = None;
-    let suppressed = FINANCIAL_IDX
-        .scan(folded, |raw_id, _| {
+    let (index, tails) = &FINANCIAL;
+    let suppressed = index
+        .scan(tails, folded, |raw_id, _| {
             let Some(deal_idx) = usize::from(raw_id).checked_sub(FIN_PUBLIC_LEN) else {
                 return ControlFlow::Break(());
             };
