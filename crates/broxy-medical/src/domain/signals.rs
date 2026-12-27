@@ -3,6 +3,20 @@
 
 use std::collections::BTreeSet;
 
+const STACK_LOWER_CAP: usize = 64;
+
+const CYR_DOSAGE_UNITS: &[(&[u8], &str)] = &[
+    ("мг".as_bytes(), "мг"), ("мл".as_bytes(), "мл"), ("ме".as_bytes(), "ме"),
+    ("ед".as_bytes(), "ед"), ("мкг".as_bytes(), "мкг"), ("г".as_bytes(), "г"),
+];
+
+const CYR_LABS: &[(&[u8], &str)] = &[
+    ("срб".as_bytes(), "CRP"), ("алт".as_bytes(), "ALT"), ("аст".as_bytes(), "AST"),
+    ("соэ".as_bytes(), "ESR"), ("глюкоза".as_bytes(), "Glu"), ("лейкоциты".as_bytes(), "WBC"),
+    ("креатинин".as_bytes(), "Cr"), ("гемоглобин".as_bytes(), "Hb"),
+    ("тромбоциты".as_bytes(), "PLT"),
+];
+
 /// Structured inventory of high-value clinical signals extracted from a document.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ClinicalSignals {
@@ -36,14 +50,34 @@ impl SignalPreservationReport {
     }
 }
 
-/// Extracts ICD-10 codes, dosages, vitals, and lab tokens from clinical text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VitalKind { Bp, SpO2, Hr, Temp }
+
+/// Extracts ICD-10 codes, dosages, vitals, and lab tokens from clinical text in a single pass.
 #[must_use]
 pub fn extract_clinical_signals(text: &str) -> ClinicalSignals {
     let mut signals = ClinicalSignals::default();
-    extract_icd10(text, &mut signals.icd10_codes);
-    extract_dosages(text, &mut signals.dosages);
-    extract_vitals(text, &mut signals.vitals);
-    extract_labs(text, &mut signals.lab_tokens);
+    let mut lower_buf = [0u8; STACK_LOWER_CAP];
+    let mut pending_num: Option<&str> = None;
+    let mut pending_vital: Option<VitalKind> = None;
+    let mut pending_lab: Option<&'static str> = None;
+
+    for tok in text.split(is_signal_delim).filter(|s| !s.is_empty()) {
+        extract_icd10_from_token(tok, &mut signals.icd10_codes);
+        pending_num = step_dosage(tok, pending_num, &mut lower_buf, &mut signals.dosages);
+        if let Some(kind) = pending_vital {
+            record_vital(kind, tok, &mut signals.vitals);
+        }
+        if tok.contains('=') {
+            pending_vital = None;
+            pending_lab = step_labs_split_eq(tok, pending_lab, &mut lower_buf, &mut signals.lab_tokens);
+        } else {
+            if let Some(canonical) = pending_lab {
+                record_lab(canonical, tok, &mut signals.lab_tokens);
+            }
+            (pending_vital, pending_lab) = classify_marker(tok, &mut lower_buf);
+        }
+    }
     signals
 }
 
@@ -53,22 +87,33 @@ pub fn verify_signal_preservation(original: &str, scrubbed: &str) -> SignalPrese
     let before = extract_clinical_signals(original);
     let after = extract_clinical_signals(scrubbed);
     SignalPreservationReport {
-        missing_icd10: diff_sorted(&before.icd10_codes, &after.icd10_codes),
-        missing_dosages: diff_sorted(&before.dosages, &after.dosages),
-        missing_vitals: diff_sorted(&before.vitals, &after.vitals),
-        missing_labs: diff_sorted(&before.lab_tokens, &after.lab_tokens),
+        missing_icd10: before.icd10_codes.difference(&after.icd10_codes).cloned().collect(),
+        missing_dosages: before.dosages.difference(&after.dosages).cloned().collect(),
+        missing_vitals: before.vitals.difference(&after.vitals).cloned().collect(),
+        missing_labs: before.lab_tokens.difference(&after.lab_tokens).cloned().collect(),
     }
 }
 
-fn diff_sorted(before: &BTreeSet<String>, after: &BTreeSet<String>) -> Vec<String> {
-    before.difference(after).cloned().collect()
+fn is_signal_delim(c: char) -> bool {
+    c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')' | ':' | '"')
 }
 
-fn extract_icd10(text: &str, out: &mut BTreeSet<String>) {
-    for raw in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '.')) {
-        let token = raw.trim_matches('.');
-        if is_valid_icd10(token) {
-            out.insert(token.to_string());
+fn extract_icd10_from_token(token: &str, out: &mut BTreeSet<String>) {
+    let bytes = token.as_bytes();
+    if bytes.len() < 3 || !bytes.iter().any(u8::is_ascii_uppercase) {
+        return;
+    }
+    let is_run = |b: u8| b.is_ascii_alphanumeric() || b == b'.';
+    let mut idx = 0usize;
+    while let Some(rest) = bytes.get(idx..) {
+        let Some(rel) = rest.iter().position(|&b| is_run(b)) else { break };
+        let start = idx + rel;
+        let run = bytes.get(start..).map_or(0, |s| s.iter().take_while(|&&b| is_run(b)).count());
+        idx = start + run;
+        if run >= 3 && let Some(cand) = token.get(start..idx).map(|s| s.trim_matches('.'))
+            && is_valid_icd10(cand) && !out.contains(cand)
+        {
+            out.insert(cand.to_owned());
         }
     }
 }
@@ -76,175 +121,218 @@ fn extract_icd10(text: &str, out: &mut BTreeSet<String>) {
 /// Checks strict ICD-10 syntax: `[A-Z][0-9]{2}(?:\.[0-9A-Z]{1,2})?`.
 #[must_use]
 pub fn is_valid_icd10(token: &str) -> bool {
-    let bytes = token.as_bytes();
-    if bytes.len() < 3 || bytes.len() > 6 {
-        return false;
-    }
-    let Some(&lead) = bytes.first() else {
-        return false;
-    };
-    if !lead.is_ascii_uppercase() {
-        return false;
-    }
-    let Some(&d1) = bytes.get(1) else {
-        return false;
-    };
-    let Some(&d2) = bytes.get(2) else {
-        return false;
-    };
-    if !d1.is_ascii_digit() || !d2.is_ascii_digit() {
-        return false;
-    }
-    if bytes.len() == 3 {
-        return true;
-    }
-    if bytes.get(3) != Some(&b'.') {
-        return false;
-    }
-    let suffix = bytes.get(4..).unwrap_or(&[]);
-    (1..=2).contains(&suffix.len()) && suffix.iter().all(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
-}
-
-const DOSAGE_UNITS: &[&str] = &[
-    "мкг", "мг", "мл", "ме", "ед", "г", "mcg", "mg", "ml", "iu",
-];
-
-fn extract_dosages(text: &str, out: &mut BTreeSet<String>) {
-    let tokens: Vec<&str> = text
-        .split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')' | ':' | '"'))
-        .filter(|s| !s.is_empty())
-        .collect();
-    for (idx, &tok) in tokens.iter().enumerate() {
-        if let Some((num, unit)) = split_num_unit(tok)
-            && is_dosage_unit(unit)
-        {
-            out.insert(format!("{num} {}", normalize_unit(unit)));
-            continue;
+    let [lead, d1, d2, rest @ ..] = token.as_bytes() else { return false };
+    let ok = |b: &u8| b.is_ascii_digit() || b.is_ascii_uppercase();
+    lead.is_ascii_uppercase() && d1.is_ascii_digit() && d2.is_ascii_digit()
+        && match rest {
+            [] => true,
+            [b'.', a] => ok(a),
+            [b'.', a, b] => ok(a) && ok(b),
+            _ => false,
         }
-        if is_plain_number(tok)
-            && let Some(&next) = tokens.get(idx + 1)
-            && is_dosage_unit(next)
-        {
-            out.insert(format!("{tok} {}", normalize_unit(next)));
-        }
+}
+
+fn step_dosage<'a>(
+    tok: &'a str,
+    pending_num: Option<&str>,
+    lower_buf: &mut [u8; STACK_LOWER_CAP],
+    out: &mut BTreeSet<String>,
+) -> Option<&'a str> {
+    if let Some(num) = pending_num && let Some(unit) = match_dosage_unit(tok, lower_buf) {
+        insert_if_new(out, [num, " ", unit, ""]);
     }
+    let first = tok.as_bytes().first()?;
+    if !(first.is_ascii_digit() || *first == b'.' || *first == b',') {
+        return None;
+    }
+    if let Some((num, unit)) = split_num_unit(tok) {
+        if let Some(norm) = match_dosage_unit(unit, lower_buf) {
+            insert_if_new(out, [num, " ", norm, ""]);
+        }
+        return None;
+    }
+    is_plain_number(tok).then_some(tok)
 }
 
-fn is_dosage_unit(unit: &str) -> bool {
-    let clean = unit.trim_matches('.').to_lowercase();
-    DOSAGE_UNITS.contains(&clean.as_str())
-}
-
-fn normalize_unit(unit: &str) -> String {
-    unit.trim_matches('.').to_lowercase()
-}
-
-fn extract_vitals(text: &str, out: &mut BTreeSet<String>) {
-    let tokens: Vec<&str> = text
-        .split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')' | ':' | '"'))
-        .filter(|s| !s.is_empty())
-        .collect();
-    for (idx, &tok) in tokens.iter().enumerate() {
-        let lower = tok.to_lowercase();
-        let Some(&next) = tokens.get(idx + 1) else {
-            continue;
-        };
-        if matches!(lower.as_str(), "ад" | "bp") && is_bp_pair(next) {
-            out.insert(format!("BP {next}"));
-        } else if lower == "spo2" && next.trim_end_matches('%').chars().all(|c| c.is_ascii_digit()) && !next.is_empty() {
-            out.insert(format!("SpO2 {}%", next.trim_end_matches('%')));
-        } else if matches!(lower.as_str(), "чсс" | "hr") && is_plain_number(next) {
-            out.insert(format!("HR {next}"));
-        } else if matches!(lower.as_str(), "t" | "т" | "temp") {
+fn record_vital(kind: VitalKind, next: &str, out: &mut BTreeSet<String>) {
+    match kind {
+        VitalKind::Bp if is_bp_pair(next) => insert_if_new(out, ["BP", " ", next, ""]),
+        VitalKind::SpO2 => {
+            let pct = next.trim_end_matches('%');
+            if !next.is_empty() && pct.bytes().all(|b| b.is_ascii_digit()) {
+                insert_if_new(out, ["SpO2", " ", pct, "%"]);
+            }
+        }
+        VitalKind::Hr if is_plain_number(next) => insert_if_new(out, ["HR", " ", next, ""]),
+        VitalKind::Temp => {
             let trimmed = next.trim_end_matches("°C").trim_end_matches("°С").trim_end_matches('C');
             if is_plain_number(trimmed) {
-                out.insert(format!("t {trimmed}"));
+                insert_if_new(out, ["t", " ", trimmed, ""]);
             }
         }
+        VitalKind::Bp | VitalKind::Hr => {}
     }
 }
 
-const LAB_NAMES: &[(&str, &str)] = &[
-    ("crp", "CRP"),
-    ("срб", "CRP"),
-    ("hb", "Hb"),
-    ("гемоглобин", "Hb"),
-    ("wbc", "WBC"),
-    ("лейкоциты", "WBC"),
-    ("plt", "PLT"),
-    ("тромбоциты", "PLT"),
-    ("cr", "Cr"),
-    ("креатинин", "Cr"),
-    ("alt", "ALT"),
-    ("алт", "ALT"),
-    ("ast", "AST"),
-    ("аст", "AST"),
-    ("соэ", "ESR"),
-    ("esr", "ESR"),
-    ("глюкоза", "Glu"),
-    ("glu", "Glu"),
-];
-
-fn extract_labs(text: &str, out: &mut BTreeSet<String>) {
-    let tokens: Vec<&str> = text
-        .split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')' | ':' | '=' | '"'))
-        .filter(|s| !s.is_empty())
-        .collect();
-    for (idx, &tok) in tokens.iter().enumerate() {
-        let lower = tok.to_lowercase();
-        let Some((_, canonical)) = LAB_NAMES.iter().find(|(k, _)| *k == lower) else {
-            continue;
-        };
-        if let Some(&next) = tokens.get(idx + 1) {
-            let stripped = next.trim_end_matches(['↑', '↓', 'N']);
-            if is_plain_number(stripped) {
-                out.insert(format!("{canonical} {stripped}"));
-            }
-        }
+fn record_lab(canonical: &str, next: &str, out: &mut BTreeSet<String>) {
+    let stripped = next.trim_end_matches(['↑', '↓', 'N']);
+    if is_plain_number(stripped) {
+        insert_if_new(out, [canonical, " ", stripped, ""]);
     }
+}
+
+fn step_labs_split_eq(
+    tok: &str,
+    mut pending_lab: Option<&'static str>,
+    lower_buf: &mut [u8; STACK_LOWER_CAP],
+    out: &mut BTreeSet<String>,
+) -> Option<&'static str> {
+    for sub in tok.split('=').filter(|s| !s.is_empty()) {
+        if let Some(canonical) = pending_lab {
+            record_lab(canonical, sub, out);
+        }
+        pending_lab = classify_marker(sub, lower_buf).1;
+    }
+    pending_lab
+}
+
+fn classify_marker(tok: &str, lower_buf: &mut [u8; STACK_LOWER_CAP]) -> (Option<VitalKind>, Option<&'static str>) {
+    let bytes = tok.as_bytes();
+    let Some(&first) = bytes.first() else { return (None, None) };
+    if first.is_ascii() {
+        if bytes.len() > 4 || !tok.is_ascii() {
+            return (None, None);
+        }
+        let mut ascii = [0u8; 4];
+        for (dst, &src) in ascii.iter_mut().zip(bytes) {
+            *dst = src.to_ascii_lowercase();
+        }
+        return ascii.get(..bytes.len()).map_or((None, None), match_ascii_marker);
+    }
+    if !matches!(first, 0xD0 | 0xD1) || !matches!(bytes.len(), 2 | 4 | 6 | 14 | 18 | 20) {
+        return (None, None);
+    }
+    if let Some(len) = fold_lower_stack(bytes, lower_buf) {
+        return lower_buf.get(..len).map_or((None, None), match_cyrillic_marker);
+    }
+    match_cyrillic_marker(tok.to_lowercase().as_bytes())
+}
+
+fn match_ascii_marker(folded: &[u8]) -> (Option<VitalKind>, Option<&'static str>) {
+    match folded {
+        b"t" | b"temp" => (Some(VitalKind::Temp), None),
+        b"bp" => (Some(VitalKind::Bp), None),  b"hr" => (Some(VitalKind::Hr), None),
+        b"spo2" => (Some(VitalKind::SpO2), None),
+        b"hb" => (None, Some("Hb")),   b"cr" => (None, Some("Cr")),
+        b"crp" => (None, Some("CRP")), b"wbc" => (None, Some("WBC")),
+        b"plt" => (None, Some("PLT")), b"alt" => (None, Some("ALT")),
+        b"ast" => (None, Some("AST")), b"esr" => (None, Some("ESR")),
+        b"glu" => (None, Some("Glu")), _ => (None, None),
+    }
+}
+
+fn match_cyrillic_marker(folded: &[u8]) -> (Option<VitalKind>, Option<&'static str>) {
+    match folded {
+        s if s == "т".as_bytes() => (Some(VitalKind::Temp), None),
+        s if s == "ад".as_bytes() => (Some(VitalKind::Bp), None),
+        s if s == "чсс".as_bytes() => (Some(VitalKind::Hr), None),
+        _ => (None, lookup_bytes(CYR_LABS, folded)),
+    }
+}
+
+fn match_dosage_unit(unit: &str, lower_buf: &mut [u8; STACK_LOWER_CAP]) -> Option<&'static str> {
+    let clean = unit.trim_matches('.');
+    let bytes = clean.as_bytes();
+    let &first = bytes.first()?;
+    if first.is_ascii() {
+        return match clean.len() {
+            2 if clean.eq_ignore_ascii_case("mg") => Some("mg"),
+            2 if clean.eq_ignore_ascii_case("ml") => Some("ml"),
+            2 if clean.eq_ignore_ascii_case("iu") => Some("iu"),
+            3 if clean.eq_ignore_ascii_case("mcg") => Some("mcg"),
+            _ => None,
+        };
+    }
+    if !matches!(first, 0xD0 | 0xD1) || !matches!(bytes.len(), 2 | 4 | 6) {
+        return None;
+    }
+    if let Some(len) = fold_lower_stack(bytes, lower_buf) {
+        return lower_buf.get(..len).and_then(|s| lookup_bytes(CYR_DOSAGE_UNITS, s));
+    }
+    lookup_bytes(CYR_DOSAGE_UNITS, clean.to_lowercase().as_bytes())
+}
+
+fn lookup_bytes(table: &[(&[u8], &'static str)], key: &[u8]) -> Option<&'static str> {
+    table.iter().find_map(|&(k, v)| (k == key).then_some(v))
+}
+
+fn fold_lower_stack(mut rem: &[u8], buf: &mut [u8; STACK_LOWER_CAP]) -> Option<usize> {
+    if rem.len() > buf.len() { return None; }
+    let mut len = 0usize;
+    while let Some((&b0, tail)) = rem.split_first() {
+        if b0.is_ascii() {
+            *buf.get_mut(len)? = b0.to_ascii_lowercase();
+            len += 1;
+            rem = tail;
+            continue;
+        }
+        let (&b1, rest) = tail.split_first()?;
+        let (lo0, lo1) = match (b0, b1) {
+            (0xD0, 0x90..=0x9F) => (0xD0, b1 + 0x20),
+            (0xD0, 0xA0..=0xAF) => (0xD1, b1 - 0x20),
+            (0xD0, 0x81) => (0xD1, 0x91),
+            (0xD0, 0xB0..=0xBF) => (0xD0, b1),
+            (0xD1, 0x80..=0x8F | 0x91) => (0xD1, b1),
+            _ => return None,
+        };
+        *buf.get_mut(len)? = lo0;
+        *buf.get_mut(len + 1)? = lo1;
+        len += 2;
+        rem = rest;
+    }
+    Some(len)
+}
+
+fn insert_if_new(out: &mut BTreeSet<String>, parts: [&str; 4]) {
+    let mut buf = [0u8; STACK_LOWER_CAP];
+    if let Some(s) = join_stack(&mut buf, parts) {
+        if !out.contains(s) { out.insert(s.to_owned()); }
+        return;
+    }
+    let [a, b, c, d] = parts;
+    out.insert(format!("{a}{b}{c}{d}"));
+}
+
+fn join_stack<'a>(buf: &'a mut [u8; STACK_LOWER_CAP], parts: [&str; 4]) -> Option<&'a str> {
+    let mut len = 0usize;
+    for part in parts {
+        let end = len.checked_add(part.len())?;
+        buf.get_mut(len..end)?.copy_from_slice(part.as_bytes());
+        len = end;
+    }
+    std::str::from_utf8(buf.get(..len)?).ok()
 }
 
 fn split_num_unit(token: &str) -> Option<(&str, &str)> {
-    let split = token
-        .char_indices()
-        .find(|(_, c)| !(c.is_ascii_digit() || *c == '.' || *c == ','))?
-        .0;
-    if split == 0 {
-        return None;
-    }
-    let num = token.get(..split)?;
-    let unit = token.get(split..)?;
-    if is_plain_number(num) && !unit.is_empty() {
-        Some((num, unit))
-    } else {
-        None
-    }
+    let split = token.bytes().position(|b| !(b.is_ascii_digit() || b == b'.' || b == b','))?;
+    if split == 0 { return None; }
+    let (num, unit) = (token.get(..split)?, token.get(split..)?);
+    (is_plain_number(num) && !unit.is_empty()).then_some((num, unit))
 }
 
 fn is_plain_number(s: &str) -> bool {
-    if s.is_empty() {
-        return false;
+    let (mut seen_sep, mut has_digit) = (false, false);
+    for b in s.bytes() {
+        if b.is_ascii_digit() { has_digit = true; }
+        else if (b == b'.' || b == b',') && !seen_sep { seen_sep = true; }
+        else { return false; }
     }
-    let mut seen_sep = false;
-    let mut digits = 0usize;
-    for ch in s.chars() {
-        if ch.is_ascii_digit() {
-            digits += 1;
-        } else if (ch == '.' || ch == ',') && !seen_sep {
-            seen_sep = true;
-        } else {
-            return false;
-        }
-    }
-    digits > 0
+    has_digit
 }
 
 fn is_bp_pair(s: &str) -> bool {
-    let Some((sys, dia)) = s.split_once('/') else {
-        return false;
-    };
-    !sys.is_empty()
-        && !dia.is_empty()
+    let Some((sys, dia)) = s.split_once('/') else { return false };
+    !sys.is_empty() && !dia.is_empty()
         && sys.bytes().all(|b| b.is_ascii_digit())
         && dia.bytes().all(|b| b.is_ascii_digit())
 }
