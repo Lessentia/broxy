@@ -6,7 +6,7 @@ mod raw;
 pub(super) mod recovery;
 mod stream;
 mod triage_schema;
-pub(super) use triage_schema::matches_observation;
+pub(super) use triage_schema::{matches_observation, validate_delivery_triage};
 mod utf8;
 mod witness;
 pub use keepalive::CaptureLease;
@@ -121,12 +121,18 @@ fn termination(status: ExitStatus) -> Result<(IpcTermination, u8), String> {
 }
 
 fn spawn_error(error: io::Error) -> Result<Output, String> {
-    let code = match error.kind() {
-        io::ErrorKind::NotFound => 127,
-        io::ErrorKind::PermissionDenied | io::ErrorKind::IsADirectory => 126,
-        // POSIX ENOEXEC on Linux and Darwin.
-        _ if error.raw_os_error() == Some(8) => 126,
-        _ => return Err(format!("spawn command: {error}")),
+    let kind = error.kind();
+    let code = if kind == io::ErrorKind::NotFound {
+        127
+    } else if matches!(
+        kind,
+        io::ErrorKind::PermissionDenied | io::ErrorKind::IsADirectory
+    ) || error.raw_os_error() == Some(8)
+    {
+        // POSIX ENOEXEC on Linux and Darwin maps to 126 alongside EACCES/EISDIR.
+        126
+    } else {
+        return Err(format!("spawn command: {error}"));
     };
     Ok(Output {
         text: format!("spawn command: {error}\n"),
@@ -291,8 +297,6 @@ pub fn run(
     rec.child_stop = child_stop;
     rec.termination = exit_info.map(|(term, _)| term);
     rec.child_code = exit_info.map(|(_, code)| code);
-    rec.output_mode = Some(mode);
-    rec.has_live_daemon = ep.is_some();
     finalize_outcome(
         outcome,
         ep,

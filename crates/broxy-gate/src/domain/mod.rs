@@ -1,6 +1,7 @@
 pub mod arena;
 pub mod cli;
 pub mod dag;
+pub mod job_budget;
 pub mod mutants;
 pub mod ratchet;
 pub mod report;

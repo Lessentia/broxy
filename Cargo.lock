@@ -185,6 +185,7 @@ version = "0.2.7"
 dependencies = [
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -201,6 +202,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "tokenizers",
  "toml",
 ]
@@ -259,6 +261,7 @@ dependencies = [
  "rustls-pki-types",
  "serde",
  "serde_json",
+ "tempfile",
  "webpki-roots 0.26.11",
  "zeroize",
 ]
