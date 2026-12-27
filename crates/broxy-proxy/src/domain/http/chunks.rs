@@ -1,4 +1,4 @@
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 use super::ProxyError;
 
@@ -153,16 +153,9 @@ impl ChunkedDecoder {
         self.read_pos = self.read_pos.saturating_add(n).min(self.buf.len());
         self.scan_pos = 0;
         if self.read_pos == self.buf.len() {
-            self.clear_buf();
-        }
-    }
-
-    fn clear_buf(&mut self) {
-        if !self.buf.is_empty() {
-            self.buf.as_mut_slice().zeroize();
             self.buf.clear();
+            self.read_pos = 0;
         }
-        self.read_pos = 0;
     }
 
     fn compact_if_needed(&mut self) {
@@ -170,15 +163,13 @@ impl ChunkedDecoder {
             return;
         }
         if self.read_pos >= self.buf.len() {
-            self.clear_buf();
+            self.buf.clear();
+            self.read_pos = 0;
             return;
         }
         let unread_len = self.buf.len().saturating_sub(self.read_pos);
         if self.read_pos >= COMPACT_THRESHOLD && self.read_pos >= unread_len {
             self.buf.copy_within(self.read_pos.., 0);
-            if let Some(tail) = self.buf.get_mut(unread_len..) {
-                tail.zeroize();
-            }
             self.buf.truncate(unread_len);
             self.read_pos = 0;
         }
@@ -206,12 +197,14 @@ fn bounded_line_end(
     limit: usize,
     scan_pos: &mut usize,
 ) -> Result<Option<usize>, ProxyError> {
-    let window_len = buf.len().min(limit.saturating_add(2));
-    let window = buf.get(..window_len).unwrap_or(buf);
+    let max_window = limit.saturating_add(2);
+    let window = if buf.len() > max_window {
+        buf.get(..max_window).unwrap_or(buf)
+    } else {
+        buf
+    };
     let search_from = scan_pos.saturating_sub(1).min(window.len());
-    let tail = window.get(search_from..).unwrap_or(&[]);
-    if let Some(rel) = tail.windows(2).position(|w| w == b"\r\n") {
-        let crlf = search_from.saturating_add(rel);
+    if let Some(crlf) = find_crlf(window, search_from) {
         *scan_pos = crlf;
         return Ok(Some(crlf));
     }
@@ -223,6 +216,20 @@ fn bounded_line_end(
     }
     *scan_pos = window.len();
     Ok(None)
+}
+
+fn find_crlf(window: &[u8], start: usize) -> Option<usize> {
+    let mut offset = start.saturating_add(1);
+    while let Some(rest) = window.get(offset..) {
+        let rel = rest.iter().position(|&b| b == b'\n')?;
+        let lf = offset.saturating_add(rel);
+        let cr = lf.saturating_sub(1);
+        if window.get(cr) == Some(&b'\r') {
+            return Some(cr);
+        }
+        offset = lf.saturating_add(1);
+    }
+    None
 }
 
 fn parse_chunk_size(line_bytes: &[u8]) -> Result<usize, ProxyError> {

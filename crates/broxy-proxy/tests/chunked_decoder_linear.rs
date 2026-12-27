@@ -1,3 +1,4 @@
+use std::io::{self, Read};
 use std::time::{Duration, Instant};
 
 use broxy_proxy::domain::http::encode_http_chunk;
@@ -116,7 +117,7 @@ fn decode_with_cadence(
 
 fn assert_matches_oracle_all_cadences(wire: &[u8], max_total_bytes: usize) {
     let expected = reference_decode_chunked(wire, max_total_bytes);
-    let cadences = [1usize, 7, 13, 64, wire.len().max(1)];
+    let cadences = [1usize, 7, 13, 31, 64, wire.len().max(1)];
     for step in cadences {
         let actual = decode_with_cadence(wire, max_total_bytes, step);
         match (&expected, &actual) {
@@ -181,6 +182,18 @@ fn valid_streams_match_oracle_across_cadences() {
     ];
 
     for &(wire, limit) in cases {
+        assert_matches_oracle_all_cadences(wire, limit);
+    }
+
+    let bare_lf_and_double_cr_cases: &[(&[u8], usize)] = &[
+        (b"\n5\r\nhello\r\n0\r\n\r\n", 64),
+        (b"5;a\nb\r\nhello\r\n0\r\n\r\n", 64),
+        (b"5;a\r\r\nhello\r\n0\r\n\r\n", 64),
+        (b"0\r\nX-Bare: a\nb\r\nX-Cr: c\r\r\n\r\n", 64),
+        (b"4\n", 64),
+    ];
+
+    for &(wire, limit) in bare_lf_and_double_cr_cases {
         assert_matches_oracle_all_cadences(wire, limit);
     }
 
@@ -337,4 +350,177 @@ fn one_mib_small_chunks_decodes_linearly_and_matches_oracle() {
     }
     assert!(dec.finish().is_ok());
     assert_eq!(interleaved_out, expected_payload);
+
+    // 4. 31-byte fragmented Read stream reusing a single read buffer (matching framing::consume).
+    let start_31 = Instant::now();
+    let decoded_31 = decode_from_reader(
+        FragmentedReader::new(&wire, 31),
+        TOTAL_BYTES,
+        31,
+    );
+    let elapsed_31 = start_31.elapsed();
+    assert_eq!(decoded_31, Ok(expected_payload));
+    assert!(
+        elapsed_31 < Duration::from_secs(2),
+        "31-byte fragmented 1 MiB chunked decode took too long: {elapsed_31:?}"
+    );
+}
+
+struct FragmentedReader<'a> {
+    data: &'a [u8],
+    pos: usize,
+    max_read: usize,
+}
+
+impl<'a> FragmentedReader<'a> {
+    fn new(data: &'a [u8], max_read: usize) -> Self {
+        Self {
+            data,
+            pos: 0,
+            max_read: max_read.max(1),
+        }
+    }
+}
+
+impl Read for FragmentedReader<'_> {
+    fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
+        let rest = self.data.get(self.pos..).unwrap_or(&[]);
+        if rest.is_empty() {
+            return Ok(0);
+        }
+        let take = rest.len().min(dst.len()).min(self.max_read);
+        if let (Some(src), Some(out)) = (rest.get(..take), dst.get_mut(..take)) {
+            out.copy_from_slice(src);
+            self.pos = self.pos.saturating_add(take);
+            Ok(take)
+        } else {
+            Ok(0)
+        }
+    }
+}
+
+/// Mirrors `framing::consume`'s streaming read loop with a single reused buffer and strict EOF check.
+fn decode_from_reader<R: Read>(
+    mut reader: R,
+    max_total_bytes: usize,
+    buf_size: usize,
+) -> Result<Vec<u8>, ProxyError> {
+    let mut decoder = ChunkedDecoder::new(max_total_bytes);
+    let mut read_buf = vec![0u8; buf_size.max(1)];
+    let mut out = Vec::new();
+    loop {
+        let count = reader
+            .read(&mut read_buf)
+            .map_err(|err| ProxyError::Io(err.to_string()))?;
+        if count == 0 {
+            decoder.finish()?;
+            return Ok(out);
+        }
+        let slice = read_buf.get(..count).unwrap_or(&[]);
+        decoder.push(slice)?;
+        loop {
+            match decoder.next_step()? {
+                ChunkStep::Complete => {
+                    decoder.finish()?;
+                    return Ok(out);
+                }
+                ChunkStep::Data(bytes) => out.extend_from_slice(&bytes),
+                ChunkStep::NeedMore => break,
+            }
+        }
+    }
+}
+
+#[test]
+fn streaming_read_eof_fails_closed_in_every_decoder_state() {
+    let full_wire: &[u8] = b"5;ext=1\r\nhello\r\n4\r\nTEST\r\n0\r\nX-A: 1\r\nX-B: 2\r\n\r\n";
+
+    // Named cutpoints explicitly targeting every ChunkState transition boundary.
+    let named_eof_cases: &[(&str, &[u8])] = &[
+        ("size_line_empty", b""),
+        ("size_line_partial_hex", b"5"),
+        ("size_line_partial_ext", b"5;ext=1"),
+        ("size_line_cr_without_lf", b"5;ext=1\r"),
+        ("data_zero_payload", b"5;ext=1\r\n"),
+        ("data_mid_chunk", b"5;ext=1\r\nhel"),
+        ("data_crlf_missing_both", b"5;ext=1\r\nhello"),
+        ("data_crlf_cr_without_lf", b"5;ext=1\r\nhello\r"),
+        ("second_size_line_partial", b"5;ext=1\r\nhello\r\n4\r"),
+        ("terminal_zero_without_crlf", b"5;ext=1\r\nhello\r\n4\r\nTEST\r\n0"),
+        ("terminal_zero_cr_without_lf", b"5;ext=1\r\nhello\r\n4\r\nTEST\r\n0\r"),
+        ("trailers_missing_final_crlf", b"5;ext=1\r\nhello\r\n4\r\nTEST\r\n0\r\n"),
+        ("trailers_mid_header", b"5;ext=1\r\nhello\r\n4\r\nTEST\r\n0\r\nX-A: 1"),
+        ("trailers_header_cr_only", b"5;ext=1\r\nhello\r\n4\r\nTEST\r\n0\r\nX-A: 1\r"),
+        ("trailers_after_header_no_end", b"5;ext=1\r\nhello\r\n4\r\nTEST\r\n0\r\nX-A: 1\r\n"),
+        ("trailers_final_cr_without_lf", b"5;ext=1\r\nhello\r\n4\r\nTEST\r\n0\r\nX-A: 1\r\n\r"),
+    ];
+
+    for &(label, truncated) in named_eof_cases {
+        for read_size in [1usize, 3, 31] {
+            let mut reader = FragmentedReader::new(truncated, read_size);
+            let mut decoder = ChunkedDecoder::new(1024);
+            let mut read_buf = vec![0u8; read_size];
+            let mut saw_complete = false;
+            loop {
+                let count = match reader.read(&mut read_buf) {
+                    Ok(n) => n,
+                    Err(err) => panic!("in-memory reader failed ({label}): {err}"),
+                };
+                if count == 0 {
+                    break;
+                }
+                let slice = read_buf.get(..count).unwrap_or(&[]);
+                assert!(
+                    decoder.push(slice).is_ok(),
+                    "valid prefix unexpectedly failed push ({label}, read_size={read_size})"
+                );
+                loop {
+                    match decoder.next_step() {
+                        Ok(ChunkStep::Data(_)) => {}
+                        Ok(ChunkStep::NeedMore) => break,
+                        Ok(ChunkStep::Complete) => {
+                            saw_complete = true;
+                            break;
+                        }
+                        Err(err) => panic!(
+                            "valid prefix unexpectedly failed step ({label}, read_size={read_size}): {err:?}"
+                        ),
+                    }
+                }
+            }
+            assert!(
+                !saw_complete,
+                "truncated stream falsely reported Complete ({label}, read_size={read_size})"
+            );
+            assert_eq!(
+                decoder.next_step(),
+                Ok(ChunkStep::NeedMore),
+                "EOF decoder must stay NeedMore before finish ({label}, read_size={read_size})"
+            );
+            assert!(
+                matches!(decoder.finish(), Err(ProxyError::InvalidHttp(_))),
+                "EOF must fail closed in finish() ({label}, read_size={read_size})"
+            );
+            // Repeated finish() stays fail-closed.
+            assert!(matches!(decoder.finish(), Err(ProxyError::InvalidHttp(_))));
+        }
+    }
+
+    // Exhaustive strict-prefix EOF sweep across every byte offset in full_wire.
+    for cut in 0..full_wire.len() {
+        let prefix = full_wire.get(..cut).unwrap_or(&[]);
+        for read_size in [1usize, 7, 31] {
+            let res = decode_from_reader(FragmentedReader::new(prefix, read_size), 1024, read_size);
+            assert!(
+                matches!(res, Err(ProxyError::InvalidHttp(_))),
+                "prefix cut={cut} read_size={read_size} must fail closed on EOF, got {res:?}"
+            );
+        }
+    }
+
+    // Complete stream succeeds identically at 1 B, 7 B, and 31 B reused-buffer reads.
+    for read_size in [1usize, 7, 31] {
+        let decoded = decode_from_reader(FragmentedReader::new(full_wire, read_size), 1024, read_size);
+        assert_eq!(decoded, Ok(b"helloTEST".to_vec()));
+    }
 }
