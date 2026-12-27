@@ -1,5 +1,9 @@
 //! A command negotiates its namespace before doing work. Every request uses that same namespace.
-use std::{fmt, path::{Path, PathBuf}};
+use std::{
+    fmt,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use broxy_proxy::{
     CaptureId, DaemonCapabilities, IpcRequest, IpcResponse, ProxyError, SessionBinding,
@@ -7,7 +11,7 @@ use broxy_proxy::{
 };
 use broxy_vault::SessionId;
 
-use super::session::{Access, Workspace};
+use super::session::{Access, CachedCaps, Workspace};
 use crate::domain::efficiency::FailureReason;
 
 #[derive(Debug)]
@@ -72,7 +76,8 @@ impl KeepaliveTarget {
 pub struct Endpoint {
     socket: PathBuf,
     route: Route,
-    caps: Option<DaemonCapabilities>,
+    cached_caps: Option<CachedCaps>,
+    caps_stale: AtomicBool,
 }
 
 pub fn socket_path(config: &str, explicit: Option<PathBuf>) -> PathBuf {
@@ -93,6 +98,10 @@ pub fn socket_path(config: &str, explicit: Option<PathBuf>) -> PathBuf {
 }
 
 impl Endpoint {
+    const fn new(socket: PathBuf, route: Route, cached_caps: Option<CachedCaps>) -> Self {
+        Self { socket, route, cached_caps, caps_stale: AtomicBool::new(false) }
+    }
+
     pub fn open(explicit: Option<PathBuf>) -> Result<Self, EndpointError> {
         Self::select("", explicit, Access::Read)
     }
@@ -113,10 +122,7 @@ impl Endpoint {
     fn select(config: &str, explicit: Option<PathBuf>, access: Access) -> Result<Self, EndpointError> {
         let binding = SessionBinding::from_env()
             .map_err(|e| EndpointError::new(FailureReason::IpcError, e.to_string()))?;
-        if explicit.is_none()
-            && config.is_empty()
-            && binding == SessionBinding::Legacy
-        {
+        if explicit.is_none() && config.is_empty() && binding == SessionBinding::Legacy {
             if let Some(ws) = Workspace::automatic()
                 .map_err(|e| EndpointError::new(FailureReason::IpcError, e.to_string()))?
             {
@@ -129,13 +135,12 @@ impl Endpoint {
                     };
                     EndpointError::new(reason, format!("workspace session: {msg}"))
                 })?;
-                let (lease, caps) = leased.unzip();
-                let socket = ws.socket();
-                return Ok(Self { socket, route: Route::Workspace(lease), caps });
+                let (lease, cached_caps) = leased.unzip();
+                return Ok(Self::new(ws.socket(), Route::Workspace(lease), cached_caps));
             }
             // Agent output must not silently enter a machine-wide legacy namespace.
             if crate::shell::io::agent_mode() {
-                return Ok(Self { socket: PathBuf::new(), route: Route::Offline, caps: None });
+                return Ok(Self::new(PathBuf::new(), Route::Offline, None));
             }
         }
         let socket = socket_path(config, explicit);
@@ -145,36 +150,48 @@ impl Endpoint {
             Access::Read | Access::Scan => binding.negotiate(&socket),
         }
         .map_err(classify_negotiation_error)?;
-        let caps = if !fetch_caps {
-            None
+        let cached_caps = if fetch_caps
+            && (matches!(scope, SessionScope::Scoped(_)) || socket.try_exists().unwrap_or(false))
+        {
+            CachedCaps::probe(&socket)
         } else {
-            match &scope {
-                SessionScope::Scoped(_) => send_ipc_capabilities(&socket).ok(),
-                SessionScope::DefaultLegacy => {
-                    if socket.try_exists().unwrap_or(false) {
-                        send_ipc_capabilities(&socket).ok()
-                    } else {
-                        None
-                    }
-                }
-            }
+            None
         };
-        Ok(Self { socket, route: Route::Manual(scope), caps })
+        Ok(Self::new(socket, Route::Manual(scope), cached_caps))
+    }
+
+    fn invalidate_caps(&self) {
+        self.caps_stale.store(true, Ordering::Release);
+    }
+
+    fn valid_caps(&self) -> Option<&DaemonCapabilities> {
+        if self.caps_stale.load(Ordering::Acquire) {
+            return None;
+        }
+        let cached = self.cached_caps.as_ref()?;
+        if cached.matches_socket(&self.socket) {
+            Some(cached.caps())
+        } else {
+            self.invalidate_caps();
+            None
+        }
     }
 
     pub fn require_reports(&self) -> Result<(), EndpointError> {
-        // Automatic sessions already checked the capability when acquiring the lease.
-        if matches!(self.route, Route::Manual(_)) {
-            let caps = match &self.caps {
-                Some(caps) => caps.clone(),
-                None => send_ipc_capabilities(&self.socket).map_err(classify_negotiation_error)?,
-            };
-            if !caps.supports_reports() {
-                return Err(EndpointError::new(
-                    FailureReason::UnsupportedDaemon,
-                    "diagnostics require a matching Broxy daemon",
-                ));
-            }
+        if matches!(self.route, Route::Offline | Route::Workspace(None)) {
+            return Ok(());
+        }
+        let supported = match self.valid_caps() {
+            Some(caps) => caps.supports_reports(),
+            None => send_ipc_capabilities(&self.socket)
+                .map_err(classify_negotiation_error)?
+                .supports_reports(),
+        };
+        if !supported {
+            return Err(EndpointError::new(
+                FailureReason::UnsupportedDaemon,
+                "diagnostics require a matching Broxy daemon",
+            ));
         }
         Ok(())
     }
@@ -196,41 +213,36 @@ impl Endpoint {
     }
 
     pub fn supports_vault_check(&self) -> bool {
-        if let Some(caps) = &self.caps {
+        if let Some(caps) = self.valid_caps() {
             return caps.capabilities.iter().any(|c| c == "vault_check.v1");
         }
-        let Ok(true) = self.online() else {
-            return false;
-        };
-        send_ipc_capabilities(&self.socket)
-            .is_ok_and(|caps| caps.capabilities.iter().any(|c| c == "vault_check.v1"))
+        matches!(self.online(), Ok(true))
+            && send_ipc_capabilities(&self.socket)
+                .is_ok_and(|caps| caps.capabilities.iter().any(|c| c == "vault_check.v1"))
     }
 
     pub fn supports_capture_window(&self) -> bool {
-        self.caps
-            .as_ref()
-            .is_some_and(DaemonCapabilities::supports_capture_window)
+        if let Some(caps) = self.valid_caps() {
+            return caps.supports_capture_window();
+        }
+        self.cached_caps.is_some()
+            && matches!(self.online(), Ok(true))
+            && send_ipc_capabilities(&self.socket).is_ok_and(|caps| caps.supports_capture_window())
     }
 
     pub fn supports_log_grep_notice(&self) -> Result<bool, EndpointError> {
-        if let Some(caps) = &self.caps {
+        if let Some(caps) = self.valid_caps() {
             return Ok(caps.supports_log_grep_notice());
         }
         match &self.route {
-            Route::Offline => Err(EndpointError::new(
-                FailureReason::IpcError, "offline agent needs a Git worktree or explicit session",
-            )),
-            Route::Workspace(None) => Err(EndpointError::new(
-                FailureReason::IpcError, "no active workspace session; run or scan again to create fresh references",
-            )),
-            Route::Workspace(Some(_))
-            | Route::Manual(SessionScope::DefaultLegacy | SessionScope::Scoped(_)) => {
-                match send_ipc_capabilities(&self.socket) {
-                    Ok(caps) => Ok(caps.supports_log_grep_notice()),
-                    Err(ProxyError::IpcProtocol(_)) => Ok(false),
-                    Err(err) => Err(classify_transport_error(err)),
-                }
-            }
+            Route::Offline => return Err(offline_agent_error()),
+            Route::Workspace(None) => return Err(no_workspace_error()),
+            Route::Workspace(Some(_)) | Route::Manual(_) => {}
+        }
+        match send_ipc_capabilities(&self.socket) {
+            Ok(caps) => Ok(caps.supports_log_grep_notice()),
+            Err(ProxyError::IpcProtocol(_)) => Ok(false),
+            Err(err) => Err(classify_transport_error(err)),
         }
     }
 
@@ -248,18 +260,8 @@ impl Endpoint {
 
     pub fn request(&self, req: &IpcRequest) -> Result<IpcResponse, EndpointError> {
         let response = match &self.route {
-            Route::Offline => {
-                return Err(EndpointError::new(
-                    FailureReason::IpcError,
-                    "offline agent needs a Git worktree or explicit session",
-                ));
-            }
-            Route::Workspace(None) => {
-                return Err(EndpointError::new(
-                    FailureReason::IpcError,
-                    "no active workspace session; run or scan again to create fresh references",
-                ));
-            }
+            Route::Offline => return Err(offline_agent_error()),
+            Route::Workspace(None) => return Err(no_workspace_error()),
             Route::Workspace(Some(_)) | Route::Manual(SessionScope::DefaultLegacy) => {
                 send_ipc_request(&self.socket, req)
             }
@@ -267,37 +269,46 @@ impl Endpoint {
                 send_scoped_ipc_request(&self.socket, id, req)
             }
         };
-        let reply = response.map_err(classify_transport_error)?;
+        let reply = response.map_err(|err| {
+            self.invalidate_caps();
+            classify_transport_error(err)
+        })?;
         if let IpcResponse::Error { message, code } = reply {
-            Err(EndpointError::new(
-                FailureReason::from_ipc_code(code),
-                message,
-            ))
+            Err(EndpointError::new(FailureReason::from_ipc_code(code), message))
         } else {
             Ok(reply)
         }
     }
 
     pub fn text(&self, req: &IpcRequest) -> Result<String, EndpointError> {
-        if let IpcResponse::Text { text } = self.request(req)? {
-            Ok(text)
-        } else {
-            Err(EndpointError::new(
-                FailureReason::IpcError,
-                "expected text from daemon",
-            ))
-        }
+        let IpcResponse::Text { text } = self.request(req)? else {
+            return Err(EndpointError::new(FailureReason::IpcError, "expected text from daemon"));
+        };
+        Ok(text)
     }
 
     pub fn resolve(&self, handle: &broxy_vault::RefHandle) -> Result<String, EndpointError> {
         if handle.is_tainted() || handle.kind() == broxy_vault::RefKind::Log {
             return Err(EndpointError::new(
-                FailureReason::PolicyBlocked,
-                "only clean precision handles may be resolved",
+                FailureReason::PolicyBlocked, "only clean precision handles may be resolved",
             ));
         }
         self.text(&IpcRequest::ResolveCleanHandle { handle: handle.as_str().into() })
     }
+}
+
+fn offline_agent_error() -> EndpointError {
+    EndpointError::new(
+        FailureReason::IpcError,
+        "offline agent needs a Git worktree or explicit session",
+    )
+}
+
+fn no_workspace_error() -> EndpointError {
+    EndpointError::new(
+        FailureReason::IpcError,
+        "no active workspace session; run or scan again to create fresh references",
+    )
 }
 
 fn classify_negotiation_error(error: ProxyError) -> EndpointError {
@@ -305,16 +316,10 @@ fn classify_negotiation_error(error: ProxyError) -> EndpointError {
         ProxyError::IpcProtocol(msg) if msg.contains("advertise") && msg.contains("support") => {
             FailureReason::UnsupportedDaemon
         }
-        ProxyError::IpcProtocol(_)
-        | ProxyError::Io(_)
-        | ProxyError::ActorClosed
-        | ProxyError::InvalidHttp(_)
-        | ProxyError::InvalidUpstream(_)
-        | ProxyError::BodyTooLarge { .. }
-        | ProxyError::Scanner(_)
-        | ProxyError::Vault(_)
-        | ProxyError::ResidualPii
-        | ProxyError::ServiceUnavailable(_) => FailureReason::IpcError,
+        ProxyError::IpcProtocol(_) | ProxyError::Io(_) | ProxyError::ActorClosed
+        | ProxyError::InvalidHttp(_) | ProxyError::InvalidUpstream(_)
+        | ProxyError::BodyTooLarge { .. } | ProxyError::Scanner(_) | ProxyError::Vault(_)
+        | ProxyError::ResidualPii | ProxyError::ServiceUnavailable(_) => FailureReason::IpcError,
     };
     EndpointError::new(reason, error.to_string())
 }
@@ -329,11 +334,10 @@ fn classify_transport_error(error: ProxyError) -> EndpointError {
         ProxyError::ResidualPii | ProxyError::Scanner(_) | ProxyError::Vault(_) => {
             FailureReason::RedactionError
         }
-        ProxyError::Io(_)
-        | ProxyError::ActorClosed
-        | ProxyError::IpcProtocol(_)
-        | ProxyError::InvalidUpstream(_)
-        | ProxyError::ServiceUnavailable(_) => FailureReason::IpcError,
+        ProxyError::Io(_) | ProxyError::ActorClosed | ProxyError::IpcProtocol(_)
+        | ProxyError::InvalidUpstream(_) | ProxyError::ServiceUnavailable(_) => {
+            FailureReason::IpcError
+        }
     };
     EndpointError::new(reason, error.to_string())
 }

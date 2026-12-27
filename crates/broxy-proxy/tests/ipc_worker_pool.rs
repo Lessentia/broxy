@@ -252,3 +252,130 @@ fn shutdown_is_immediate_with_idle_workers_and_stalled_client() -> TestResult {
     assert!(wait_for_worker_count(0, Duration::from_secs(2)));
     Ok(())
 }
+
+#[test]
+fn concurrent_mixed_load_with_abrupt_client_eof_recovers_and_drops_cleanly() -> TestResult {
+    use std::io::Write;
+    let _serial = SerialGuard::acquire();
+    assert!(wait_for_worker_count(0, Duration::from_secs(2)));
+    let daemon = SessionDaemon::spawn(
+        VaultConfig::default(),
+        ScanPolicy::default(),
+        AntiSpinConfig::default(),
+    )?;
+    let runtime = RuntimeDir::new()?;
+    let socket = runtime.socket();
+    let server = IpcServer::bind(socket.clone(), daemon.client())?;
+
+    let valid_ok = AtomicUsize::new(0);
+    let aborted_ok = AtomicUsize::new(0);
+    thread::scope(|scope| {
+        for worker_idx in 0..8usize {
+            let sock_ref = &socket;
+            let valid_ref = &valid_ok;
+            let aborted_ref = &aborted_ok;
+            scope.spawn(move || {
+                for step in 0..24usize {
+                    match (worker_idx + step) % 4 {
+                        // Immediate EOF before sending any bytes.
+                        0 => {
+                            if let Ok(stream) = UnixStream::connect(sock_ref) {
+                                drop(stream);
+                                aborted_ref.fetch_add(1, Ordering::Relaxed);
+                            }
+                        }
+                        // Partial unterminated JSON line followed by abrupt EOF.
+                        2 => {
+                            if let Ok(mut stream) = UnixStream::connect(sock_ref) {
+                                let _wrote = stream.write_all(b"{\"op\":\"stats\"");
+                                drop(stream);
+                                aborted_ref.fetch_add(1, Ordering::Relaxed);
+                            }
+                        }
+                        // Valid capabilities or stats roundtrip.
+                        1 => {
+                            if send_ipc_capabilities(sock_ref)
+                                .is_ok_and(|caps| caps.protocol_version == 2)
+                            {
+                                valid_ref.fetch_add(1, Ordering::Relaxed);
+                            }
+                        }
+                        _ => {
+                            if matches!(
+                                send_ipc_request(sock_ref, &IpcRequest::Stats),
+                                Ok(IpcResponse::Stats { .. })
+                            ) {
+                                valid_ref.fetch_add(1, Ordering::Relaxed);
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    });
+
+    assert_eq!(aborted_ok.load(Ordering::Relaxed), 96);
+    assert_eq!(valid_ok.load(Ordering::Relaxed), 96);
+    if let Some(tids) = ipc_worker_tids() {
+        assert!(
+            (1..=32).contains(&tids.len()),
+            "worker count must stay bounded by MAX_IPC_WORKERS (32), got {}",
+            tids.len()
+        );
+    }
+
+    // Pool remains healthy after abrupt EOF storm.
+    assert!(matches!(
+        send_ipc_request(&socket, &IpcRequest::Stats)?,
+        IpcResponse::Stats { .. }
+    ));
+
+    let started = Instant::now();
+    drop(server);
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "IpcServer::drop blocked for {elapsed:?} after concurrent abrupt-EOF load"
+    );
+    assert!(!socket.exists());
+    assert!(wait_for_worker_count(0, Duration::from_secs(2)));
+    Ok(())
+}
+
+#[test]
+fn rapid_restart_on_same_socket_path_serves_cleanly_without_worker_leak() -> TestResult {
+    let _serial = SerialGuard::acquire();
+    assert!(wait_for_worker_count(0, Duration::from_secs(2)));
+    let daemon = SessionDaemon::spawn(
+        VaultConfig::default(),
+        ScanPolicy::default(),
+        AntiSpinConfig::default(),
+    )?;
+    let runtime = RuntimeDir::new()?;
+    let socket = runtime.socket();
+
+    for _ in 0..3 {
+        let server = IpcServer::bind(socket.clone(), daemon.client())?;
+        thread::scope(|scope| {
+            for idx in 0..4usize {
+                let sock_ref = &socket;
+                scope.spawn(move || {
+                    for _ in 0..4 {
+                        if idx % 2 == 0 {
+                            let _drop = UnixStream::connect(sock_ref);
+                        } else {
+                            let reply = send_ipc_request(sock_ref, &IpcRequest::Stats);
+                            assert!(matches!(reply, Ok(IpcResponse::Stats { .. })));
+                        }
+                    }
+                });
+            }
+        });
+        let started = Instant::now();
+        drop(server);
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(!socket.exists());
+        assert!(wait_for_worker_count(0, Duration::from_secs(2)));
+    }
+    Ok(())
+}

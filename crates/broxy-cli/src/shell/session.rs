@@ -16,6 +16,36 @@ use std::{
     time::{Duration, Instant},
 };
 
+type SocketId = (u64, u64, i64, i64);
+
+pub(super) struct CachedCaps {
+    socket_id: SocketId,
+    caps: DaemonCapabilities,
+}
+
+impl CachedCaps {
+    pub(super) fn probe(socket: &Path) -> Option<Self> {
+        let socket_id = socket_inode(socket)?;
+        let caps = broxy_proxy::send_ipc_capabilities(socket).ok()?;
+        (socket_inode(socket) == Some(socket_id)).then_some(Self { socket_id, caps })
+    }
+
+    pub(super) fn matches_socket(&self, socket: &Path) -> bool {
+        socket_inode(socket) == Some(self.socket_id)
+    }
+
+    pub(super) const fn caps(&self) -> &DaemonCapabilities {
+        &self.caps
+    }
+}
+
+fn socket_inode(socket: &Path) -> Option<SocketId> {
+    let meta = fs::symlink_metadata(socket).ok()?;
+    meta.file_type()
+        .is_socket()
+        .then_some((meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()))
+}
+
 pub(super) enum Access {
     Read,
     Scan,
@@ -104,27 +134,36 @@ impl Workspace {
         Ok(dir)
     }
 
-    fn ready(&self) -> Outcome<Option<DaemonCapabilities>> {
-        let socket = self.socket();
-        match fs::symlink_metadata(&socket) {
+    fn socket_identity(&self, socket: &Path) -> Outcome<Option<SocketId>> {
+        match fs::symlink_metadata(socket) {
             Ok(m)
                 if m.file_type().is_socket()
                     && m.uid() == self.uid
                     && m.mode() & 0o777 == 0o600 =>
-            {}
-            Ok(_) => return Err("expected a private session socket".into()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(e.into()),
+            {
+                Ok(Some((m.dev(), m.ino(), m.ctime(), m.ctime_nsec())))
+            }
+            Ok(_) => Err("expected a private session socket".into()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
         }
+    }
+
+    fn ready(&self) -> Outcome<Option<CachedCaps>> {
+        let socket = self.socket();
+        let Some(socket_id) = self.socket_identity(&socket)? else { return Ok(None) };
         let Some(caps) = probe(&socket)? else { return Ok(None) };
+        if self.socket_identity(&socket)? != Some(socket_id) {
+            return Ok(None);
+        }
         if caps.protocol_version != runner::PROTOCOL || !caps.supports_reports() {
             return Err("incompatible workspace session".into());
         }
-        Ok(Some(caps))
+        Ok(Some(CachedCaps { socket_id, caps }))
     }
 
     /// Inspection never creates a directory or starts a replacement.
-    pub(super) fn lease(&self, access: Access) -> Outcome<Option<(File, DaemonCapabilities)>> {
+    pub(super) fn lease(&self, access: Access) -> Outcome<Option<(File, CachedCaps)>> {
         let config = match access {
             Access::Read => {
                 if !self.dir.try_exists()? { return Ok(None); }
@@ -138,7 +177,7 @@ impl Workspace {
         let dir = self.directory()?;
         let mut child: Option<Child> = None;
         let caps = wait_for(|| dir.try_lock_shared(), || {
-            if let Some(caps) = self.ready()? { return Ok(Some(caps)); }
+            if let Some(ready) = self.ready()? { return Ok(Some(ready)); }
             dir.unlock()?;
             if let Some(process) = &mut child {
                 if let Some(status) = process.try_wait()? {
@@ -267,77 +306,5 @@ fn start(config: Option<&Path>) -> Outcome<Child> {
     Ok(cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?)
 }
 
-#[test]
-fn session_drops_call_metadata() {
-    let mut child = Command::new("broxy");
-    child
-        .env("BROXY_FEEDBACK", "1")
-        .env("BROXY_EFFICIENCY", "1")
-        .env("BROXY_EFFICIENCY_ACTION", "check")
-        .env("BROXY_EFFICIENCY_PURPOSE", "verify")
-        .env("BROXY_EFFICIENCY_REASON", "planned")
-        .env("BROXY_EFFICIENCY_SWITCH", "to_raw");
-    session_environment(&mut child);
-    assert!(child.get_envs().all(|(name, _)| {
-        name != "BROXY_FEEDBACK" && !name.as_encoded_bytes().starts_with(b"BROXY_EFFICIENCY")
-    }));
-}
-
-#[test]
-fn workspace_endpoint_reuses_lease_capabilities() -> Outcome {
-    use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::{fs::PermissionsExt, net::UnixListener};
-    use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
-    const CHILD: &str = "BROXY_TEST_WS_CAPS_CHILD";
-    if env::var_os(CHILD).is_none() {
-        let base = env::temp_dir();
-        let parent = if base.is_absolute() && base.as_os_str().len() <= 36 { base } else { PathBuf::from("/tmp") };
-        let tmp = tempfile::tempdir_in(parent)?;
-        let (repo, rt) = (tmp.path().join("repo"), tmp.path().join("rt"));
-        fs::create_dir_all(repo.join(".git"))?;
-        fs::create_dir(&rt)?;
-        fs::set_permissions(&rt, fs::Permissions::from_mode(0o700))?;
-        let out = Command::new(env::current_exe()?)
-            .args(["--exact", "shell::session::workspace_endpoint_reuses_lease_capabilities"])
-            .current_dir(&repo).env_clear().env("XDG_RUNTIME_DIR", &rt).env(CHILD, "1")
-            .output()?;
-        assert!(
-            out.status.success(),
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr),
-        );
-        return Ok(());
-    }
-    let ws = Workspace::automatic()?.ok_or("expected workspace")?;
-    let _dir = ws.directory()?;
-    let sock = ws.socket();
-    let listener = UnixListener::bind(&sock)?;
-    fs::set_permissions(&sock, fs::Permissions::from_mode(0o600))?;
-    let policy = DaemonCapabilities::REPORT_POLICY;
-    let caps_json = format!(r#"{{"protocol_version":2,"server_version":"0.2.7","capabilities":["present.v1","diagnose.v2","{policy}","vault_check.v1","capture_window.v1","log_grep_notice.v1"],"session_isolation":true,"mitm_supported":true,"tool_guard_supported":true,"command_ingest_supported":true}}"#);
-    let calls = Arc::new(AtomicUsize::new(0));
-    let calls_srv = Arc::clone(&calls);
-    let server = thread::spawn(move || {
-        for _ in 0..2 {
-            let Ok((mut stream, _)) = listener.accept() else { break };
-            let mut line = String::new();
-            let _read = BufReader::new(&stream).read_line(&mut line);
-            assert!(line.contains("capabilities"));
-            calls_srv.fetch_add(1, Ordering::SeqCst);
-            let _wrote = writeln!(stream, "{caps_json}");
-        }
-    });
-    let ep_open = super::endpoint::Endpoint::open(None).map_err(String::from)?;
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
-    let ep_run = super::endpoint::Endpoint::for_run("", None, None).map_err(String::from)?;
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
-    assert!(server.join().is_ok());
-    for ep in [&ep_open, &ep_run] {
-        assert!(ep.online().map_err(String::from)?);
-        assert!(ep.supports_vault_check() && ep.supports_capture_window());
-        assert!(ep.supports_log_grep_notice().map_err(String::from)?);
-        ep.require_reports().map_err(String::from)?;
-    }
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
-    Ok(())
-}
+#[cfg(test)]
+mod tests;

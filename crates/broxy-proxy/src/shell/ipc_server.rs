@@ -227,13 +227,18 @@ impl WorkerPool {
         }
     }
 
-    fn try_reuse(&self, mut stream: UnixStream) -> Option<UnixStream> {
-        for slot in &self.slots {
+    fn try_reuse(&mut self, mut stream: UnixStream) -> Option<UnixStream> {
+        let mut idx = 0;
+        while idx < self.slots.len() {
+            let Some(slot) = self.slots.get(idx) else {
+                break;
+            };
             if slot
                 .busy
                 .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
                 .is_err()
             {
+                idx += 1;
                 continue;
             }
             match slot.tx.try_send(stream) {
@@ -241,8 +246,10 @@ impl WorkerPool {
                 Err(TrySendError::Full(returned)) => {
                     slot.busy.store(false, Ordering::Release);
                     stream = returned;
+                    idx += 1;
                 }
                 Err(TrySendError::Disconnected(returned)) => {
+                    let _removed = self.slots.swap_remove(idx);
                     stream = returned;
                 }
             }
@@ -295,7 +302,7 @@ fn accept_loop(
     let wake_fd = wake_rx.as_raw_fd();
     let mut pool = WorkerPool::new();
 
-    while !stop.load(Ordering::Relaxed) {
+    while !stop.load(Ordering::Acquire) {
         match wait_for_listener_or_wake(listener_fd, wake_fd) {
             PollOutcome::WakeShutdown => break,
             PollOutcome::Retry => continue,
@@ -313,7 +320,7 @@ fn drain_pending_accepts(
     stop: &Arc<AtomicBool>,
     pool: &mut WorkerPool,
 ) {
-    while !stop.load(Ordering::Relaxed) {
+    while !stop.load(Ordering::Acquire) {
         match listener.accept() {
             Ok((stream, _addr)) => {
                 let _blocking = stream.set_nonblocking(false);
