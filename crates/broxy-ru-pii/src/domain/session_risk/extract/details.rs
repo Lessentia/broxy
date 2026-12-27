@@ -329,9 +329,7 @@ fn find_financial_deal(folded: &str) -> Option<&'static str> {
     let public_len = PUBLIC_COMMERCIAL_PHRASES.len();
     let mut best_deal: Option<usize> = None;
     for mat in iter {
-        let Some(deal_idx) = mat.pattern().as_usize().checked_sub(public_len) else {
-            return None;
-        };
+        let deal_idx = mat.pattern().as_usize().checked_sub(public_len)?;
         best_deal = Some(best_deal.map_or(deal_idx, |prev| prev.min(deal_idx)));
     }
     best_deal.and_then(|idx| FINANCIAL_DEAL_PHRASES.get(idx).copied())
