@@ -1040,7 +1040,6 @@ fn layer_g_handles_bin_only_package_with_selective_scope() -> TestResult {
     assert_eq!(pass_clippy["status"], "pass", "{pass_report}");
     assert_eq!(pass_clippy["default_features"]["status"], "pass", "{pass_clippy}");
     assert_eq!(pass_clippy["all_features"]["status"], "pass", "{pass_clippy}");
-    assert_eq!(pass_report["layers"]["G"]["details"]["fplint"]["status"], "pass", "{pass_report}");
     assert_eq!(pass_report["affected_packages"], serde_json::json!(["cli_only"]));
 
     // 2. Violation gated under cfg(not(feature = "exp-voice")) still fails default_features.

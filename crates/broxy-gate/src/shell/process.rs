@@ -50,6 +50,15 @@ pub fn detect_mold(mode: LinkerMode) -> Result<Option<&'static str>> {
         }
     }
 }
+const ENCODED_SEP: char = '\x1f';
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum RustflagsEnv {
+    Encoded(String),
+    Plain(String),
+    Unset,
+}
+
 fn fuse_ld_value(token: &str) -> Option<&str> {
     token
         .strip_prefix("link-arg=-fuse-ld=")
@@ -63,8 +72,7 @@ fn linker_value(token: &str) -> Option<&str> {
         .or_else(|| token.strip_prefix("-Clinker="))
 }
 
-fn strip_fuse_ld_tokens(existing: &str) -> Vec<&str> {
-    let tokens: Vec<&str> = existing.split_whitespace().collect();
+fn strip_fuse_ld_tokens<'a>(tokens: &[&'a str]) -> Vec<&'a str> {
     let mut kept = Vec::with_capacity(tokens.len());
     let mut idx = 0usize;
     while let Some(&token) = tokens.get(idx) {
@@ -87,59 +95,97 @@ fn strip_fuse_ld_tokens(existing: &str) -> Vec<&str> {
     kept
 }
 
-fn merge_rustflags_value(existing: &str, extra: Option<&str>) -> Option<String> {
-    let Some(flag) = extra else {
-        return (!existing.trim().is_empty()).then(|| existing.to_owned());
-    };
-    let kept = strip_fuse_ld_tokens(existing);
-    if kept.is_empty() {
-        Some(flag.to_owned())
-    } else {
-        Some(format!("{} {flag}", kept.join(" ")))
-    }
-}
-
-pub fn merged_rustflags(extra: Option<&str>) -> Option<String> {
-    let existing = env::var_os("RUSTFLAGS")
-        .and_then(|val| val.into_string().ok())
+fn resolve_rustflags_env(
+    encoded: Option<&str>,
+    plain: Option<&str>,
+    extra: Option<&str>,
+) -> RustflagsEnv {
+    let extra_tokens: Vec<&str> = extra
+        .map(|flag| flag.split_whitespace().collect())
         .unwrap_or_default();
-    merge_rustflags_value(&existing, extra)
+    if let Some(raw) = encoded {
+        if extra_tokens.is_empty() {
+            return RustflagsEnv::Encoded(raw.to_owned());
+        }
+        let existing: Vec<&str> = if raw.is_empty() {
+            Vec::new()
+        } else {
+            raw.split(ENCODED_SEP).collect()
+        };
+        let mut kept = strip_fuse_ld_tokens(&existing);
+        kept.extend(extra_tokens);
+        return RustflagsEnv::Encoded(kept.join(&ENCODED_SEP.to_string()));
+    }
+    let raw = plain.unwrap_or_default();
+    if extra_tokens.is_empty() {
+        return if raw.trim().is_empty() {
+            RustflagsEnv::Unset
+        } else {
+            RustflagsEnv::Plain(raw.to_owned())
+        };
+    }
+    let existing: Vec<&str> = raw.split_whitespace().collect();
+    let mut kept = strip_fuse_ld_tokens(&existing);
+    kept.extend(extra_tokens);
+    RustflagsEnv::Plain(kept.join(" "))
 }
 
-fn linker_name_from_flags(flags: Option<&str>) -> &'static str {
-    let Some(raw) = flags else {
-        return "default";
-    };
-    let tokens: Vec<&str> = raw.split_whitespace().collect();
-    let mut selected: Option<&str> = None;
+fn current_rustflags(extra: Option<&str>) -> RustflagsEnv {
+    let encoded = env::var_os("CARGO_ENCODED_RUSTFLAGS").and_then(|v| v.into_string().ok());
+    let plain = env::var_os("RUSTFLAGS").and_then(|v| v.into_string().ok());
+    resolve_rustflags_env(encoded.as_deref(), plain.as_deref(), extra)
+}
+
+fn basename(val: &str) -> Option<&str> {
+    Path::new(val).file_name().and_then(std::ffi::OsStr::to_str)
+}
+
+fn linker_name_from_tokens(tokens: &[&str]) -> &'static str {
+    let (mut fuse_ld, mut direct) = (None, None);
     let mut idx = 0usize;
     while let Some(&token) = tokens.get(idx) {
-        if token == "-C" {
-            if let Some(&next) = tokens.get(idx.saturating_add(1)) {
-                if let Some(val) = fuse_ld_value(next).or_else(|| linker_value(next)) {
-                    selected = Some(val);
-                }
-                idx = idx.saturating_add(2);
-                continue;
+        if token == "-C"
+            && let Some(&next) = tokens.get(idx.saturating_add(1))
+        {
+            if let Some(val) = fuse_ld_value(next) {
+                fuse_ld = Some(val);
+            } else if let Some(val) = linker_value(next) {
+                direct = Some(val);
             }
-        } else if let Some(val) = fuse_ld_value(token).or_else(|| linker_value(token)) {
-            selected = Some(val);
+            idx = idx.saturating_add(2);
+            continue;
+        }
+        if let Some(val) = fuse_ld_value(token) {
+            fuse_ld = Some(val);
+        } else if let Some(val) = linker_value(token) {
+            direct = Some(val);
         }
         idx = idx.saturating_add(1);
     }
-    let Some(name) = selected.and_then(|val| Path::new(val).file_name()?.to_str()) else {
-        return "default";
-    };
-    match name {
-        "mold" => "mold",
-        "lld" | "ld.lld" => "lld",
+    match direct.and_then(basename) {
+        Some("mold" | "ld.mold") => return "mold",
+        Some("lld" | "ld.lld") => return "lld",
+        None | Some("cc" | "gcc" | "g++" | "clang" | "clang++" | "musl-gcc") => {}
+        Some(_) => return "default",
+    }
+    match fuse_ld.and_then(basename) {
+        Some("mold" | "ld.mold") => "mold",
+        Some("lld" | "ld.lld") => "lld",
         _ => "default",
     }
 }
 
+fn linker_name_from_env(env: &RustflagsEnv) -> &'static str {
+    let tokens: Vec<&str> = match env {
+        RustflagsEnv::Encoded(raw) if !raw.is_empty() => raw.split(ENCODED_SEP).collect(),
+        RustflagsEnv::Plain(raw) => raw.split_whitespace().collect(),
+        RustflagsEnv::Encoded(_) | RustflagsEnv::Unset => return "default",
+    };
+    linker_name_from_tokens(&tokens)
+}
+
 pub fn reported_linker(extra: Option<&str>) -> &'static str {
-    let effective = merged_rustflags(extra);
-    linker_name_from_flags(effective.as_deref())
+    linker_name_from_env(&current_rustflags(extra))
 }
 /// Constructs a `cargo` command honoring PATH (including any arena shim; never forces bypass flags)
 /// and keeping `RUSTC_WRAPPER=""` safe by default.
@@ -157,8 +203,14 @@ pub fn cargo_with_target(
         .env_remove("CARGO_BUILD_TARGET_DIR")
         .env_remove("CARGO_BUILD_OUT_DIR")
         .env("RUSTC_WRAPPER", "");
-    if let Some(flags) = merged_rustflags(linker_flag) {
-        cmd.env("RUSTFLAGS", flags);
+    match current_rustflags(linker_flag) {
+        RustflagsEnv::Encoded(flags) => {
+            cmd.env("CARGO_ENCODED_RUSTFLAGS", flags);
+        }
+        RustflagsEnv::Plain(flags) => {
+            cmd.env("RUSTFLAGS", flags);
+        }
+        RustflagsEnv::Unset => {}
     }
     cmd
 }
@@ -258,20 +310,25 @@ mod tests {
 
     #[test]
     fn explicit_mold_overrides_existing_fuse_ld_and_reports_exact_linker() {
-        let override_lld = merge_rustflags_value("-C link-arg=-fuse-ld=lld", Some(MOLD_FLAG));
-        assert_eq!(override_lld.as_deref(), Some(MOLD_FLAG));
-        assert_eq!(linker_name_from_flags(override_lld.as_deref()), "mold");
+        let override_lld = resolve_rustflags_env(None, Some("-C link-arg=-fuse-ld=lld"), Some(MOLD_FLAG));
+        assert_eq!(override_lld, RustflagsEnv::Plain(MOLD_FLAG.to_owned()));
+        assert_eq!(linker_name_from_env(&override_lld), "mold");
 
-        let compact = merge_rustflags_value("-C debuginfo=1 -Clink-arg=-fuse-ld=lld", Some(MOLD_FLAG));
-        assert_eq!(compact.as_deref(), Some("-C debuginfo=1 -C link-arg=-fuse-ld=mold"));
-        assert_eq!(linker_name_from_flags(compact.as_deref()), "mold");
+        let compact = resolve_rustflags_env(None, Some("-C debuginfo=1 -Clink-arg=-fuse-ld=lld"), Some(MOLD_FLAG));
+        assert_eq!(compact, RustflagsEnv::Plain("-C debuginfo=1 -C link-arg=-fuse-ld=mold".to_owned()));
+        assert_eq!(linker_name_from_env(&compact), "mold");
 
-        let cache_path = merge_rustflags_value("-L native=/tmp/mold-cache", None);
-        assert_eq!(cache_path.as_deref(), Some("-L native=/tmp/mold-cache"));
-        assert_eq!(linker_name_from_flags(cache_path.as_deref()), "default");
+        let encoded = resolve_rustflags_env(Some("-Clink-arg=-fuse-ld=lld"), Some("-C link-arg=-fuse-ld=mold"), None);
+        assert_eq!(linker_name_from_env(&encoded), "lld");
 
-        let inherited = merge_rustflags_value("-C link-arg=-fuse-ld=mold", None);
-        assert_eq!(linker_name_from_flags(inherited.as_deref()), "mold");
-        assert_eq!(linker_name_from_flags(Some("-C link-arg=-fuse-ld=lld")), "lld");
+        let encoded_override = resolve_rustflags_env(Some("-C\x1fdebuginfo=1\x1f-Clink-arg=-fuse-ld=lld"), None, Some(MOLD_FLAG));
+        assert_eq!(encoded_override, RustflagsEnv::Encoded("-C\x1fdebuginfo=1\x1f-C\x1flink-arg=-fuse-ld=mold".to_owned()));
+        assert_eq!(linker_name_from_env(&encoded_override), "mold");
+
+        let driver_with_fuse = resolve_rustflags_env(None, Some("-C link-arg=-fuse-ld=mold -C linker=cc"), None);
+        assert_eq!(linker_name_from_env(&driver_with_fuse), "mold");
+
+        let cache_path = resolve_rustflags_env(None, Some("-L native=/tmp/mold-cache"), None);
+        assert_eq!(linker_name_from_env(&cache_path), "default");
     }
 }
