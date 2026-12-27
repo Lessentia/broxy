@@ -1,7 +1,7 @@
 use super::process::Result;
 type Suite = (&'static str, &'static str);
 
-pub const INVENTORY_VERSION: u8 = 4;
+pub const INVENTORY_VERSION: u8 = 5;
 
 const LAYER_A: &[Suite] = &[
     ("broxy-ast", "layer_a_contracts"),
@@ -30,6 +30,7 @@ const LAYER_B: &[Suite] = &[
     ("broxy-cli", "doctor_egress_e2e"),
     ("broxy-cli", "efficiency"),
     ("broxy-cli", "efficiency_attribution"),
+    ("broxy-cli", "efficiency_facts"),
     ("broxy-cli", "efficiency_reasons"),
     ("broxy-cli", "feedback"),
     ("broxy-cli", "layer_b_projection"),
@@ -39,6 +40,7 @@ const LAYER_B: &[Suite] = &[
     ("broxy-cli", "proxy_session_scope_e2e"),
     ("broxy-cli", "raw_log_and_json"),
     ("broxy-cli", "reconcile"),
+    ("broxy-cli", "recovery_accounting"),
     ("broxy-cli", "recovery_soundness"),
     ("broxy-cli", "ru_compliance_e2e"),
     ("broxy-cli", "storage_contention"),
