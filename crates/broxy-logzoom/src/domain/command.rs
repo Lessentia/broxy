@@ -1,7 +1,11 @@
 //! Execution evidence supplied by callers after redaction.
 
-use super::window::LineMap;
+use broxy_vault::RefHandle;
+
+use super::archive::BlockLog;
 use super::digest::{DigestConfig, DigestResult};
+use super::store::LogStore;
+use super::window::LineMap;
 
 mod evidence;
 
@@ -130,18 +134,18 @@ pub(super) struct Evidence<T = String> {
 #[serde(rename_all = "snake_case")]
 pub enum ReportMode { Plain, Agent, Triage }
 
-/// Rendered command presentation paired with the proven log handle retained in [`super::store::LogStore`].
+/// Rendered command presentation paired with the proven log handle retained in [`LogStore`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredReport {
     pub text: String,
-    pub log_ref: Option<broxy_vault::RefHandle>,
+    pub log_ref: Option<RefHandle>,
 }
 
 impl RedactedTranscript {
     pub fn report(
         &self,
         map: LineMap,
-        store: Option<(&mut super::store::LogStore, broxy_vault::RefHandle, u64)>,
+        store: Option<(&mut LogStore, RefHandle, u64)>,
         mode: ReportMode,
     ) -> String {
         self.report_partial(map, 0, store, mode)
@@ -151,19 +155,19 @@ impl RedactedTranscript {
         &self,
         map: LineMap,
         omitted_lines: usize,
-        store: Option<(&mut super::store::LogStore, broxy_vault::RefHandle, u64)>,
+        store: Option<(&mut LogStore, RefHandle, u64)>,
         mode: ReportMode,
     ) -> String {
         self.report_partial_stored(map, omitted_lines, store, mode).text
     }
 
     /// Renders the transcript and returns the proven stored handle if and only if
-    /// [`super::store::LogStore`] retained a readable entry for this invocation.
+    /// [`LogStore`] retained a readable entry for this invocation.
     pub fn report_partial_stored(
         &self,
         map: LineMap,
         omitted_lines: usize,
-        store: Option<(&mut super::store::LogStore, broxy_vault::RefHandle, u64)>,
+        store: Option<(&mut LogStore, RefHandle, u64)>,
         mode: ReportMode,
     ) -> StoredReport {
         let mut evidence = self.evidence().with_omitted_lines(omitted_lines);
@@ -176,28 +180,26 @@ impl RedactedTranscript {
                 .push_str(&format!(" | capture truncated (omitted {gap_lines} lines)"));
         }
         evidence.map = map;
+        let render = |e: &Evidence, h: &str| self.render_evidence(e, h, mode);
         match store {
             Some((logs, handle, now)) => {
-                let (text, log_ref) = logs.record_with_ref(handle, evidence, now, |e, h| {
-                    self.render_evidence(e, h, mode)
-                });
+                let (text, log_ref) = logs.record_with_ref(handle, evidence, now, render);
                 StoredReport { text, log_ref }
             }
             None => StoredReport {
-                text: self.render_evidence(&evidence, "", mode),
+                text: render(&evidence, ""),
                 log_ref: None,
             },
         }
     }
 
-    /// Renders a bounded excerpt while storing a compressed [`super::archive::BlockLog`]
-    /// in [`super::store::LogStore`] and returning its proven handle.
+    /// Renders a bounded excerpt while storing a compressed [`BlockLog`] in [`LogStore`].
     pub fn report_archived_stored(
         &self,
-        archive: super::archive::BlockLog,
+        archive: BlockLog,
         excerpt_map: LineMap,
         omitted_lines: usize,
-        store: (&mut super::store::LogStore, broxy_vault::RefHandle, u64),
+        (logs, handle, now): (&mut LogStore, RefHandle, u64),
         mode: ReportMode,
     ) -> StoredReport {
         let mut evidence = self.evidence().with_omitted_lines(omitted_lines);
@@ -206,14 +208,8 @@ impl RedactedTranscript {
             evidence = evidence.with_capture_truncation(true);
         }
         evidence.map = excerpt_map;
-        let (logs, handle, now) = store;
-        let (text, log_ref) = logs.record_archived_with_ref(
-            handle,
-            archive,
-            evidence,
-            now,
-            |e, h| self.render_evidence(e, h, mode),
-        );
+        let render = |e: &Evidence, h: &str| self.render_evidence(e, h, mode);
+        let (text, log_ref) = logs.record_archived_with_ref(handle, archive, evidence, now, render);
         StoredReport { text, log_ref }
     }
 
@@ -239,7 +235,7 @@ impl RedactedTranscript {
         }
     }
 
-    pub fn render(&self, map: LineMap, store: Option<(&mut super::store::LogStore, broxy_vault::RefHandle, u64)>) -> String {
+    pub fn render(&self, map: LineMap, store: Option<(&mut LogStore, RefHandle, u64)>) -> String {
         self.report(map, store, ReportMode::Plain)
     }
 
