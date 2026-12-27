@@ -115,8 +115,10 @@ impl CaptureArchive {
         }
         self.flush_active_block();
         self.enforce_budgets();
-        let truncated = self.evicted || self.clipped_any;
-        let block_log = BlockLog::from_blocks(self.blocks, self.total_rows, truncated);
+        let initial_truncated = self.evicted || self.clipped_any;
+        let block_log =
+            BlockLog::from_blocks_fail_closed(self.blocks, self.total_rows, initial_truncated);
+        let truncated = block_log.is_truncated();
         let (excerpt, excerpt_jumps) = block_log.build_bounded_excerpt();
         CapturedArchive {
             block_log,

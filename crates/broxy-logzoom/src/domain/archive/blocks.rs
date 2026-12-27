@@ -4,6 +4,7 @@ use broxy_vault::Zeroizing;
 
 use super::super::error::LogZoomError;
 use super::super::window::LineMap;
+use super::excerpt::ValidatedBlocks;
 use super::lz;
 
 /// Target raw UTF-8 size per independently compressed block (`32 KiB`).
@@ -88,11 +89,12 @@ impl CompressedBlock {
     }
 }
 
-/// In-memory sequence of non-overlapping compressed UTF-8 blocks with O(log B) row lookup.
+/// In-memory sequence of non-overlapping compressed UTF-8 blocks with a validated [`LineMap`].
 #[derive(Debug, Clone)]
 pub struct BlockLog {
     pub(super) blocks: Vec<CompressedBlock>,
     pub(super) retained_prefix: Vec<usize>,
+    line_map: LineMap,
     total_raw_bytes: usize,
     total_ram_bytes: usize,
     total_source_lines: usize,
@@ -128,25 +130,30 @@ impl BlockCursor {
 }
 
 impl BlockLog {
-    pub(super) fn from_blocks(
+    pub(super) fn from_validated(
         blocks: Vec<CompressedBlock>,
+        validated: ValidatedBlocks,
         total_source_lines: usize,
         truncated: bool,
     ) -> Self {
-        let mut retained_prefix = Vec::with_capacity(blocks.len() + 1);
-        retained_prefix.push(0);
-        let (mut retained, mut total_raw_bytes, mut total_ram_bytes) = (0usize, 0usize, 0usize);
-        for b in &blocks {
-            retained = retained.saturating_add(b.line_count);
-            retained_prefix.push(retained);
-            total_raw_bytes = total_raw_bytes.saturating_add(b.raw_len);
-            total_ram_bytes = total_ram_bytes.saturating_add(b.ram_bytes());
-        }
         Self {
             blocks,
-            retained_prefix,
-            total_raw_bytes,
-            total_ram_bytes,
+            retained_prefix: validated.retained_prefix,
+            line_map: validated.line_map,
+            total_raw_bytes: validated.total_raw_bytes,
+            total_ram_bytes: validated.total_ram_bytes,
+            total_source_lines: total_source_lines.max(validated.max_source_line),
+            truncated,
+        }
+    }
+
+    pub(super) fn empty(total_source_lines: usize, truncated: bool) -> Self {
+        Self {
+            blocks: Vec::new(),
+            retained_prefix: vec![0],
+            line_map: LineMap::default(),
+            total_raw_bytes: 0,
+            total_ram_bytes: 0,
             total_source_lines,
             truncated,
         }
@@ -201,11 +208,10 @@ impl BlockLog {
         jumps
     }
 
+    /// Returns the coordinate map validated at construction time.
     #[must_use]
-    pub fn line_map(&self) -> LineMap {
-        LineMap::new(self.jumps(), self.line_count())
-            .ok()
-            .unwrap_or_default()
+    pub const fn line_map(&self) -> &LineMap {
+        &self.line_map
     }
 
     pub(crate) fn locate_row(&self, row: usize) -> Option<(usize, usize)> {

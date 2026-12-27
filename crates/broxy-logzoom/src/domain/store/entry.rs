@@ -67,7 +67,7 @@ impl LogEntry {
         expires_at_ms: u64,
         extent: Extent,
     ) -> Self {
-        let map = blocks.line_map();
+        let map = blocks.line_map().clone();
         let stderr_start = blocks.raw_bytes();
         Self {
             handle,

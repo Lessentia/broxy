@@ -124,7 +124,7 @@ impl LogStore {
             entry::LogBody::Blocked(blocks) => {
                 let (excerpt, jumps) = blocks.build_bounded_excerpt();
                 let map = super::window::LineMap::new(jumps, excerpt.lines().count())
-                    .unwrap_or_else(|_| entry.map.clone());
+                    .map_err(|_| LogZoomError::InvalidSliceFormat)?;
                 let block_ctx = super::triage::TriageContext { stderr_start: excerpt.len(), ..ctx };
                 super::triage::diagnose(&excerpt, handle_str, &map, block_ctx, super::command::ReportMode::Triage)
             }

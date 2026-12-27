@@ -5,9 +5,9 @@ use std::error::Error;
 use std::num::NonZeroUsize;
 
 use broxy_logzoom::{
-    ByteBudget, CaptureArchive, Context, ExitOutcome, FactKey, FactQuery, LineRange, LogStore,
-    LogStoreConfig, LogView, LogZoomError, MAX_ARCHIVE_RAW_BYTES, RedactedTranscript, ReportMode,
-    TranscriptCapture, ViewFormat,
+    BlockLog, ByteBudget, CaptureArchive, Context, ExitOutcome, FactKey, FactQuery, LineRange,
+    LogStore, LogStoreConfig, LogView, LogZoomError, MAX_ARCHIVE_RAW_BYTES, RedactedTranscript,
+    ReportMode, TranscriptCapture, ViewFormat,
     domain::archive::lz::{compress_block, decompress_block_into},
     domain::window::{CAPTURE_BYTES, LineMap},
 };
@@ -585,23 +585,196 @@ fn honest_overflow_incompressible_zipbomb_clipped_and_store_budget() -> TestResu
         tiny_grep.truncation_notice
     );
 
-    // 5) Zero-Trace / TTL expiry & clear drop all BlockLog bytes and capacity to 0.
+    // 5) Zero-Trace / TTL expiry & clear drop all BlockLog bytes, capacity, and sensitive text.
     let mut ttl_store = LogStore::with_config(LogStoreConfig {
         ttl_ms: 1000,
         ..LogStoreConfig::default()
     });
     let h_ttl = log_handle("eeee5555ffff6666")?;
-    store_archived(&mut ttl_store, h_ttl.clone(), &payload, 16 * 1024, ReportMode::Agent, 500)?;
+    let canary_payload = format!("SENSITIVE_CANARY_PAYLOAD\n{payload}");
+    store_archived(&mut ttl_store, h_ttl.clone(), &canary_payload, 16 * 1024, ReportMode::Agent, 500)?;
     assert!(ttl_store.total_bytes() > 0);
     assert!(ttl_store.total_capacity_bytes() >= ttl_store.total_bytes());
     assert_eq!(ttl_store.evict_expired(1500), 1);
     assert!(ttl_store.is_empty());
+    assert!(!ttl_store.contains_handle(&h_ttl));
     assert_eq!(ttl_store.total_bytes(), 0);
     assert_eq!(ttl_store.total_capacity_bytes(), 0);
+    assert!(matches!(
+        ttl_store.grep_at(h_ttl.as_str(), "SENSITIVE_CANARY_PAYLOAD", 10, 1500),
+        Err(LogZoomError::NotFound(_))
+    ));
+    assert!(matches!(
+        ttl_store.slice_at(h_ttl.as_str(), 1, 1, 1500),
+        Err(LogZoomError::NotFound(_))
+    ));
 
-    store_archived(&mut ttl_store, h_ttl, &payload, 16 * 1024, ReportMode::Agent, 2000)?;
+    store_archived(&mut ttl_store, h_ttl.clone(), &canary_payload, 16 * 1024, ReportMode::Agent, 2000)?;
     assert_eq!(ttl_store.clear(), 1);
+    assert!(!ttl_store.contains_handle(&h_ttl));
     assert_eq!(ttl_store.total_bytes(), 0);
     assert_eq!(ttl_store.total_capacity_bytes(), 0);
+    assert!(matches!(
+        ttl_store.grep_at(h_ttl.as_str(), "SENSITIVE_CANARY_PAYLOAD", 10, 2001),
+        Err(LogZoomError::NotFound(_))
+    ));
+    Ok(())
+}
+
+#[test]
+fn block_log_rejects_invalid_coordinates_and_excess_gaps() -> TestResult {
+    // 514 transcript gaps MUST fail explicitly with "too many transcript gaps".
+    let gaps_514: Vec<(usize, String)> = (0..514)
+        .map(|i| (2 + i * 2, format!("seg_{i}\n")))
+        .collect();
+    let err_514 = BlockLog::try_build_from_segments(gaps_514, 2000, true);
+    assert_eq!(err_514.unwrap_err(), "too many transcript gaps");
+
+    // Nearest valid boundary: 513 gaps succeeds with validated LineMap.
+    let gaps_513: Vec<(usize, String)> = (0..513)
+        .map(|i| (2 + i * 2, format!("seg_{i}\n")))
+        .collect();
+    let ok_513 = BlockLog::try_build_from_segments(gaps_513, 2000, true)
+        .map_err(|e| format!("expected 513 gaps to succeed: {e}"))?;
+    assert_eq!(ok_513.jumps().len(), 513);
+    assert_eq!(ok_513.line_count(), 513);
+
+    // Non-monotonic, overlapping, zero-based, empty, and overflowing coordinates MUST fail.
+    let invalid_cases: [(&str, Vec<(usize, String)>); 6] = [
+        ("overlapping", vec![(1, "a\nb\n".into()), (2, "c\n".into())]),
+        ("duplicate_start", vec![(1, "a\n".into()), (1, "b\n".into())]),
+        ("non_monotonic", vec![(10, "a\n".into()), (5, "b\n".into())]),
+        ("zero_based", vec![(0, "a\n".into())]),
+        ("empty_segment", vec![(1, String::new())]),
+        ("overflow_end", vec![(usize::MAX, "a\nb\n".into())]),
+    ];
+    for (label, segs) in invalid_cases {
+        let err = BlockLog::try_build_from_segments(segs, 100, true);
+        assert_eq!(
+            err.unwrap_err(),
+            "invalid transcript coordinates",
+            "case={label}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn heavy_eviction_over_600_blocks_bounds_gaps_and_preserves_exact_line_coordinates() -> TestResult {
+    // Force > 650 blocks through a small 8 KiB RAM cap (block_target = 2 KiB) with alternating
+    // error and ordinary rows so eviction exercises head/tail protection and gap capping.
+    let ram_cap = 8 * 1024;
+    let mut archive = CaptureArchive::with_caps(ram_cap, 2 * 1024 * 1024);
+    let mut seed = 0xfeed_babe_1234_5678u64;
+    let total_lines = 19_000usize;
+    for line_no in 1..=total_lines {
+        let noise = pseudo_random_ascii_line(&mut seed, 56);
+        let row = if line_no.is_multiple_of(29) {
+            format!("ERROR ORIG_ROW={line_no:06} code=E_GAP {noise}")
+        } else {
+            format!("ORIG_ROW={line_no:06} {noise}")
+        };
+        archive.push(&row);
+    }
+    let captured = archive.finish();
+
+    assert!(captured.truncated);
+    assert!(captured.block_log.is_truncated());
+    assert!(
+        captured.block_log.ram_bytes() <= ram_cap,
+        "ram={} exceeded cap={ram_cap}",
+        captured.block_log.ram_bytes()
+    );
+    let jumps = captured.block_log.jumps();
+    assert!(!jumps.is_empty(), "expected evictions to create gaps");
+    assert!(jumps.len() <= 513, "jumps={} exceeded 513", jumps.len());
+    assert!(LineMap::new(jumps, captured.block_log.line_count()).is_ok());
+
+    let excerpt_map = LineMap::new(
+        captured.excerpt_jumps.clone(),
+        captured.excerpt.lines().count(),
+    )?;
+    let mut store = LogStore::new();
+    let handle = log_handle("777788889999aaaa")?;
+    let tx = RedactedTranscript {
+        capture: TranscriptCapture::Combined(captured.excerpt),
+        outcome: ExitOutcome::Success,
+        truncated: captured.truncated,
+    };
+    let report = tx.report_archived_stored(
+        captured.block_log.clone(),
+        excerpt_map,
+        0,
+        (&mut store, handle.clone(), 10),
+        ReportMode::Agent,
+    );
+    assert_eq!(report.log_ref.as_ref(), Some(&handle));
+
+    // Every retained row returned by grep MUST carry its exact original 1-based line number.
+    let hits = store.grep_at(handle.as_str(), "ORIG_ROW=", 50_000, 20)?;
+    assert_eq!(hits.len(), captured.block_log.line_count());
+    assert!(!hits.is_empty());
+    let mut retained_set = std::collections::HashSet::with_capacity(hits.len());
+    for hit in &hits {
+        let tag = hit
+            .text
+            .split("ORIG_ROW=")
+            .nth(1)
+            .and_then(|s| s.get(..6))
+            .ok_or_else(|| format!("missing ORIG_ROW tag in: {}", hit.text))?;
+        let expected_row: usize = tag.parse()?;
+        assert_eq!(
+            hit.line_number, expected_row,
+            "grep coordinate drift on {}",
+            hit.text
+        );
+        retained_set.insert(hit.line_number);
+    }
+
+    // Spot-check slice on first, middle-retained, and last retained rows.
+    for sample_idx in [0, hits.len() / 2, hits.len() - 1] {
+        let line_no = hits[sample_idx].line_number;
+        let sliced = store.slice_at(handle.as_str(), line_no, line_no, 20)?;
+        assert_eq!(
+            sliced,
+            format!("{line_no}: {}\n", hits[sample_idx].text),
+            "slice mismatch at line {line_no}"
+        );
+    }
+
+    // Evicted middle line MUST disclose `[broxy log truncated: ...]`, and LogView::Grep MUST
+    // disclose `capture incomplete: searched retained lines only`.
+    let missing_line = (1..=total_lines)
+        .find(|n| !retained_set.contains(n))
+        .ok_or("expected at least one evicted line")?;
+    let missing_slice = store.slice_at(handle.as_str(), missing_line, missing_line, 20)?;
+    assert!(
+        missing_slice.contains("[broxy log truncated: retained lines "),
+        "evicted line {missing_line} missing truncation notice: {missing_slice}"
+    );
+    let view_grep = store.view_at(
+        handle.as_str(),
+        LogView::Grep {
+            pattern: "ORIG_ROW=".to_owned(),
+            max_matches: 3,
+            from: NonZeroUsize::MIN,
+            context: Context::try_from(0)?,
+            output: ViewFormat::Numbered(ByteBudget::try_from(4096)?),
+        },
+        20,
+    )?;
+    assert!(
+        view_grep
+            .truncation_notice
+            .as_deref()
+            .is_some_and(|n| n.contains("capture incomplete: searched retained lines only")),
+        "missing grep incompleteness notice: {:?}",
+        view_grep.truncation_notice
+    );
+
+    // triage_at must succeed without fallback and report truncated == true.
+    let triage_json = store.triage_at(handle.as_str(), 20)?;
+    let triage_doc: serde_json::Value = serde_json::from_str(&triage_json)?;
+    assert_eq!(triage_doc["truncated"], true);
     Ok(())
 }

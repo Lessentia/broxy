@@ -1,4 +1,5 @@
-//! Bounded excerpt extraction, source-coordinate jump composition, and structural novelty hash.
+//! Validated [`BlockLog`] construction, bounded excerpt extraction, coordinate jump composition,
+//! and structural novelty hashing.
 
 use broxy_vault::Zeroizing;
 
@@ -7,7 +8,72 @@ use super::blocks::{BLOCK_RAW_TARGET, BlockLog, CompressedBlock};
 
 const MAX_LINE_MAP_JUMPS: usize = 513;
 
+pub(super) struct ValidatedBlocks {
+    pub(super) retained_prefix: Vec<usize>,
+    pub(super) line_map: LineMap,
+    pub(super) total_raw_bytes: usize,
+    pub(super) total_ram_bytes: usize,
+    pub(super) max_source_line: usize,
+}
+
 impl BlockLog {
+    /// Validates block coordinates and gap bounds (`<= 513`), constructing a [`BlockLog`] or `Err`.
+    pub(super) fn from_blocks(
+        blocks: Vec<CompressedBlock>,
+        total_source_lines: usize,
+        truncated: bool,
+    ) -> Result<Self, &'static str> {
+        let validated = validate_blocks(&blocks)?;
+        Ok(Self::from_validated(
+            blocks,
+            validated,
+            total_source_lines,
+            truncated,
+        ))
+    }
+
+    /// Fail-closed assembly for [`super::CaptureArchive::finish`]: never substitutes an empty
+    /// coordinate map on an incomplete archive. Falls back to `[head, tail]` (with `truncated=true`),
+    /// or an empty `truncated=true` archive if even two-block coordinates overflow.
+    pub(super) fn from_blocks_fail_closed(
+        blocks: Vec<CompressedBlock>,
+        total_source_lines: usize,
+        truncated: bool,
+    ) -> Self {
+        if let Ok(validated) = validate_blocks(&blocks) {
+            return Self::from_validated(blocks, validated, total_source_lines, truncated);
+        }
+        let reduced = fallback_head_tail_blocks(blocks);
+        if let Ok(log) = Self::from_blocks(reduced, total_source_lines, true) {
+            return log;
+        }
+        Self::empty(total_source_lines, true)
+    }
+
+    /// Validates and builds a compressed [`BlockLog`] from `(first_source_line, text)` segments.
+    /// Rejects zero/empty/overlapping/non-monotonic coordinates and `> 513` transcript gaps.
+    pub fn try_build_from_segments(
+        segments: Vec<(usize, String)>,
+        total_source_lines: usize,
+        truncated: bool,
+    ) -> Result<Self, &'static str> {
+        let mut blocks = Vec::with_capacity(segments.len());
+        for (first_source_line, text) in segments {
+            let line_count = text.lines().count();
+            if line_count == 0 {
+                return Err("invalid transcript coordinates");
+            }
+            blocks.push(CompressedBlock::encode(
+                first_source_line,
+                line_count,
+                text,
+                false,
+                false,
+            ));
+        }
+        Self::from_blocks(blocks, total_source_lines, truncated)
+    }
+
     /// Builds a `<= CAPTURE_BYTES` display excerpt and exact source-coordinate jump table.
     #[must_use]
     pub fn build_bounded_excerpt(&self) -> (String, Vec<(usize, usize)>) {
@@ -32,8 +98,10 @@ impl BlockLog {
         if !full_map.has_gaps() {
             return (excerpt, local_jumps);
         }
-        compose_excerpt_jumps(&full_map, local_jumps, excerpt.lines().count())
-            .map_or_else(|| self.build_head_tail_excerpt(&mut scratch), |jumps| (excerpt, jumps))
+        match compose_excerpt_jumps(full_map, local_jumps, excerpt.lines().count()) {
+            Some(jumps) => (excerpt, jumps),
+            None => self.build_head_tail_excerpt(&mut scratch),
+        }
     }
 
     fn build_head_tail_excerpt(&self, scratch: &mut Vec<u8>) -> (String, Vec<(usize, usize)>) {
@@ -79,6 +147,65 @@ impl BlockLog {
         }
         (out, jumps)
     }
+}
+
+fn validate_blocks(blocks: &[CompressedBlock]) -> Result<ValidatedBlocks, &'static str> {
+    let mut retained_prefix = Vec::with_capacity(blocks.len() + 1);
+    retained_prefix.push(0);
+    let mut jumps = Vec::new();
+    let (mut retained, mut total_raw_bytes, mut total_ram_bytes) = (0usize, 0usize, 0usize);
+    let (mut prev_end, mut last_skip) = (0usize, 0usize);
+    for b in blocks {
+        if b.first_source_line == 0 || b.line_count == 0 || b.first_source_line <= prev_end {
+            return Err("invalid transcript coordinates");
+        }
+        let end_line = b
+            .first_source_line
+            .checked_add(b.line_count)
+            .and_then(|n| n.checked_sub(1))
+            .ok_or("invalid transcript coordinates")?;
+        let first_retained = retained
+            .checked_add(1)
+            .ok_or("invalid transcript coordinates")?;
+        let skip = b
+            .first_source_line
+            .checked_sub(first_retained)
+            .ok_or("invalid transcript coordinates")?;
+        if skip < last_skip {
+            return Err("invalid transcript coordinates");
+        }
+        if skip > last_skip {
+            jumps.push((first_retained, skip));
+            last_skip = skip;
+        }
+        prev_end = end_line;
+        retained = retained
+            .checked_add(b.line_count)
+            .ok_or("invalid transcript coordinates")?;
+        retained_prefix.push(retained);
+        total_raw_bytes = total_raw_bytes.saturating_add(b.raw_len);
+        total_ram_bytes = total_ram_bytes.saturating_add(b.ram_bytes());
+    }
+    let line_map = LineMap::new(jumps, retained)?;
+    Ok(ValidatedBlocks {
+        retained_prefix,
+        line_map,
+        total_raw_bytes,
+        total_ram_bytes,
+        max_source_line: prev_end,
+    })
+}
+
+fn fallback_head_tail_blocks(mut blocks: Vec<CompressedBlock>) -> Vec<CompressedBlock> {
+    if blocks.len() <= 2 {
+        return blocks;
+    }
+    let tail = blocks.pop();
+    blocks.truncate(1);
+    if let Some(last) = tail {
+        blocks.push(last);
+    }
+    blocks
 }
 
 pub(super) fn protected_count<'a>(
