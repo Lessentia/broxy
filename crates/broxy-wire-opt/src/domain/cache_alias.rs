@@ -130,27 +130,34 @@ impl AppendOnlyAliaser {
     /// and leaves any unknown or unassigned `@`-token strictly inert.
     #[must_use]
     pub fn decode_text(&self, text: &str) -> String {
+        if !text.as_bytes().contains(&b'@') {
+            return text.to_owned();
+        }
         let mut out = String::with_capacity(text.len());
         let bytes = text.as_bytes();
         let mut i = 0usize;
         while i < bytes.len() {
             if bytes.get(i) != Some(&b'@') {
-                let ch_len = text
-                    .get(i..)
-                    .and_then(|s| s.chars().next())
-                    .map_or(1, char::len_utf8);
-                if let Some(s) = text.get(i..i + ch_len) {
-                    out.push_str(s);
+                let start = i;
+                while i < bytes.len() && bytes.get(i) != Some(&b'@') {
+                    i += 1;
                 }
-                i += ch_len;
+                // Both ends are UTF-8 boundaries: ASCII @ cannot occur inside a code point.
+                if let Some(plain) = text.get(start..i) {
+                    out.push_str(plain);
+                }
                 continue;
             }
-            if bytes.get(i + 1) == Some(&b'@') {
+            while bytes.get(i..i + 2) == Some(b"@@") {
                 out.push('@');
                 i += 2;
+            }
+            if bytes.get(i) != Some(&b'@') {
                 continue;
             }
-            if let Some((consumed, replacement)) = self.try_decode_alias(text, i) {
+            if !self.by_token.is_empty()
+                && let Some((consumed, replacement)) = self.try_decode_alias(text, i)
+            {
                 out.push_str(replacement);
                 i += consumed;
                 continue;
