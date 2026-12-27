@@ -222,6 +222,29 @@ fn deletion_breaks_lcs_ties_and_sparse_edits_survive_the_matrix_limit() -> Resul
 }
 
 #[test]
+fn sparse_summary_counts_payload_that_looks_like_file_headers() -> Result<(), String> {
+    for lines in [500, 499, 50_000] {
+        let middle = "same\n".repeat(lines - 2);
+        let old = format!("-- old\n{middle}-- end");
+        let new = format!("++ new\n{middle}++ end");
+        let patch = unified_diff(&old, &new, "A", "B");
+        assert_eq!(apply_unified_patch(&old, &patch.unified)?, new);
+        let (same, summary) =
+            broxy_ops::structural_diff_summary(old.as_bytes(), new.as_bytes(), "A", "B")?;
+        let report: serde_json::Value =
+            serde_json::from_str(&summary).map_err(|e| e.to_string())?;
+        assert!(!same);
+        assert_eq!(report["added_lines"], 2);
+        assert_eq!(report["removed_lines"], 2);
+        assert_eq!(
+            report["hunks"],
+            serde_json::json!([[1, 1, 1, 1], [lines, 1, lines, 1]])
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn large_sparse_search_counts_insertions_and_deletions_together() -> Result<(), String> {
     let middle = "повтор\r\n".repeat(1_000);
     for (removed, added) in [(1, 0), (0, 1), (32, 31), (32, 32), (32, 33), (0, 65)] {

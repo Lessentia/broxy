@@ -286,13 +286,14 @@ fn text_or_binary_summary(bytes_a: &[u8], bytes_b: &[u8]) -> Result<(bool, Strin
             let (mut add, mut rem, mut hunks) = (0usize, 0usize, Vec::new());
             for line in unified.lines() {
                 if let Some(c) = parse_hunk(line) {
+                    // Changed lines can look like file headers. Count every range,
+                    // even after the list of displayed coordinates is full.
+                    let [_, removed, _, added] = c;
+                    add += added;
+                    rem += removed;
                     if hunks.len() < MAX_CHANGES {
                         hunks.push(c);
                     }
-                } else if line.starts_with('+') && !line.starts_with("+++ ") {
-                    add += 1;
-                } else if line.starts_with('-') && !line.starts_with("--- ") {
-                    rem += 1;
                 }
             }
             ("text", add, rem, hunks)
