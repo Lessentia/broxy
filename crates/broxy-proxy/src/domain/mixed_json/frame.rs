@@ -17,6 +17,7 @@ pub enum JsonFrame {
 /// An unfinished credential field must never be downgraded to unstructured log text.
 pub fn json_frame(text: &str, eof: bool) -> Result<JsonFrame, ProxyError> {
     let mut resume = 0;
+    let mut inspected_to_eof = false;
     for (start, _) in text.match_indices(['{', '[']) {
         if start < resume {
             continue;
@@ -35,13 +36,23 @@ pub fn json_frame(text: &str, eof: bool) -> Result<JsonFrame, ProxyError> {
                 // elements. Inspect to its matching bracket even for a bad scalar.
                 let looks_json =
                     tail.starts_with('[') || (trimmed.starts_with('"') && fragment.contains(':'));
+                resume = start + fragment.len().saturating_sub(1);
+                // An earlier unclosed container already passed the private-field check
+                // through EOF. A nested balanced slice ends in ] or }, never a key.
+                // Keep parsing candidates for complete documents and shorter fragments.
+                if looks_json && inspected_to_eof {
+                    continue;
+                }
                 let inspect = if looks_json {
                     // A syntax error can precede a protected field on a later
                     // line. Keep the original frame until its boundary or EOF.
                     match super::scan::strict_balanced_json_end(tail) {
                         Some(end) => tail.get(..end).unwrap_or(tail),
                         None if !eof => return Ok(JsonFrame::Pending(start)),
-                        None => tail,
+                        None => {
+                            inspected_to_eof = true;
+                            tail
+                        }
                     }
                 } else {
                     fragment
@@ -51,7 +62,6 @@ pub fn json_frame(text: &str, eof: bool) -> Result<JsonFrame, ProxyError> {
                         "broken JSON with a private field".into(),
                     ));
                 }
-                resume = start + fragment.len().saturating_sub(1);
             }
             None => break,
         }
