@@ -398,6 +398,20 @@ fn old_new_old_new_rollback_keeps_legacy_schema_and_never_misattributes_history(
     *row.stage.entry("ok".into()).or_default() += 1;
     *row.delivery.entry("complete".into()).or_default() += 1;
     *row.measurement.entry("complete".into()).or_default() += 1;
+    // The legacy writer also records this unlabelled log call in every volume table.
+    for table in [
+        &mut row.purpose,
+        &mut row.reason,
+        &mut row.mode_switch,
+        &mut row.log_purpose,
+        &mut row.log_drill,
+    ] {
+        let volume = table.get_mut("unknown").ok_or("unknown volume")?;
+        let calls = volume["calls"].as_u64().ok_or("volume calls")?;
+        let bytes = volume["output_bytes"].as_u64().ok_or("volume bytes")?;
+        volume["calls"] = json!(calls + 1);
+        volume["output_bytes"] = json!(bytes + 200);
+    }
     fs::write(legacy_active(dir), serde_json::to_vec(&legacy_map)?)?;
 
     // Step 4 (NEW build again): runs 1 more `log facts --field`.

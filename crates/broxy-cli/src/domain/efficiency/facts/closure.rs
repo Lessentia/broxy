@@ -16,15 +16,6 @@ pub(super) enum AxisGap {
     Saturated,
 }
 
-impl AxisGap {
-    pub(super) const fn exact(self) -> Option<u128> {
-        match self {
-            Self::Exact(n) => Some(n),
-            Self::Saturated => None,
-        }
-    }
-}
-
 /// Independent per-axis gaps for `(calls, complete, output_bytes)`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct TripleGaps {
