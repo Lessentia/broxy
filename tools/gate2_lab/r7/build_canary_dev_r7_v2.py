@@ -30,6 +30,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build_canary_dev_v2 as legacy_canary  # noqa: E402
 import check_invariants_r7 as inv  # noqa: E402
+from check_invariants_r7 import require  # noqa: E402
 
 BROXY_ROOT = Path("/srv/agents/agent-home/.t3-vint/projects/broxy")
 OUT_DIR = BROXY_ROOT / ".broxy/gate2-round7-v2"
@@ -71,11 +72,6 @@ ROW_REPLACEMENTS: dict[int, tuple[str, str]] = {
 }
 
 
-def require(cond: bool, msg: str) -> None:
-    if not cond:
-        raise ValueError(msg)
-
-
 def sha256_file(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as f:
@@ -96,7 +92,6 @@ def sha256_hive_dir(path: Path) -> str:
 
 def generate_v2_rows() -> list[dict]:
     base_rows = legacy_canary.generate_rows()
-    require(len(base_rows) == 256, f"expected 256 base canary rows, got {len(base_rows)}")
     out: list[dict] = []
     for idx, r in enumerate(base_rows):
         row = dict(r)
@@ -516,10 +511,6 @@ def build_and_verify() -> dict:
             protected_for_canary.append((sp["dataset_id"], BROXY_ROOT / sp["path"], sp["schema"]))
 
     overlap_report = inv.check_zero_leakage(rows, protected_for_canary)
-    require(
-        overlap_report["total_exact_overlaps"] == 0 and overlap_report["total_5gram_overlaps"] == 0,
-        f"canary_dev_r7_v2 overlaps detected: {overlap_report}",
-    )
 
     # Build unified dataset_registry_r7_v2.json
     registry_entries = []

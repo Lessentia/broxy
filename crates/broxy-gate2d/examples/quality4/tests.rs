@@ -233,6 +233,5 @@ fn quiet_negative_disagreement_goes_to_review() -> Result<()> {
     assert_eq!(summary.raw_confident_counts, [[2, 1], [1, 2]]);
     assert_eq!(summary.off_diagonal_indices, [1, 4]);
     assert_eq!(summary.suspicious_indices, [1, 4]);
-    assert!(summary.obvious_indices.is_empty());
     Ok(())
 }

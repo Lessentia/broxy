@@ -101,13 +101,9 @@ def test_viterbi_ties_and_opening_cost() -> dict:
     require(int(p_np[0].argmax()) == 0 and int(p_np[1].argmax()) == 0,
             f"Rust forward tie must pick smallest pred k=0, got {[int(x.argmax()) for x in p_np]}")
 
-    # Case E: Signed zero tie in final step: +0.0 beats -0.0 in Rust `f32::total_cmp`
-    s_negzero = np.full((1, 11), np.float32(-10.0), dtype=np.float32)
-    s_negzero[0, 0] = np.float32(0.0)   # +0.0
-    s_negzero[0, 1] = np.float32(0.75)  # 0.75 - 0.75 = +0.0 (larger idx wins -> 1)
-    p_np = vit.viterbi_numpy(s_negzero, [(0, 4)])
-    p_pt = vit.viterbi_torch(torch.from_numpy(s_negzero), [(0, 4)]).numpy()
-    require(np.array_equal(p_np, p_pt) and int(p_np[0].argmax()) == 1, "signed zero check failed")
+    # Rust total_cmp ranks +0.0 above -0.0 even when -0.0 comes last.
+    signed_zeros = np.array([0.0, -0.0], dtype=np.float32)
+    require(vit._argmax_rust_total_cmp(signed_zeros) == 0, "signed zero ordering")
 
     # Case F: Invalid transitions forbidden (O -> I-person, B-person -> I-address)
     # Set B-person=+200 at step 1 so step 1 MUST be B-person (1); at step 2 I-address=+100

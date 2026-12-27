@@ -32,26 +32,7 @@ pub struct Dinov2AnomalyScore {
 
 /// Prepares ImageNet-normalized NCHW RGB `[1, 3, 224, 224]` input for `dinov2-small`.
 pub fn dinov2_preprocess_rgb(img: &RgbImageBuf) -> Result<Vec<f32>> {
-    let resized = img.resize_bilinear(224, 224)?;
-    let hw = 224_usize * 224_usize;
-    let mut tensor = vec![0.0_f32; hw * 3];
-    let mean = [0.485_f32, 0.456_f32, 0.406_f32];
-    let std = [0.229_f32, 0.224_f32, 0.225_f32];
-    let (ch0, rest) = tensor.split_at_mut(hw);
-    let (ch1, ch2) = rest.split_at_mut(hw);
-    for (([r, g, b], (p0, p1)), p2) in resized
-        .data
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .zip(ch0.iter_mut().zip(ch1.iter_mut()))
-        .zip(ch2.iter_mut())
-    {
-        *p0 = (f32::from(*r) / 255.0 - mean[0]) / std[0];
-        *p1 = (f32::from(*g) / 255.0 - mean[1]) / std[1];
-        *p2 = (f32::from(*b) / 255.0 - mean[2]) / std[2];
-    }
-    Ok(tensor)
+    img.imagenet_rgb(224)
 }
 
 /// Decodes `[1, 257, 384]` `last_hidden_state` into L2-normalized CLS and mean-patch vectors.

@@ -32,16 +32,14 @@ impl std::error::Error for OrganizerError {}
 
 #[derive(Serialize)]
 struct Gate2dPlanRow {
-    account: &'static str,
+    account: AccountClass,
     priority: &'static str,
-    site: &'static str,
+    site: SiteStatus,
     handle: String,
     service_group: Option<u32>,
 }
 
-/// Explicit remediation/verification urgency ordered strictly so `HibpStatus::Unavailable`
-/// (`VerifyHibp`) always ranks strictly above `HibpStatus::Clean` (`Routine`) and never
-/// masquerades as a verified clean credential.
+/// Remediation takes precedence over verifying an unavailable HIBP result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PriorityUrgency {
@@ -103,9 +101,9 @@ pub fn run_organizer(meta: &[VaultItemMeta]) -> Result<OrganizerOutput, Organize
             None => None,
         };
         rows.push(Gate2dPlanRow {
-            account: map_account(item.account_class),
+            account: item.account_class,
             priority: map_priority(item.hibp_status, item.strength_bucket, item.age_bucket),
-            site: map_site(item.site_status),
+            site: item.site_status,
             handle: item.handle.as_str().to_owned(),
             service_group,
         });
@@ -171,51 +169,23 @@ pub fn run_organizer(meta: &[VaultItemMeta]) -> Result<OrganizerOutput, Organize
     Ok(OrganizerOutput { summary, items })
 }
 
-const fn map_account(class: AccountClass) -> &'static str {
-    match class {
-        AccountClass::Standard => "standard",
-        AccountClass::Bank => "bank",
-        AccountClass::Government => "government",
-        AccountClass::SecondFactor => "second_factor",
-    }
-}
-
-const fn map_site(status: SiteStatus) -> &'static str {
-    match status {
-        SiteStatus::Live => "live",
-        SiteStatus::Redirect => "redirect",
-        SiteStatus::Dead => "dead",
-        SiteStatus::Unknown => "unknown",
-    }
-}
-
-/// Computes explicit remediation urgency, guaranteeing `HibpStatus::Unavailable` (`VerifyHibp`)
-/// strictly outranks `HibpStatus::Clean` (`Routine`).
+/// Verify unavailable results when no rotation is already required.
 #[must_use]
 pub const fn map_urgency(
     hibp: HibpStatus,
     strength: StrengthBucket,
     age: AgeBucket,
 ) -> PriorityUrgency {
-    match hibp {
-        HibpStatus::Breached { .. } => PriorityUrgency::RotateCompromised,
-        HibpStatus::Unavailable => match strength {
-            StrengthBucket::VeryWeak | StrengthBucket::Weak => PriorityUrgency::RotateWeak,
-            StrengthBucket::Fair | StrengthBucket::Strong => match age {
-                AgeBucket::Old => PriorityUrgency::RotateOld,
-                AgeBucket::Fresh | AgeBucket::Aging | AgeBucket::Unknown => {
-                    PriorityUrgency::VerifyHibp
-                }
-            },
-        },
-        HibpStatus::Unchecked | HibpStatus::Clean => match strength {
-            StrengthBucket::VeryWeak | StrengthBucket::Weak => PriorityUrgency::RotateWeak,
-            StrengthBucket::Fair | StrengthBucket::Strong => match age {
-                AgeBucket::Old => PriorityUrgency::RotateOld,
-                AgeBucket::Fresh | AgeBucket::Aging | AgeBucket::Unknown => {
-                    PriorityUrgency::Routine
-                }
-            },
+    let baseline = match hibp {
+        HibpStatus::Breached { .. } => return PriorityUrgency::RotateCompromised,
+        HibpStatus::Unavailable => PriorityUrgency::VerifyHibp,
+        HibpStatus::Unchecked | HibpStatus::Clean => PriorityUrgency::Routine,
+    };
+    match strength {
+        StrengthBucket::VeryWeak | StrengthBucket::Weak => PriorityUrgency::RotateWeak,
+        StrengthBucket::Fair | StrengthBucket::Strong => match age {
+            AgeBucket::Old => PriorityUrgency::RotateOld,
+            AgeBucket::Fresh | AgeBucket::Aging | AgeBucket::Unknown => baseline,
         },
     }
 }

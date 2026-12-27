@@ -29,7 +29,6 @@ pub struct Report<D> {
 impl<D> Report<D> {
     pub fn passed(&self) -> bool {
         self.cleanup_error.is_none()
-            && !self.layers.is_empty()
             && self.layers.values().any(|l| l.status == Status::Pass)
             && self.layers.values().all(|l| l.status != Status::Fail)
     }

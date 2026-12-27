@@ -233,7 +233,6 @@ def main() -> None:
             if caught == len(gold):
                 stats["stage2"][cat]["caught_cases"] += 1
 
-    # Compute overall summary
     def summarize(stage: str) -> dict:
         tot_spans = sum(stats[stage][c]["total_spans"] for c in pos_categories)
         caught_spans = sum(stats[stage][c]["caught_spans"] for c in pos_categories)
@@ -318,7 +317,6 @@ def main() -> None:
     out_json = EXP_DIR / "results.json"
     out_json.write_text(json.dumps(output, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
-    # Pretty console report
     print("=== BROXY WAVE 2C: GATE 1+ vs GATE 2 PARETO ABLATION ===")
     print(f"Binary: {bin_path}")
     print(

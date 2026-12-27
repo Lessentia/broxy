@@ -1,4 +1,4 @@
-//! Built-in microsecond p50/p95/p99 benchmark suite verifying all Broxy acceptance metrics.
+//! Built-in latency benchmarks reporting p50/p95/p99 in milliseconds.
 
 use super::io::Terminal;
 use std::fs;
@@ -14,7 +14,6 @@ use broxy_vault::{RefHandle, RefKind, SessionSalt, Vault, VaultConfig};
 mod network;
 use network::{bench_http_proxy_8kb, bench_sse_proxy_e2e};
 
-/// Runs all core benchmarks (with warmup) and prints measured p50/p95/p99 latency tables.
 pub fn run_all_benchmarks(terminal: &mut dyn Terminal) -> Result<(), String> {
     bench_scanner(terminal, "scanner_8kb", &build_8kb_payload())?;
     let mut unique = String::new();

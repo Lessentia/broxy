@@ -47,9 +47,7 @@ pub fn decide_layer_f_workers(requested: usize, telemetry: &ArenaTelemetry) -> A
         };
     }
 
-    if telemetry.host_mem_avail_bytes == 0
-        || telemetry.host_mem_avail_bytes < MIN_SINGLE_WORKER_BYTES
-    {
+    if telemetry.host_mem_avail_bytes < MIN_SINGLE_WORKER_BYTES {
         return AdmissionDecision {
             admitted_workers: 0,
             max_workers: MAX_LAYER_F_WORKERS,

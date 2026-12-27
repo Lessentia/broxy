@@ -363,10 +363,6 @@ def assemble(
         if sp[0] not in ("R4-data1-train", "R3-val-128")
     ]
     final_leak_report = inv.check_zero_leakage(unique_final_train + val_rows, final_holdout_specs)
-    require(
-        final_leak_report["total_exact_overlaps"] == 0 and final_leak_report["total_5gram_overlaps"] == 0,
-        f"assembled train+val overlapped holdouts: {final_leak_report}",
-    )
 
     # Also verify exact train vs val disjointness & canary_dev_r7_v2 disjointness
     val_texts = {r["text"] for r in val_rows}

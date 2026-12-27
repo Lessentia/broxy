@@ -78,7 +78,6 @@ fn timeline_anchor_debug_is_redacted() -> Result<(), MedicalError> {
     let anchor = TimelineAnchor::new(secret_anchor);
     let debug = format!("{anchor:?}");
     assert_eq!(debug, "TimelineAnchor([REDACTED])");
-    assert!(!debug.contains("2026"));
     Ok(())
 }
 

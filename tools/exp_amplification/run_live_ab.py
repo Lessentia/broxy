@@ -379,20 +379,19 @@ def run_live(
     results: list[dict[str, Any]] = []
     print(f"Running live A/B benchmark: provider={provider} model={model} suites={len(reports)}")
     for rep in reports:
-        history_openai: list[dict[str, str]] = [{"role": "system", "content": rep["system_prompt"]}]
-        history_anth: list[dict[str, str]] = []
+        history: list[dict[str, str]] = [] if provider == "anthropic" else [
+            {"role": "system", "content": rep["system_prompt"]}
+        ]
         turn_logs: list[dict[str, Any]] = []
         eqs = eq_by_workload.get(rep["workload"], [])
         for turn in rep["turns"]:
-            history_openai.append({"role": "user", "content": turn["user_message"]})
-            history_anth.append({"role": "user", "content": turn["user_message"]})
+            history.append({"role": "user", "content": turn["user_message"]})
             if provider == "anthropic":
-                call = _call_anthropic(base_url, api_key, model, rep["system_prompt"], history_anth, timeout)
+                call = _call_anthropic(base_url, api_key, model, rep["system_prompt"], history, timeout)
             else:
-                call = _call_openai(base_url, api_key, model, history_openai, timeout)
+                call = _call_openai(base_url, api_key, model, history, timeout)
             passed, missing = grade_reply(call["reply"], turn["expected_substrings"], eqs)
-            history_openai.append({"role": "assistant", "content": call["reply"]})
-            history_anth.append({"role": "assistant", "content": call["reply"]})
+            history.append({"role": "assistant", "content": call["reply"]})
             turn_logs.append(
                 {
                     "turn": turn["turn"],

@@ -24,15 +24,12 @@ pub fn validate_snils(input: &str) -> SnilsCheck {
     let Some(digits) = extract_digits_allowing(input, b"- ") else {
         return SnilsCheck::Invalid;
     };
-    if digits.len() != 11 {
+    let [body @ .., c_hi, c_lo] = digits.as_slice() else {
+        return SnilsCheck::Invalid;
+    };
+    if body.len() != SNILS_WEIGHTS.len() {
         return SnilsCheck::Invalid;
     }
-    let Some(body) = digits.get(..9) else {
-        return SnilsCheck::Invalid;
-    };
-    let (Some(&c_hi), Some(&c_lo)) = (digits.get(9), digits.get(10)) else {
-        return SnilsCheck::Invalid;
-    };
     let num = body_to_u32(body);
     if num == 0 {
         return SnilsCheck::Invalid;
@@ -41,7 +38,7 @@ pub fn validate_snils(input: &str) -> SnilsCheck {
         return SnilsCheck::LegacyRangeUnchecked;
     }
     let expected = compute_snils_check(body);
-    let actual = u32::from(c_hi) * 10 + u32::from(c_lo);
+    let actual = u32::from(*c_hi) * 10 + u32::from(*c_lo);
     if actual == expected {
         SnilsCheck::ValidChecksum
     } else {
@@ -64,15 +61,7 @@ pub fn is_valid_snils(input: &str, accept_legacy_range: bool) -> bool {
 /// Implements: `< 100 -> sum`, `100 | 101 -> 00`, `> 101 -> (sum % 101) % 100`.
 #[must_use]
 pub fn compute_snils_check(body_nine_digits: &[u8]) -> u32 {
-    let sum = weighted_sum(body_nine_digits, &SNILS_WEIGHTS);
-    if sum < 100 {
-        sum
-    } else if sum == 100 || sum == 101 {
-        0
-    } else {
-        let rem = sum % 101;
-        if rem == 100 { 0 } else { rem }
-    }
+    weighted_sum(body_nine_digits, &SNILS_WEIGHTS) % 101 % 100
 }
 
 /// Validates a 16-digit Russian OMS Unified Policy Number (ЕНП ОМС, FFOMS Order #79).
@@ -82,13 +71,10 @@ pub fn is_valid_oms_enp(input: &str) -> bool {
     let Some(digits) = extract_digits_allowing(input, b" -") else {
         return false;
     };
-    if digits.len() != 16 || all_same_digit(&digits) {
-        return false;
-    }
-    let (Some(&d0), Some(&d1)) = (digits.first(), digits.get(1)) else {
+    let Ok([d0, d1, ..]) = <[u8; 16]>::try_from(digits.as_slice()) else {
         return false;
     };
-    if !is_nonzero_pair(d0, d1) {
+    if all_same_digit(&digits) || !is_nonzero_pair(d0, d1) {
         return false;
     }
     // FFOMS Order #79 ENP check digit is mathematically equivalent to ISO/IEC 7812-1 Luhn.

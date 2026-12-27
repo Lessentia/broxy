@@ -29,18 +29,12 @@ pub fn f32_floor_clamped(val: f32, max: u32) -> u32 {
 /// Rounds a finite non-negative `f32` to the nearest `u32` clamped to `0..=max`.
 #[must_use]
 pub fn f32_round_clamped(val: f32, max: u32) -> u32 {
-    if !val.is_finite() || val <= 0.0 {
-        return 0;
-    }
     f32_floor_clamped(val + 0.5, max)
 }
 
 /// Ceiling of a finite non-negative `f32` clamped to `0..=max`.
 #[must_use]
 pub fn f32_ceil_clamped(val: f32, max: u32) -> u32 {
-    if !val.is_finite() || val <= 0.0 {
-        return 0;
-    }
     f32_floor_clamped(val.ceil(), max)
 }
 

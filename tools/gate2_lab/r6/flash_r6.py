@@ -1036,11 +1036,9 @@ def render_pair(job: dict, idx: int, priv_t: str, pub_t: str) -> tuple[dict | No
         if gender is None:
             return None, None, "patient_gender"
         spec_pool = DIAG_BY_SPECIALTY.get(job.get("pat_scene", 0), TIGHT_DIAGNOSES)
-        if gender == "m":
-            pool = [d for d in spec_pool if d[0] == "m"] or DIAG_M
-        elif gender == "f":
+        if gender == "f":
             pool = [d for d in spec_pool if d[0] == "f"] or DIAG_F
-        elif c_priv == 4 or c_pub == 4:
+        elif gender == "m" or c_priv == 4 or c_pub == 4:
             pool = [d for d in spec_pool if d[0] == "m"] or DIAG_M
         else:
             pool = spec_pool

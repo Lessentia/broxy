@@ -206,11 +206,8 @@ fn transactional_snapshot_and_rollback_preserves_bytes_and_mode_under_20ms() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-fn gate_cases(default: u32) -> u32 {
-    std::env::var("BROXY_GATE_CASES").map_or(default, |value| {
-        default.max(value.parse().expect("BROXY_GATE_CASES must be a u32"))
-    })
-}
+mod common;
+use common::gate_cases;
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(gate_cases(ProptestConfig::default().cases)))]

@@ -28,11 +28,8 @@ impl Random {
     // SplitMix64. Callers sample only nonempty ranges.
     fn index(&mut self, bound: usize) -> Checked<usize> {
         let modulus = u64::try_from(bound).map_err(|_| LIMIT)?;
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        usize::try_from((z ^ (z >> 31)) % modulus).map_err(|_| LIMIT)
+        let sample = super::space::splitmix64(&mut self.0);
+        usize::try_from(sample % modulus).map_err(|_| LIMIT)
     }
 }
 

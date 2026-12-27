@@ -51,13 +51,6 @@ impl StagedFile {
         }
         Ok(())
     }
-
-    #[cfg(test)]
-    pub(super) fn write_partial(&mut self, bytes: &[u8]) -> Outcome {
-        use std::io::Write;
-        self.file.write_all(bytes)?;
-        Ok(())
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

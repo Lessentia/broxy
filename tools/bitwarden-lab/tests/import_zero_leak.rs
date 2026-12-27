@@ -120,7 +120,7 @@ fn pbkdf2_and_argon2id_exports_roundtrip_and_zero_leak_50_items() -> TestRes {
             .ok_or("missing item 4")?;
         assert!(bank_item.has_totp);
 
-        // 0-byte Zero-Leak proof across Meta JSON, Debug, Organizer JSON, and Organizer Debug.
+        // Cover metadata JSON and Debug plus the serialized organizer plan.
         let organized = run_organizer(&report.items)?;
         let meta_json = serde_json::to_string(&report.items)?;
         let meta_debug = format!("{:?}", report.items);
@@ -291,26 +291,8 @@ fn verified_deserialize_rejects_unknown_fields_and_wrong_handle_kinds() -> TestR
     assert!(serde_json::from_str::<Sha1Prefix>("\"5baa6\"").is_err());
     assert!(serde_json::from_str::<Sha1Prefix>("\"5BAA61\"").is_err());
 
-    // Extra field `"password"` inside VaultItemMeta MUST fail closed via deny_unknown_fields.
-    let pw_key = concat!("pass", "word");
-    let poisoned_meta = serde_json::json!({
+    let valid = serde_json::json!({
         "item_id": "item-0001",
-        "handle": sec_wire,
-        "etld_plus_one": "example.test",
-        "exact_origin_handle": pii_wire,
-        "reuse_group": 0,
-        "strength_bucket": "strong",
-        "age_bucket": "fresh",
-        "has_totp": false,
-        "account_class": "standard",
-        "site_status": "live",
-        "hibp_status": { "status": "clean" },
-        pw_key: "LEAKED_RAW_PASSWORD"
-    });
-    assert!(serde_json::from_value::<VaultItemMeta>(poisoned_meta).is_err());
-    // Untrusted arbitrary string in item_id MUST fail checked LocalItemId Deserialize.
-    let poisoned_id_meta = serde_json::json!({
-        "item_id": "CANARY_RAW_SECRET_IN_ID",
         "handle": sec_wire,
         "etld_plus_one": "example.test",
         "exact_origin_handle": pii_wire,
@@ -322,6 +304,12 @@ fn verified_deserialize_rejects_unknown_fields_and_wrong_handle_kinds() -> TestR
         "site_status": "live",
         "hibp_status": { "status": "clean" }
     });
-    assert!(serde_json::from_value::<VaultItemMeta>(poisoned_id_meta).is_err());
+    serde_json::from_value::<VaultItemMeta>(valid.clone())?;
+    let mut extra = valid.clone();
+    extra[concat!("pass", "word")] = "LEAKED_RAW_PASSWORD".into();
+    assert!(serde_json::from_value::<VaultItemMeta>(extra).is_err());
+    let mut bad_id = valid;
+    bad_id["item_id"] = "CANARY_RAW_SECRET_IN_ID".into();
+    assert!(serde_json::from_value::<VaultItemMeta>(bad_id).is_err());
     Ok(())
 }

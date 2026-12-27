@@ -251,18 +251,22 @@ pub fn build_face_doc(
     })
 }
 
-/// Scenario 6: Clean public instruction with ZERO PII, ZERO stamps, ZERO faces, ZERO QR.
-pub fn build_clean_public_doc(fonts: &FontPack) -> Result<SynthDocument> {
-    let sans = FontRef::try_from_slice(&fonts.sans).map_err(|_| Failure::Oracle)?;
-    let mut img = RgbImageBuf::new(A4_W, A4_H, [255, 255, 255])?;
-    let lines = vec![
+pub(super) fn clean_public_lines() -> Vec<String> {
+    vec![
         "Публичная инструкция по настройке сервиса".to_owned(),
         "Раздел 1. Общие положения и требования к формату".to_owned(),
         "Документ описывает стандартные параметры конфигурации.".to_owned(),
         "Допустимые форматы обмена включают текстовые таблицы.".to_owned(),
         "Все значения параметров проверяются автоматически.".to_owned(),
         "Рекомендуемый таймаут сетевого ожидания равен 30 сек.".to_owned(),
-    ];
+    ]
+}
+
+/// Scenario 6: Clean public instruction with ZERO PII, ZERO stamps, ZERO faces, ZERO QR.
+pub fn build_clean_public_doc(fonts: &FontPack) -> Result<SynthDocument> {
+    let sans = FontRef::try_from_slice(&fonts.sans).map_err(|_| Failure::Oracle)?;
+    let mut img = RgbImageBuf::new(A4_W, A4_H, [255, 255, 255])?;
+    let lines = clean_public_lines();
     for (i, line) in lines.iter().enumerate() {
         let y = 90 + u32::try_from(i).unwrap_or(0) * 74;
         draw_line(&mut img, &sans, (70, y), 28.0, line)?;
@@ -277,7 +281,7 @@ pub fn build_clean_public_doc(fonts: &FontPack) -> Result<SynthDocument> {
     })
 }
 
-fn draw_line(
+pub(super) fn draw_line(
     img: &mut RgbImageBuf,
     font: &FontRef<'_>,
     pos: (u32, u32),

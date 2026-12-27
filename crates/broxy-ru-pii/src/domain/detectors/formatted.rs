@@ -3,7 +3,8 @@
 
 use crate::domain::checksum::{SnilsCheck, is_valid_oms_enp, validate_card_number, validate_snils};
 use crate::domain::detectors::context::{
-    context_window, is_left_boundary, is_right_boundary, window_has_any,
+    context_window, is_left_boundary, is_right_boundary, next_char_index,
+    take_n_digits as take_exact_digits, window_has_any,
 };
 use crate::domain::detectors::numeric::{OMS_CONTEXT, SNILS_CONTEXT, card_kind, push};
 use crate::domain::types::{DetectedRuSpan, DetectionBasis, RuEntityKind};
@@ -112,14 +113,6 @@ fn match_spaced_dash_snils(text: &str, start: usize) -> Option<(usize, bool)> {
     let r = take_exact_digits(r, 2)?;
     let end = text.len().checked_sub(r.len())?;
     (end - start > 14).then_some((end, tail_has_dash))
-}
-
-fn take_exact_digits(s: &str, n: usize) -> Option<&str> {
-    let head = s.as_bytes().get(..n)?;
-    if !head.iter().all(u8::is_ascii_digit) || s.as_bytes().get(n).is_some_and(u8::is_ascii_digit) {
-        return None;
-    }
-    s.get(n..)
 }
 
 fn take_dash_sep(s: &str) -> Option<&str> {
@@ -279,10 +272,4 @@ fn take_up_to_digits(bytes: &[u8], start: usize, max_len: usize) -> usize {
         end += 1;
     }
     end
-}
-
-fn next_char_index(text: &str, idx: usize) -> usize {
-    text.get(idx..)
-        .and_then(|s| s.chars().next())
-        .map_or(text.len(), |ch| idx + ch.len_utf8())
 }

@@ -4,7 +4,6 @@ use crate::domain::wal::{ValidId, WalError};
 use std::cell::Cell;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::ErrorKind;
-use std::marker::PhantomData;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
@@ -35,10 +34,19 @@ pub struct AccountLockGuard {
     item_id: ValidId,
     _lock_file: File,
     in_mutation: Cell<bool>,
-    _not_sync: PhantomData<Cell<()>>,
 }
 
 impl AccountLockGuard {
+    fn from_locked(dir_dev: u64, dir_ino: u64, file: File, item_id: &ValidId) -> Self {
+        Self {
+            dir_dev,
+            dir_ino,
+            item_id: item_id.clone(),
+            _lock_file: file,
+            in_mutation: Cell::new(false),
+        }
+    }
+
     /// Returns the account `item_id` covered by this held exclusive lock.
     #[must_use]
     pub const fn item_id(&self) -> &ValidId {
@@ -92,14 +100,7 @@ pub(super) fn lock_account_blocking(
 ) -> Result<AccountLockGuard, WalError> {
     let (dir_dev, dir_ino, file) = open_verified_lock_file(dir, lock_path)?;
     file.lock().map_err(|_| WalError::IoFailed)?;
-    Ok(AccountLockGuard {
-        dir_dev,
-        dir_ino,
-        item_id: item_id.clone(),
-        _lock_file: file,
-        in_mutation: Cell::new(false),
-        _not_sync: PhantomData,
-    })
+    Ok(AccountLockGuard::from_locked(dir_dev, dir_ino, file, item_id))
 }
 
 /// Non-blocking probe for the per-account exclusive `flock`; returns `Ok(None)` when held.
@@ -110,14 +111,7 @@ pub(super) fn try_lock_account_nonblocking(
 ) -> Result<Option<AccountLockGuard>, WalError> {
     let (dir_dev, dir_ino, file) = open_verified_lock_file(dir, lock_path)?;
     match file.try_lock() {
-        Ok(()) => Ok(Some(AccountLockGuard {
-            dir_dev,
-            dir_ino,
-            item_id: item_id.clone(),
-            _lock_file: file,
-            in_mutation: Cell::new(false),
-            _not_sync: PhantomData,
-        })),
+        Ok(()) => Ok(Some(AccountLockGuard::from_locked(dir_dev, dir_ino, file, item_id))),
         Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(_)) => Err(WalError::IoFailed),
     }

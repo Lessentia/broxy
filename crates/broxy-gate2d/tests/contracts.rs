@@ -19,8 +19,6 @@ fn cyrillic_repeats_are_verified_and_handles_atomic() -> Result<(), &'static str
     };
     assert_eq!(s.len(), 2);
     assert_eq!(s.first().ok_or("first result")?.end_byte, 6);
-    assert!(run("Игорь").is_err());
-    assert!(run("123").is_err());
     assert!(run("").is_err());
     let mut rejected = Score::default();
     for part in ["Игорь", "123"] {

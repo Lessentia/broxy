@@ -39,29 +39,22 @@ fn odata_read_only_and_draft_only_profiles_enforce_capabilities() {
 fn odata_blocks_adversarial_draft_bypasses_and_privileged_actions() {
     let guard = ActionGuard::draft_only(RowBudget::new(100).unwrap());
 
-    // 1. Direct "Posted": true
-    let err = guard
-        .authorize_odata(ODataOperation::CreateDraft {
-            entity: "Document_Реализация".into(),
-            payload_json: r#"{"Posted": true}"#.into(),
-        })
-        .unwrap_err();
-    assert!(
-        err.iter()
-            .any(|v| matches!(v, ActionViolation::PostedFlagForbidden(_)))
-    );
-
-    // 2. Unicode-escaped key "\u0050osted": true
-    let err = guard
-        .authorize_odata(ODataOperation::CreateDraft {
-            entity: "Document_Реализация".into(),
-            payload_json: r#"{"\u0050osted": true}"#.into(),
-        })
-        .unwrap_err();
-    assert!(
-        err.iter()
-            .any(|v| matches!(v, ActionViolation::PostedFlagForbidden(_)))
-    );
+    // 1–2. Literal and Unicode-escaped field names must enforce the same rule.
+    for payload_json in [
+        r#"{"Posted": true}"#,
+        r#"{"\u0050osted": true}"#,
+    ] {
+        let err = guard
+            .authorize_odata(ODataOperation::CreateDraft {
+                entity: "Document_Реализация".into(),
+                payload_json: payload_json.into(),
+            })
+            .unwrap_err();
+        assert!(
+            err.iter().any(|v| matches!(v, ActionViolation::PostedFlagForbidden(_))),
+            "expected PostedFlagForbidden for {payload_json}"
+        );
+    }
 
     // 3. Duplicate-key JSON smuggling: first false, second true
     let err = guard

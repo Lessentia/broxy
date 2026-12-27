@@ -18,30 +18,19 @@ pub struct ParsedOrigin {
 /// Never retains credentials, query strings, paths, or fragments.
 #[must_use]
 pub fn parse_origin_metadata(raw_uri: &str) -> ParsedOrigin {
+    let empty = ParsedOrigin {
+        etld_plus_one: None,
+        exact_origin: None,
+    };
     let Ok(url) = Url::parse(raw_uri.trim()) else {
-        return ParsedOrigin {
-            etld_plus_one: None,
-            exact_origin: None,
-        };
+        return empty;
     };
     let Some(Host::Domain(domain)) = url.host() else {
-        return ParsedOrigin {
-            etld_plus_one: None,
-            exact_origin: None,
-        };
+        return empty;
     };
-    if domain.ends_with('.') {
-        return ParsedOrigin {
-            etld_plus_one: None,
-            exact_origin: None,
-        };
-    }
     let host = domain.to_ascii_lowercase();
     if !is_canonical_domain(&host) {
-        return ParsedOrigin {
-            etld_plus_one: None,
-            exact_origin: None,
-        };
+        return empty;
     }
     let etld_plus_one = psl::domain_str(&host).map(str::to_owned);
     let is_default_https = url.scheme() == "https" && url.port().is_none();
