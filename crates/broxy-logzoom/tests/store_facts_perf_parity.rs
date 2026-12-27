@@ -2,28 +2,43 @@
 use std::num::NonZeroUsize;
 
 use broxy_logzoom::{
-    ByteBudget, Context, ExitOutcome, FactKey, FactLimit, FactQuery, FieldName, LogStore,
-    LogView, LogZoomError, RawSlice, RedactedTranscript, ReportMode, TranscriptCapture,
-    ViewFormat, domain::window::LineMap, facts_from_view_page,
+    ByteBudget, Context, ExitOutcome, FactKey, FactLimit, FactQuery, FieldName, LogStore, LogView,
+    LogZoomError, RawSlice, RedactedTranscript, ReportMode, TranscriptCapture, ViewFormat,
+    domain::window::LineMap, facts_from_view_page,
 };
 use broxy_vault::{RefHandle, RefKind};
+use regex_automata::{Input, meta::Regex};
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const LOG_KEY: &str = "log_cafe";
 
-fn store_with(text: &str, jumps: Vec<(usize, usize)>) -> Result<LogStore> {
+fn store_with_meta(
+    text: &str,
+    jumps: Vec<(usize, usize)>,
+    truncated: bool,
+    omitted_lines: usize,
+) -> Result<LogStore> {
     let mut store = LogStore::new();
     let handle = RefHandle::build(RefKind::Log, "cafe", b"log")?;
     let capture = RedactedTranscript {
         capture: TranscriptCapture::Combined(text.into()),
         outcome: ExitOutcome::Success,
-        truncated: !jumps.is_empty(),
+        truncated: truncated || !jumps.is_empty(),
     };
     let line_count = text.split_inclusive('\n').count();
     let map = LineMap::new(jumps, line_count)?;
-    capture.report_partial(map, 0, Some((&mut store, handle, 0)), ReportMode::Plain);
+    capture.report_partial(
+        map,
+        omitted_lines,
+        Some((&mut store, handle, 0)),
+        ReportMode::Plain,
+    );
     Ok(store)
+}
+
+fn store_with(text: &str, jumps: Vec<(usize, usize)>) -> Result<LogStore> {
+    store_with_meta(text, jumps, false, 0)
 }
 
 fn log_handle_str() -> Result<String> {
@@ -203,10 +218,28 @@ fn multiline_json_facts_parity_sizes_escapes_and_nested_arrays() -> Result {
     for size in [16usize, 32, 60, 64, 96, 128] {
         for id_in_middle in [false, true] {
             let mut lines = Vec::new();
-            lines.extend(build_pretty_object("other-1", "noise_plain", size, false, id_in_middle));
-            lines.extend(build_pretty_object("other-2", "noise_bs", size, true, id_in_middle));
+            lines.extend(build_pretty_object(
+                "other-1",
+                "noise_plain",
+                size,
+                false,
+                id_in_middle,
+            ));
+            lines.extend(build_pretty_object(
+                "other-2",
+                "noise_bs",
+                size,
+                true,
+                id_in_middle,
+            ));
             let match_start = lines.len() + 1;
-            lines.extend(build_pretty_object("ord-42", "hit_plain", size, false, id_in_middle));
+            lines.extend(build_pretty_object(
+                "ord-42",
+                "hit_plain",
+                size,
+                false,
+                id_in_middle,
+            ));
             let unicode_start = lines.len() + 1;
             lines.extend(build_pretty_object(
                 r"\u006frd-42",
@@ -222,12 +255,14 @@ fn multiline_json_facts_parity_sizes_escapes_and_nested_arrays() -> Result {
             let out = facts_from_view_page(&handle, &q, &page)?;
 
             assert!(
-                out.text.contains(&format!("{match_start}: [id=ord-42] status=hit_plain")),
+                out.text
+                    .contains(&format!("{match_start}: [id=ord-42] status=hit_plain")),
                 "size={size} mid={id_in_middle} missing plain match: {:?}",
                 out.text
             );
             assert!(
-                out.text.contains(&format!("{unicode_start}: [id=ord-42] status=hit_unicode")),
+                out.text
+                    .contains(&format!("{unicode_start}: [id=ord-42] status=hit_unicode")),
                 "size={size} mid={id_in_middle} missing unicode-escaped match: {:?}",
                 out.text
             );
@@ -261,7 +296,10 @@ fn multiline_json_facts_parity_sizes_escapes_and_nested_arrays() -> Result {
             let direct = store.facts_at(LOG_KEY, &q, 1)?;
             let wire = store.view_at(LOG_KEY, q.daemon_view()?, 1)?;
             let via_ipc = facts_from_view_page(&handle, &q, &wire)?;
-            assert_eq!(direct, via_ipc, "size={size} mid={id_in_middle} store/ipc mismatch");
+            assert_eq!(
+                direct, via_ipc,
+                "size={size} mid={id_in_middle} store/ipc mismatch"
+            );
         }
     }
 
@@ -296,16 +334,36 @@ fn multiline_json_facts_parity_sizes_escapes_and_nested_arrays() -> Result {
     let nested_page = numbered_page(&nested_lines);
     let q_all = make_fact_query("ord-42", &["status"], 1, 16, 50)?;
     let nested_out = facts_from_view_page(&handle, &q_all, &nested_page)?;
-    assert!(nested_out.text.contains("1: [id=ord-42] status=nested_ok (@12)"));
-    assert!(nested_out.text.contains("15: [id=ord-42] status=second_ok (@17)"));
-    assert!(nested_out.text.contains("20: [id=ord-42] (no requested fields) [incomplete block]"));
+    assert!(
+        nested_out
+            .text
+            .contains("1: [id=ord-42] status=nested_ok (@12)")
+    );
+    assert!(
+        nested_out
+            .text
+            .contains("15: [id=ord-42] status=second_ok (@17)")
+    );
+    assert!(
+        nested_out
+            .text
+            .contains("20: [id=ord-42] (no requested fields) [incomplete block]")
+    );
     assert!(!nested_out.text.contains("wrong_a"));
 
     // Mid-object `--from` inside the nested array still frames `1..=14` as a single unit.
     let q_mid = make_fact_query("ord-42", &["status"], 7, 16, 50)?;
     let mid_out = facts_from_view_page(&handle, &q_mid, &nested_page)?;
-    assert!(mid_out.text.contains("1: [id=ord-42] status=nested_ok (@12)"));
-    assert!(mid_out.text.contains("15: [id=ord-42] status=second_ok (@17)"));
+    assert!(
+        mid_out
+            .text
+            .contains("1: [id=ord-42] status=nested_ok (@12)")
+    );
+    assert!(
+        mid_out
+            .text
+            .contains("15: [id=ord-42] status=second_ok (@17)")
+    );
 
     // 3. Large batch of 60-line pretty-printed objects (12,000 lines) exercises linear framing/prefilter.
     let mut big_lines = Vec::with_capacity(12_000);
@@ -332,7 +390,12 @@ fn multiline_json_facts_parity_sizes_escapes_and_nested_arrays() -> Result {
     let big_q = make_fact_query("ord-42", &["status"], 1, 32, 50)?;
     let big_out = facts_from_view_page(&handle, &big_q, &big_page)?;
     assert_eq!(big_out.text.lines().count(), 4, "{:?}", big_out.text);
-    for expected in ["status=ok_25", "status=ok_75", "status=ok_125", "status=ok_175"] {
+    for expected in [
+        "status=ok_25",
+        "status=ok_75",
+        "status=ok_125",
+        "status=ok_175",
+    ] {
         assert!(big_out.text.contains(expected), "{:?}", big_out.text);
     }
     Ok(())
@@ -468,9 +531,13 @@ fn trailing_json_oracle_combinations_and_pathological_line() -> Result {
     let tricky_accept = r#"a {foo"hello { "id": "k1", "status": "ok_midquote" }"#;
     assert_eq!(
         oracle_extract_trailing_json(tricky_accept),
-        Some(("a {foo\"hello", r#"{ "id": "k1", "status": "ok_midquote" }"#))
+        Some((
+            "a {foo\"hello",
+            r#"{ "id": "k1", "status": "ok_midquote" }"#
+        ))
     );
-    let tricky_out = facts_from_view_page(&handle, &q, &numbered_page(&[tricky_accept.to_owned()]))?;
+    let tricky_out =
+        facts_from_view_page(&handle, &q, &numbered_page(&[tricky_accept.to_owned()]))?;
     assert!(
         tricky_out.text.contains("status=ok_midquote"),
         "{tricky_out:?}"
@@ -478,7 +545,8 @@ fn trailing_json_oracle_combinations_and_pathological_line() -> Result {
 
     let tricky_reject = r#"msg="unclosed {"id":"k1","status":"should_not_parse"}"#;
     assert_eq!(oracle_extract_trailing_json(tricky_reject), None);
-    let reject_out = facts_from_view_page(&handle, &q, &numbered_page(&[tricky_reject.to_owned()]))?;
+    let reject_out =
+        facts_from_view_page(&handle, &q, &numbered_page(&[tricky_reject.to_owned()]))?;
     assert!(
         !reject_out.text.contains("status=should_not_parse"),
         "{reject_out:?}"
@@ -566,11 +634,7 @@ fn grep_page_from_parity_literal_anchors_multiline_and_gaps() -> Result {
         "final needle\n",
     );
     // Test both contiguous log and gapped LineMap (including a gap before line 1 and two mid gaps).
-    let jump_cases: &[&[(usize, usize)]] = &[
-        &[],
-        &[(5, 10), (9, 30)],
-        &[(1, 5), (5, 15), (9, 40)],
-    ];
+    let jump_cases: &[&[(usize, usize)]] = &[&[], &[(5, 10), (9, 30)], &[(1, 5), (5, 15), (9, 40)]];
 
     let patterns = [
         "needle",
@@ -636,7 +700,10 @@ fn grep_page_from_parity_literal_anchors_multiline_and_gaps() -> Result {
                 }
                 match extract_next_from(page.truncation_notice.as_deref()) {
                     Some(next_from) => {
-                        assert!(next_from > cursor, "pagination did not advance for {pattern}");
+                        assert!(
+                            next_from > cursor,
+                            "pagination did not advance for {pattern}"
+                        );
                         cursor = next_from;
                     }
                     None => break,
@@ -789,7 +856,511 @@ fn grep_page_from_parity_literal_anchors_multiline_and_gaps() -> Result {
         }
     }
     assert_eq!(fact_lines.len(), 10, "{fact_lines:?}");
-    assert!(fact_lines.first().is_some_and(|s| s.contains("status=step_200")));
-    assert!(fact_lines.last().is_some_and(|s| s.contains("status=step_2000")));
+    assert!(
+        fact_lines
+            .first()
+            .is_some_and(|s| s.contains("status=step_200"))
+    );
+    assert!(
+        fact_lines
+            .last()
+            .is_some_and(|s| s.contains("status=step_2000"))
+    );
+    Ok(())
+}
+
+struct OracleMap<'a> {
+    jumps: &'a [(usize, usize)],
+}
+
+impl OracleMap<'_> {
+    fn skipped(&self, n: usize) -> usize {
+        self.jumps
+            .get(..n)
+            .and_then(<[_]>::last)
+            .map_or(0, |&(_, skip)| skip)
+    }
+
+    fn source(&self, row: usize) -> usize {
+        let n = self.jumps.partition_point(|&(at, _)| at <= row);
+        row.saturating_add(self.skipped(n))
+    }
+
+    fn segment_ends(&self, rows: usize) -> Vec<usize> {
+        self.jumps
+            .iter()
+            .map(|&(at, _)| at - 1)
+            .chain(std::iter::once(rows))
+            .collect()
+    }
+
+    fn neighbors(&self, first: usize, last: usize, radius: usize, count: usize) -> (usize, usize) {
+        let n = self.jumps.partition_point(|&(at, _)| at <= first);
+        let left = self
+            .jumps
+            .get(..n)
+            .and_then(<[_]>::last)
+            .map_or(1, |&(at, _)| at);
+        let right = self.jumps.get(n).map_or(count, |&(at, _)| at - 1);
+        (
+            first.saturating_sub(radius).max(left),
+            last.saturating_add(radius).min(right),
+        )
+    }
+}
+
+struct OracleDoc<'a> {
+    cleaned: &'a str,
+    jumps: &'a [(usize, usize)],
+    truncated: bool,
+    omitted_lines: usize,
+    handle: &'a str,
+}
+
+struct OracleGrep<'a> {
+    pattern: &'a str,
+    limit: usize,
+    from: usize,
+    context: usize,
+    output: ViewFormat,
+}
+
+/// Exact `40d33fc` baseline `grep_page` oracle (always scans from byte 0 and filters `hit < from`),
+/// returning the full `RawSlice` (`text` + `truncation_notice`) for byte-for-byte parity checks.
+fn oracle_40d33fc_grep_page(doc: &OracleDoc<'_>, q: &OracleGrep<'_>) -> Result<RawSlice> {
+    let mut line_starts = Vec::new();
+    let mut offset = 0usize;
+    for row in doc.cleaned.split_inclusive('\n') {
+        line_starts.push(offset);
+        offset += row.len();
+    }
+    let line_count = line_starts.len();
+    let map = OracleMap { jumps: doc.jumps };
+    let row_of = |at: usize| line_starts.partition_point(|&s| s <= at);
+    let rows_slice = |first: usize, last: usize| -> &str {
+        let off = |index: usize| line_starts.get(index).copied().unwrap_or(doc.cleaned.len());
+        doc.cleaned.get(off(first - 1)..off(last)).unwrap_or("")
+    };
+
+    let mut notes = Vec::new();
+    if doc.omitted_lines > 0 {
+        let unit = if doc.omitted_lines == 1 {
+            "line"
+        } else {
+            "lines"
+        };
+        notes.push(format!(
+            "partial log: omitted {} malformed private JSON {unit}",
+            doc.omitted_lines
+        ));
+    }
+    if doc.truncated || !doc.jumps.is_empty() || map.source(line_count) > line_count {
+        notes.push("capture incomplete: searched retained lines only".to_owned());
+    }
+
+    let mut text = String::new();
+    let mut seen = 0usize;
+    let mut next = 1usize;
+    let mut incomplete_window = false;
+    let mut visit = |first: usize, last: usize| -> bool {
+        let hit = map.source(first);
+        if hit < q.from {
+            return true;
+        }
+        if incomplete_window || seen == q.limit {
+            let mode = match q.output {
+                ViewFormat::Raw => "--raw".to_owned(),
+                ViewFormat::Numbered(budget) => format!("--max-bytes {}", budget.get()),
+            };
+            let reason = if incomplete_window {
+                "more matches"
+            } else {
+                "match limit"
+            };
+            notes.push(format!(
+                "{reason}, reuse pattern: broxy log grep --from {hit} -C {} {mode} --limit {} -- '{}' \"$pattern\"",
+                q.context,
+                q.limit.max(1),
+                doc.handle,
+            ));
+            return false;
+        }
+        seen += 1;
+        let (left, right) = map.neighbors(first, last, q.context, line_count);
+        for r in left.max(next)..=right {
+            let body = rows_slice(r, r).trim_end_matches(['\r', '\n']);
+            let fits = match q.output {
+                ViewFormat::Raw => {
+                    text.push_str(body);
+                    text.push('\n');
+                    true
+                }
+                ViewFormat::Numbered(budget) => {
+                    let prefix = format!("{}: ", map.source(r));
+                    if prefix.len() + body.len() + 1 > budget.get().saturating_sub(text.len()) {
+                        false
+                    } else {
+                        text.push_str(&prefix);
+                        text.push_str(body);
+                        text.push('\n');
+                        true
+                    }
+                }
+            };
+            if !fits {
+                let n = map.source(r);
+                let end = map.source(right);
+                let mode = match q.output {
+                    ViewFormat::Numbered(budget) if n < end => {
+                        format!("--max-bytes {}", budget.get())
+                    }
+                    ViewFormat::Raw | ViewFormat::Numbered(_) => "--raw".to_owned(),
+                };
+                notes.push(format!(
+                    "byte limit at line {n} (match {hit}), next: broxy log slice {mode} '{}' {n}..{end}",
+                    doc.handle,
+                ));
+                incomplete_window = true;
+                return true;
+            }
+            next = r + 1;
+        }
+        true
+    };
+
+    let mut pending: Option<(usize, usize)> = None;
+    let mut accept = |start: usize, end: usize| -> bool {
+        let line = row_of(start);
+        if line == 0 {
+            return true;
+        }
+        let last = row_of(end.saturating_sub(1).max(start));
+        if let Some((first, furthest)) = &mut pending
+            && *first == line
+        {
+            *furthest = (*furthest).max(last);
+            return true;
+        }
+        pending
+            .replace((line, last))
+            .is_none_or(|(a, b)| visit(a, b))
+    };
+
+    let mut stopped = false;
+    if !q.pattern.is_empty()
+        && !q
+            .pattern
+            .bytes()
+            .any(|b| b"\n\r\\.+*?()|[]{}^$".contains(&b))
+    {
+        for (at, matched) in doc.cleaned.match_indices(q.pattern) {
+            if !accept(at, at + matched.len()) {
+                stopped = true;
+                break;
+            }
+        }
+    } else {
+        let regex = Regex::new(q.pattern)?;
+        let mut start = 0usize;
+        for stop in map.segment_ends(line_count) {
+            let end = line_starts.get(stop).copied().unwrap_or(doc.cleaned.len());
+            let input = Input::new(doc.cleaned).span(start..end);
+            for hit in regex.find_iter(input) {
+                if hit.start() == end && end < doc.cleaned.len() {
+                    break;
+                }
+                if !accept(hit.start(), hit.end()) {
+                    stopped = true;
+                    break;
+                }
+            }
+            if stopped {
+                break;
+            }
+            start = end;
+        }
+    }
+    if !stopped && let Some((first, last)) = pending {
+        visit(first, last);
+    }
+    Ok(RawSlice {
+        text,
+        truncation_notice: (!notes.is_empty()).then(|| notes.join(" | ")),
+    })
+}
+
+#[test]
+fn regex_from_preserves_earlier_segment_non_overlapping_match_explicit() -> Result {
+    let mut store = store_with("a\nb\nc\n", vec![])?;
+    let expected = RawSlice {
+        text: String::new(),
+        truncation_notice: None,
+    };
+    let numbered = ViewFormat::Numbered(ByteBudget::try_from(4096)?);
+    for output in [ViewFormat::Raw, numbered] {
+        let res_ab_or_b = run_grep_view(&mut store, r"a\nb|b", 20, 2, 0, output)?;
+        assert_eq!(
+            res_ab_or_b, expected,
+            "r\"a\\nb|b\" at from=2 must be empty (consumed by line-1 match)"
+        );
+        let res_ab_or_bc = run_grep_view(&mut store, r"a\nb|b\nc", 20, 2, 0, output)?;
+        assert_eq!(
+            res_ab_or_bc, expected,
+            "r\"a\\nb|b\\nc\" at from=2 must be empty (consumed by line-1 match)"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn grep_page_full_raw_slice_parity_against_40d33fc_oracle() -> Result {
+    let handle = log_handle_str()?;
+    let text = "a\nb\nc\nword b word\nfoo bar\nb\n\na\nb\nc\n";
+    let anchor_patterns = [
+        "b",
+        "word",
+        "missing_lit",
+        r"a\nb|b",
+        r"a\nb|b\nc",
+        r"(?s)a.*b|b",
+        "^a",
+        "^b",
+        "c$",
+        "b$",
+        "(?m)^b",
+        "(?m)b$",
+        "(?m)^$",
+        r"\Aa",
+        r"\Ab",
+        r"c\n\z",
+        r"\bb\b",
+        "",
+    ];
+
+    let doc_configs: &[(&[(usize, usize)], bool, usize)] = &[
+        (&[], false, 0),
+        (&[], true, 1),
+        (&[(4, 10), (8, 25)], true, 3),
+        (&[(1, 5), (5, 15)], false, 0),
+    ];
+
+    let tight_budget = ViewFormat::Numbered(ByteBudget::try_from(24)?);
+    let wide_budget = ViewFormat::Numbered(ByteBudget::try_from(4096)?);
+    let all_formats = [ViewFormat::Raw, tight_budget, wide_budget];
+    let compact_formats = [tight_budget, wide_budget];
+
+    for &(jumps, truncated, omitted) in doc_configs {
+        let mut store = store_with_meta(text, jumps.to_vec(), truncated, omitted)?;
+        let doc = OracleDoc {
+            cleaned: text,
+            jumps,
+            truncated,
+            omitted_lines: omitted,
+            handle: &handle,
+        };
+        let line_count = text.split_inclusive('\n').count();
+        let retained_end = line_count + jumps.last().map_or(0, |&(_, skip)| skip);
+        let froms = [
+            1usize,
+            2,
+            3,
+            5,
+            retained_end,
+            retained_end + 1,
+            retained_end + 50,
+        ];
+        let full_matrix_patterns = ["b", r"a\nb|b", r"a\nb|b\nc", "(?m)^b", "(?m)^$", ""];
+
+        for pattern in anchor_patterns {
+            let (contexts, limits, fmts): (&[usize], &[usize], &[ViewFormat]) =
+                if full_matrix_patterns.contains(&pattern) {
+                    (&[0, 1, 2], &[1, 2, 20], &all_formats)
+                } else {
+                    (&[0, 1], &[2, 20], &compact_formats)
+                };
+            for &from in &froms {
+                for &context in contexts {
+                    for &limit in limits {
+                        for &output in fmts {
+                            let actual =
+                                run_grep_view(&mut store, pattern, limit, from, context, output)?;
+                            let expected = oracle_40d33fc_grep_page(
+                                &doc,
+                                &OracleGrep {
+                                    pattern,
+                                    limit,
+                                    from,
+                                    context,
+                                    output,
+                                },
+                            )?;
+                            assert_eq!(
+                                actual, expected,
+                                "RawSlice mismatch: pat={pattern:?} jumps={jumps:?} trunc={truncated} omit={omitted} from={from} C={context} lim={limit}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // Real paginated walk following `--from N` hints from `truncation_notice`.
+        for pattern in ["b", r"a\nb|b", "(?m)^b"] {
+            for &output in &all_formats {
+                let mut cursor = 1usize;
+                for _ in 0..32 {
+                    let actual = run_grep_view(&mut store, pattern, 2, cursor, 1, output)?;
+                    let expected = oracle_40d33fc_grep_page(
+                        &doc,
+                        &OracleGrep {
+                            pattern,
+                            limit: 2,
+                            from: cursor,
+                            context: 1,
+                            output,
+                        },
+                    )?;
+                    assert_eq!(
+                        actual, expected,
+                        "paged RawSlice mismatch pat={pattern:?} cursor={cursor}"
+                    );
+                    match extract_next_from(actual.truncation_notice.as_deref()) {
+                        Some(next) => {
+                            assert!(next > cursor);
+                            cursor = next;
+                        }
+                        None => break,
+                    }
+                }
+            }
+        }
+
+        // Past-EOF check for plain literal, valid regex, and invalid regex.
+        let past_eof = retained_end + 200;
+        let expected_empty = oracle_40d33fc_grep_page(
+            &doc,
+            &OracleGrep {
+                pattern: "b",
+                limit: 10,
+                from: past_eof,
+                context: 1,
+                output: ViewFormat::Numbered(ByteBudget::try_from(4096)?),
+            },
+        )?;
+        assert!(expected_empty.text.is_empty());
+        assert_eq!(
+            run_grep_view(
+                &mut store,
+                "b",
+                10,
+                past_eof,
+                1,
+                ViewFormat::Numbered(ByteBudget::try_from(4096)?),
+            )?,
+            expected_empty
+        );
+        assert_eq!(
+            run_grep_view(
+                &mut store,
+                r"a\nb|b",
+                10,
+                past_eof,
+                1,
+                ViewFormat::Numbered(ByteBudget::try_from(4096)?),
+            )?,
+            expected_empty
+        );
+        let bad_view = LogView::Grep {
+            pattern: "unclosed(".to_owned(),
+            max_matches: 10,
+            from: NonZeroUsize::new(past_eof).ok_or("nonzero from")?,
+            context: Context::try_from(0)?,
+            output: ViewFormat::Raw,
+        };
+        assert!(matches!(
+            store.view_at(LOG_KEY, bad_view, 1),
+            Err(LogZoomError::InvalidPattern(_))
+        ));
+    }
+
+    // Plain literal on the tail of a large 20,000-line log: verify all 20 tail lines and exact
+    // `truncation_notice` across full-page, multi-page, and byte-limited queries.
+    let mut big_log = String::with_capacity(420_000);
+    for idx in 1..=20_000usize {
+        if idx > 19_980 {
+            big_log.push_str(&format!("TAIL_HIT line={idx}\n"));
+        } else {
+            big_log.push_str(&format!("filler row={idx}\n"));
+        }
+    }
+    let mut tail_store = store_with_meta(&big_log, vec![], false, 2)?;
+    let tail_doc = OracleDoc {
+        cleaned: &big_log,
+        jumps: &[],
+        truncated: false,
+        omitted_lines: 2,
+        handle: &handle,
+    };
+
+    // Single page retrieving all 20 tail lines directly from `--from 19981`.
+    let full_budget = ViewFormat::Numbered(ByteBudget::try_from(4096)?);
+    let all_20 = run_grep_view(&mut tail_store, "TAIL_HIT", 20, 19_981, 0, full_budget)?;
+    let expected_all_20 = oracle_40d33fc_grep_page(
+        &tail_doc,
+        &OracleGrep {
+            pattern: "TAIL_HIT",
+            limit: 20,
+            from: 19_981,
+            context: 0,
+            output: full_budget,
+        },
+    )?;
+    assert_eq!(all_20, expected_all_20);
+    let parsed_20 = parse_numbered_rows(&all_20.text);
+    assert_eq!(parsed_20.len(), 20);
+    for (offset, (line_no, body)) in parsed_20.iter().enumerate() {
+        let expected_line = 19_981 + offset;
+        assert_eq!(*line_no, expected_line);
+        assert_eq!(body, &format!("TAIL_HIT line={expected_line}"));
+    }
+    assert_eq!(
+        all_20.truncation_notice.as_deref(),
+        Some("partial log: omitted 2 malformed private JSON lines")
+    );
+
+    // Multi-page and tight byte-budget pagination on the same 20 tail lines.
+    for (limit, output) in [
+        (7usize, full_budget),
+        (20usize, ViewFormat::Numbered(ByteBudget::try_from(120)?)),
+        (8usize, ViewFormat::Raw),
+    ] {
+        let mut cursor = 19_981usize;
+        let mut collected = Vec::new();
+        for _ in 0..10 {
+            let actual = run_grep_view(&mut tail_store, "TAIL_HIT", limit, cursor, 0, output)?;
+            let expected = oracle_40d33fc_grep_page(
+                &tail_doc,
+                &OracleGrep {
+                    pattern: "TAIL_HIT",
+                    limit,
+                    from: cursor,
+                    context: 0,
+                    output,
+                },
+            )?;
+            assert_eq!(actual, expected, "tail literal mismatch cursor={cursor}");
+            collected.extend(actual.text.lines().map(ToOwned::to_owned));
+            match extract_next_from(actual.truncation_notice.as_deref()) {
+                Some(next) => {
+                    assert!(next > cursor);
+                    cursor = next;
+                }
+                None => break,
+            }
+        }
+        if matches!(output, ViewFormat::Raw) || limit == 7 {
+            assert_eq!(collected.len(), 20, "limit={limit}");
+        }
+    }
     Ok(())
 }

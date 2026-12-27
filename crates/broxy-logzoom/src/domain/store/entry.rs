@@ -228,7 +228,7 @@ impl LogEntry {
         let mut pending: Option<(usize, usize)> = None;
         let mut accept = |start: usize, end: usize| {
             let line = row(start);
-            if line == 0 { return true; }
+            if line < first_row { return true; }
             let last = row(end.saturating_sub(1).max(start));
             if let Some((first, furthest)) = &mut pending
                 && *first == line
@@ -251,7 +251,7 @@ impl LogEntry {
             for stop in self.map.segment_ends(self.line_count()) {
                 let end = self.line_starts.get(stop).copied().unwrap_or(self.cleaned.len());
                 if end > from_byte {
-                    let input = regex_automata::Input::new(&self.cleaned).span(start.max(from_byte)..end);
+                    let input = regex_automata::Input::new(&self.cleaned).span(start..end);
                     for hit in regex.find_iter(input) {
                         if hit.start() == end && end < self.cleaned.len() { break; }
                         if !accept(hit.start(), hit.end()) { return Ok(()); }
