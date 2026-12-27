@@ -1,5 +1,7 @@
 //! МИС / FHIR / СЭМД clinical lab renderers for Arms A, B, C1, C2, and D.
 
+use std::collections::HashMap;
+
 use broxy_vault::RefKind;
 
 use super::arms_render::{TurnPayload, assign_synth, format_legend_delta, synth_handle};
@@ -80,7 +82,13 @@ pub fn render_labs_aliased(
         String::from("pt\tday\tmarker\tval\tunit\tflag\n")
     };
     for s in samples.iter().filter(|x| x.batch == batch) {
-        let pt = assign_synth(aliaser, AliasKind::Patient, RefKind::Env, &s.patient_tag, turn)?;
+        let pt = assign_synth(
+            aliaser,
+            AliasKind::Patient,
+            RefKind::Env,
+            &s.patient_tag,
+            turn,
+        )?;
         let val = format_tenths(s.value_tenths);
         if columnar {
             out.push_str(&format!(
@@ -108,14 +116,21 @@ pub fn render_labs_coproc(
     turn: u32,
 ) -> Result<TurnPayload, WireOptError> {
     let prev_len = aliaser.ledger().len();
+    let first_baselines = index_first_baselines(samples);
     let mut out = format!("COPROC mis_batch{batch} (T+Nd vs first observed baseline):\n");
     for s in samples.iter().filter(|x| x.batch == batch) {
-        let pt = assign_synth(aliaser, AliasKind::Patient, RefKind::Env, &s.patient_tag, turn)?;
+        let pt = assign_synth(
+            aliaser,
+            AliasKind::Patient,
+            RefKind::Env,
+            &s.patient_tag,
+            turn,
+        )?;
         let val = format_tenths(s.value_tenths);
-        let baseline = samples
-            .iter()
-            .find(|b| b.patient_tag == s.patient_tag && b.marker == s.marker)
-            .map_or(s.value_tenths, |b| b.value_tenths);
+        let baseline = first_baselines
+            .get(&(s.patient_tag.as_str(), s.marker.as_str()))
+            .copied()
+            .unwrap_or(s.value_tenths);
         let delta = s.value_tenths - baseline;
         let pct = if baseline > 0 {
             (delta * 100) / baseline
@@ -134,6 +149,16 @@ pub fn render_labs_coproc(
         data_block: out,
         legend_delta: format_legend_delta(aliaser, prev_len),
     })
+}
+
+fn index_first_baselines(samples: &[LabSample]) -> HashMap<(&str, &str), i64> {
+    let mut first_baselines = HashMap::new();
+    for sample in samples {
+        first_baselines
+            .entry((sample.patient_tag.as_str(), sample.marker.as_str()))
+            .or_insert(sample.value_tenths);
+    }
+    first_baselines
 }
 
 fn format_tenths(v: i64) -> String {

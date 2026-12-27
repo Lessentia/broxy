@@ -1,5 +1,6 @@
 //! High-entropy token load analyzer quantifying raw hex/UUID/account exposure to LLM attention.
 
+use broxy_vault::{HANDLE_PREFIX, HANDLE_SUFFIX, MAX_HANDLE_BYTES, RefHandle};
 use serde::{Deserialize, Serialize};
 
 use super::tokenizer::{TokenizationProfile, estimate_tokens};
@@ -27,25 +28,11 @@ pub struct EntropyLoad {
 pub fn estimate_entropy_load(text: &str, profile: TokenizationProfile) -> EntropyLoad {
     let mut load = EntropyLoad::default();
     let bytes = text.as_bytes();
+    let mut close_cursor = CloseCursor::Unknown;
     let mut i = 0usize;
     while i < bytes.len() {
-        if let Some(rest) = text.get(i..)
-            && rest.starts_with("{{ref:")
-            && let Some(close) = rest.find("}}")
-            && let Some(handle_str) = rest.get(..close + 2)
-            && broxy_vault::RefHandle::parse(handle_str).is_ok()
-        {
-            if let Some(body) = handle_str
-                .strip_prefix("{{ref:")
-                .and_then(|s| s.strip_suffix("}}"))
-                && let Some((_, id_and_meta)) = body.split_once('_')
-            {
-                let hex_id = id_and_meta.split('|').next().unwrap_or("");
-                load.handle_hex_tokens = load
-                    .handle_hex_tokens
-                    .saturating_add(estimate_tokens(hex_id, profile));
-            }
-            i += close + 2;
+        if let Some(next_i) = try_consume_handle(text, i, &mut close_cursor, profile, &mut load) {
+            i = next_i;
             continue;
         }
         if let Some(uuid_str) = match_uuid_at(text, i) {
@@ -75,6 +62,71 @@ pub fn estimate_entropy_load(text: &str, profile: TokenizationProfile) -> Entrop
             .map_or(1, char::len_utf8);
     }
     load
+}
+
+/// Monotonic cursor caching the next `"}}"` byte offset at or after the current scan position.
+enum CloseCursor {
+    Unknown,
+    At(usize),
+    Exhausted,
+}
+
+impl CloseCursor {
+    fn next_at_or_after(&mut self, text: &str, start: usize) -> Option<usize> {
+        match *self {
+            Self::Exhausted => None,
+            Self::At(pos) => {
+                if pos >= start {
+                    Some(pos)
+                } else {
+                    self.scan_from(text, start)
+                }
+            }
+            Self::Unknown => self.scan_from(text, start),
+        }
+    }
+
+    fn scan_from(&mut self, text: &str, start: usize) -> Option<usize> {
+        let found = text
+            .get(start..)
+            .and_then(|rest| rest.find(HANDLE_SUFFIX))
+            .and_then(|rel| start.checked_add(rel));
+        *self = match found {
+            Some(pos) => Self::At(pos),
+            None => Self::Exhausted,
+        };
+        found
+    }
+}
+
+fn try_consume_handle(
+    text: &str,
+    start: usize,
+    close_cursor: &mut CloseCursor,
+    profile: TokenizationProfile,
+    load: &mut EntropyLoad,
+) -> Option<usize> {
+    let rest = text.get(start..)?;
+    if !rest.starts_with(HANDLE_PREFIX) {
+        return None;
+    }
+    let close = close_cursor.next_at_or_after(text, start)?;
+    let end = close.checked_add(HANDLE_SUFFIX.len())?;
+    let handle_str = text.get(start..end)?;
+    if handle_str.len() > MAX_HANDLE_BYTES || RefHandle::parse(handle_str).is_err() {
+        return None;
+    }
+    if let Some(body) = handle_str
+        .strip_prefix(HANDLE_PREFIX)
+        .and_then(|s| s.strip_suffix(HANDLE_SUFFIX))
+        && let Some((_, id_and_meta)) = body.split_once('_')
+    {
+        let hex_id = id_and_meta.split('|').next().unwrap_or("");
+        load.handle_hex_tokens = load
+            .handle_hex_tokens
+            .saturating_add(estimate_tokens(hex_id, profile));
+    }
+    Some(end)
 }
 
 fn classify_hex_or_digit_run(run: &str, profile: TokenizationProfile, load: &mut EntropyLoad) {
