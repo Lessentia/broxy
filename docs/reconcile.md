@@ -11,6 +11,7 @@ broxy reconcile --key id before.json after.jsonl
 broxy reconcile --key invoice --amount cents old.jsonl new.jsonl
 broxy reconcile --key id --field updated_at --field status before.json after.jsonl
 broxy reconcile --key invoice --amount cents --field status old.jsonl new.jsonl
+broxy reconcile --key invoice --amount cents --only amount-mismatch --offset 0 old.jsonl new.jsonl
 ```
 
 Без параметров сравниваются списки идентификаторов или хэшей.
@@ -79,10 +80,23 @@ broxy reconcile --key invoice --amount cents --field status old.jsonl new.jsonl
   При `scope` равенство `verdict: "equal"` относится только к выбранной области и не утверждает равенство невыбранных полей.
 * `field_changes` появляется только при `--field` и содержит точное число однозначных пар (`matched + changed`),
   в которых значение соответствующего выбранного поля отличается, строго в порядке передачи `--field`.
-* `samples` содержит позиции для первых 16 несовпадающих ключей в порядке первой позиции в старом файле,
-  затем в новом. Каждый пример содержит только вид расхождения и первые две позиции
-  с каждой стороны. Пустой список обозначает отсутствие ключа.
-  `omitted` показывает число остальных несовпадающих ключей. Счётчики охватывают оба файла целиком.
+* `samples` содержит позиции для до 16 несовпадающих ключей в порядке первой позиции в старом файле,
+  затем в новом (порядок приватных ключей не раскрывается). Каждый пример содержит только вид расхождения
+  и первые две позиции с каждой стороны. Пустой список обозначает отсутствие ключа.
+  `omitted` показывает число остальных отфильтрованных расхождений **после** текущей страницы.
+  Счётчики верхнего уровня (`matched`, `changed`, `before_only`, `after_only`, дубликаты, `amounts`, `field_changes`, `verdict`)
+  всегда охватывают оба файла целиком и не меняются от `--only` и `--offset`.
+* Опциональные флаги `--only KIND` и `--offset N` управляют только выборкой `samples` для адресной дочитки позиций без раскрытия данных:
+  * `--only KIND` принимает значения `all` (по умолчанию), `amount-mismatch` (требует `--amount`; только однозначные пары с разными суммами),
+    `changed`, `before-only`, `after-only`, `ambiguous`.
+  * `--offset N` (неотрицательное целое, по умолчанию `0`) пропускает первые `N` отсортированных позиций выбранного фильтра
+    и возвращает следующие до 16; при `offset >= matching` возвращает `samples: []` и `omitted: 0`.
+  * При значениях по умолчанию (`all` и `offset == 0`, включая явный `--only all --offset 0`) поле `sample_window` не выводится,
+    и формат ответа побайтно совпадает с `broxy.reconcile.v1`.
+  * Если задан `--only` отличный от `all` или `--offset > 0`, добавляется компактное поле
+    `sample_window: {"filter": ..., "offset": N, "matching": M}` (значения `filter` в `snake_case`:
+    `all`, `amount_mismatch`, `changed`, `before_only`, `after_only`, `ambiguous`), где `matching` — полное число расхождений,
+    прошедших фильтр.
 
 `--amount` требует `--key` и другое поле с целыми суммами в одной минимальной единице.
 При одновременном использовании `--amount` и `--field` поле суммы всегда участвует в проверке равенства

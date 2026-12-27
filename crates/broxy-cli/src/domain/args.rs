@@ -239,6 +239,8 @@ impl Options {
                     self.string("--key")?,
                     self.string("--amount")?,
                     self.strings("--field")?,
+                    self.string("--only")?.as_deref(),
+                    self.string("--offset")?.as_deref(),
                 )?,
             },
             ("validate", [f, rest @ ..]) if rest.len() <= 1 => Command::Validate {

@@ -839,3 +839,637 @@ fn non_utf8_field_option_is_rejected_without_leaking_paths() -> Result {
     assert_eq!(out.stderr, b"broxy: expected UTF-8 text\n");
     Ok(())
 }
+
+#[test]
+fn amount_mismatch_pagination_recovers_all_160_pairs_across_8192_noisy_rows() -> Result {
+    use std::collections::BTreeSet;
+
+    const ROWS: usize = 8192;
+    const MISMATCHES: usize = 160;
+    const START: usize = ROWS - MISMATCHES;
+    const ROTATION: usize = 37;
+
+    let mut before = Vec::with_capacity(ROWS * 56);
+    for idx in 0..ROWS {
+        let line = format!(
+            "{{\"private_i\":\"private_doc_{idx:04}\",\"private_t\":1,\"private_v\":10000}}\n"
+        );
+        before.extend_from_slice(line.as_bytes());
+    }
+
+    let mut after = Vec::with_capacity(ROWS * 56);
+    let mut expected_pairs = BTreeSet::new();
+    for after_idx in 0..ROWS {
+        let before_idx = (after_idx + ROTATION) % ROWS;
+        let amount = if before_idx >= START {
+            let k = before_idx - START;
+            let step = i64::try_from(k / 2 + 1)?;
+            let delta = if k.is_multiple_of(2) { step } else { -step };
+            expected_pairs.insert((before_idx + 1, after_idx + 1));
+            10000 + delta
+        } else {
+            10000
+        };
+        let line = format!(
+            "{{\"private_i\":\"private_doc_{before_idx:04}\",\"private_t\":2,\"private_v\":{amount}}}\n"
+        );
+        after.extend_from_slice(line.as_bytes());
+    }
+    assert_eq!(expected_pairs.len(), MISMATCHES);
+
+    let base_args = &["--key", "private_i", "--amount", "private_v"];
+    let baseline_out = run(base_args, &before, &after)?;
+    let baseline = report(&baseline_out, 1)?;
+    assert_eq!(baseline["schema"], "broxy.reconcile.v1");
+    assert_eq!(baseline["verdict"], "different");
+    assert_eq!(baseline["before_rows"], ROWS);
+    assert_eq!(baseline["after_rows"], ROWS);
+    assert_eq!(baseline["matched"], 0);
+    assert_eq!(baseline["changed"], ROWS);
+    assert_eq!(
+        baseline["amounts"],
+        json!({"mismatches": MISMATCHES, "net_delta_minor": "0"})
+    );
+    assert_eq!(baseline["omitted"], ROWS - 16);
+    assert!(baseline.get("sample_window").is_none());
+    let baseline_samples = baseline["samples"].as_array().ok_or("missing samples")?;
+    assert_eq!(baseline_samples.len(), 16);
+    for (slot, sample) in baseline_samples.iter().enumerate() {
+        assert_eq!(sample["before"], json!([slot + 1]));
+        let pos = sample["before"][0].as_u64().ok_or("missing before pos")?;
+        assert!(usize::try_from(pos)? <= START);
+    }
+
+    // Explicit default flags remain byte-for-byte identical to the baseline v1 format.
+    let explicit_default = run(
+        &[
+            "--key",
+            "private_i",
+            "--amount",
+            "private_v",
+            "--only",
+            "all",
+            "--offset",
+            "0",
+        ],
+        &before,
+        &after,
+    )?;
+    assert_eq!(explicit_default.stdout, baseline_out.stdout);
+
+    // Paginate --only amount-mismatch across all 10 pages (0, 16, ..., 144).
+    let mut collected = BTreeSet::new();
+    let mut prev_before = 0usize;
+    for offset in (0..MISMATCHES).step_by(16) {
+        let offset_str = offset.to_string();
+        let page_out = run(
+            &[
+                "--key",
+                "private_i",
+                "--amount",
+                "private_v",
+                "--only",
+                "amount-mismatch",
+                "--offset",
+                &offset_str,
+            ],
+            &before,
+            &after,
+        )?;
+        let page = report(&page_out, 1)?;
+        assert_eq!(page["verdict"], "different");
+        assert_eq!(page["before_rows"], ROWS);
+        assert_eq!(page["after_rows"], ROWS);
+        assert_eq!(page["matched"], 0);
+        assert_eq!(page["changed"], ROWS);
+        assert_eq!(page["before_only"], 0);
+        assert_eq!(page["after_only"], 0);
+        assert_eq!(page["before_duplicates"], 0);
+        assert_eq!(page["after_duplicates"], 0);
+        assert_eq!(page["ambiguous_keys"], 0);
+        assert_eq!(
+            page["amounts"],
+            json!({"mismatches": MISMATCHES, "net_delta_minor": "0"})
+        );
+        assert_eq!(
+            page["sample_window"],
+            json!({"filter": "amount_mismatch", "offset": offset, "matching": MISMATCHES})
+        );
+        assert_eq!(page["omitted"], MISMATCHES - (offset + 16));
+        let samples = page["samples"].as_array().ok_or("missing page samples")?;
+        assert_eq!(samples.len(), 16);
+        for sample in samples {
+            assert_eq!(sample["kind"], "changed");
+            let b = usize::try_from(sample["before"][0].as_u64().ok_or("missing before")?)?;
+            let a = usize::try_from(sample["after"][0].as_u64().ok_or("missing after")?)?;
+            assert!(b > prev_before);
+            prev_before = b;
+            assert!(collected.insert((b, a)));
+        }
+    }
+    assert_eq!(collected, expected_pairs);
+
+    // Terminal empty pages at offset == matching and offset > matching.
+    for terminal_offset in [MISMATCHES, MISMATCHES + 500] {
+        let offset_str = terminal_offset.to_string();
+        let end = report(
+            &run(
+                &[
+                    "--key",
+                    "private_i",
+                    "--amount",
+                    "private_v",
+                    "--only",
+                    "amount-mismatch",
+                    "--offset",
+                    &offset_str,
+                ],
+                &before,
+                &after,
+            )?,
+            1,
+        )?;
+        assert_eq!(end["changed"], ROWS);
+        assert_eq!(
+            end["amounts"],
+            json!({"mismatches": MISMATCHES, "net_delta_minor": "0"})
+        );
+        assert_eq!(
+            end["sample_window"],
+            json!({"filter": "amount_mismatch", "offset": terminal_offset, "matching": MISMATCHES})
+        );
+        assert_eq!(end["samples"], json!([]));
+        assert_eq!(end["omitted"], 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn only_filters_select_each_kind_without_altering_counts_or_verdict() -> Result {
+    let before = br#"[
+        {"private_invoice":"private_eq","private_cents":100,"private_note":"same"},
+        {"private_invoice":"private_note_1","private_cents":200,"private_note":"old1"},
+        {"private_invoice":"private_amt_1","private_cents":300,"private_note":"same"},
+        {"private_invoice":"private_left_1","private_cents":400,"private_note":"x"},
+        {"private_invoice":"private_dup_1","private_cents":500,"private_note":"d1"},
+        {"private_invoice":"private_dup_1","private_cents":501,"private_note":"d2"},
+        {"private_invoice":"private_note_2","private_cents":600,"private_note":"old2"},
+        {"private_invoice":"private_amt_2","private_cents":700,"private_note":"same"},
+        {"private_invoice":"private_left_2","private_cents":800,"private_note":"x"}
+    ]"#;
+    let after = br#"[
+        {"private_invoice":"private_right_1","private_cents":900,"private_note":"r1"},
+        {"private_invoice":"private_eq","private_cents":100,"private_note":"same"},
+        {"private_invoice":"private_note_1","private_cents":200,"private_note":"new1"},
+        {"private_invoice":"private_amt_1","private_cents":310,"private_note":"same"},
+        {"private_invoice":"private_dup_1","private_cents":500,"private_note":"d1"},
+        {"private_invoice":"private_note_2","private_cents":600,"private_note":"new2"},
+        {"private_invoice":"private_amt_2","private_cents":695,"private_note":"same"},
+        {"private_invoice":"private_right_2","private_cents":950,"private_note":"r2"},
+        {"private_invoice":"private_dup_2","private_cents":10,"private_note":"a"},
+        {"private_invoice":"private_dup_2","private_cents":11,"private_note":"b"}
+    ]"#;
+
+    let check_common = |json: &Value| {
+        assert_eq!(json["verdict"], "ambiguous");
+        assert_eq!(json["before_rows"], 9);
+        assert_eq!(json["after_rows"], 10);
+        assert_eq!(json["matched"], 1);
+        assert_eq!(json["changed"], 4);
+        assert_eq!(json["before_only"], 2);
+        assert_eq!(json["after_only"], 2);
+        assert_eq!(json["before_duplicates"], 1);
+        assert_eq!(json["after_duplicates"], 1);
+        assert_eq!(json["ambiguous_keys"], 2);
+        assert_eq!(
+            json["amounts"],
+            json!({"mismatches": 2, "net_delta_minor": "5"})
+        );
+    };
+
+    let base = report(&run(TABLE, before, after)?, 1)?;
+    check_common(&base);
+    assert!(base.get("sample_window").is_none());
+
+    let cases: &[(&str, &str, usize, Value)] = &[
+        (
+            "amount-mismatch",
+            "amount_mismatch",
+            2,
+            json!([
+                {"kind": "changed", "before": [3], "after": [4]},
+                {"kind": "changed", "before": [8], "after": [7]}
+            ]),
+        ),
+        (
+            "changed",
+            "changed",
+            4,
+            json!([
+                {"kind": "changed", "before": [2], "after": [3]},
+                {"kind": "changed", "before": [3], "after": [4]},
+                {"kind": "changed", "before": [7], "after": [6]},
+                {"kind": "changed", "before": [8], "after": [7]}
+            ]),
+        ),
+        (
+            "before-only",
+            "before_only",
+            2,
+            json!([
+                {"kind": "before_only", "before": [4], "after": []},
+                {"kind": "before_only", "before": [9], "after": []}
+            ]),
+        ),
+        (
+            "after-only",
+            "after_only",
+            2,
+            json!([
+                {"kind": "after_only", "before": [], "after": [1]},
+                {"kind": "after_only", "before": [], "after": [8]}
+            ]),
+        ),
+        (
+            "ambiguous",
+            "ambiguous",
+            2,
+            json!([
+                {"kind": "ambiguous", "before": [5, 6], "after": [5]},
+                {"kind": "ambiguous", "before": [], "after": [9, 10]}
+            ]),
+        ),
+    ];
+
+    for (cli_kind, json_kind, matching, expected_samples) in cases {
+        let out = report(
+            &run(
+                &[
+                    "--key",
+                    "private_invoice",
+                    "--amount",
+                    "private_cents",
+                    "--only",
+                    cli_kind,
+                ],
+                before,
+                after,
+            )?,
+            1,
+        )?;
+        check_common(&out);
+        assert_eq!(
+            out["sample_window"],
+            json!({"filter": json_kind, "offset": 0, "matching": matching})
+        );
+        assert_eq!(out["samples"], *expected_samples);
+        assert_eq!(out["omitted"], 0);
+    }
+
+    // --offset with default filter exposes sample_window with filter "all".
+    let paged_all = report(
+        &run(
+            &[
+                "--key",
+                "private_invoice",
+                "--amount",
+                "private_cents",
+                "--offset",
+                "8",
+            ],
+            before,
+            after,
+        )?,
+        1,
+    )?;
+    check_common(&paged_all);
+    assert_eq!(
+        paged_all["sample_window"],
+        json!({"filter": "all", "offset": 8, "matching": 10})
+    );
+    assert_eq!(
+        paged_all["samples"],
+        json!([
+            {"kind": "after_only", "before": [], "after": [8]},
+            {"kind": "ambiguous", "before": [], "after": [9, 10]}
+        ])
+    );
+    assert_eq!(paged_all["omitted"], 0);
+
+    // Filter with zero matches preserves non-equal verdict and counts.
+    let diff_only_changed = report(
+        &run(
+            &["--key", "private_invoice", "--only", "before-only"],
+            br#"[{"private_invoice":"private_a","private_note":"old"}]"#,
+            br#"[{"private_invoice":"private_a","private_note":"new"}]"#,
+        )?,
+        1,
+    )?;
+    assert_eq!(diff_only_changed["verdict"], "different");
+    assert_eq!(diff_only_changed["changed"], 1);
+    assert_eq!(
+        diff_only_changed["sample_window"],
+        json!({"filter": "before_only", "offset": 0, "matching": 0})
+    );
+    assert_eq!(diff_only_changed["samples"], json!([]));
+    assert_eq!(diff_only_changed["omitted"], 0);
+
+    // Equal inputs with an active filter keep exit 0 and verdict "equal".
+    let equal_filtered = report(
+        &run(
+            &["--only", "before-only"],
+            br#"["private_1","private_2"]"#,
+            br#"["private_2","private_1"]"#,
+        )?,
+        0,
+    )?;
+    assert_eq!(equal_filtered["verdict"], "equal");
+    assert_eq!(
+        equal_filtered["sample_window"],
+        json!({"filter": "before_only", "offset": 0, "matching": 0})
+    );
+    assert_eq!(equal_filtered["samples"], json!([]));
+    assert_eq!(equal_filtered["omitted"], 0);
+
+    // --only amount-mismatch composes cleanly with --field and --scope.
+    let scoped = report(
+        &run(
+            &[
+                "--key",
+                "private_invoice",
+                "--amount",
+                "private_cents",
+                "--field",
+                "private_note",
+                "--only",
+                "amount-mismatch",
+            ],
+            before,
+            after,
+        )?,
+        1,
+    )?;
+    assert_eq!(scoped["scope"], "selected_fields_and_amount");
+    assert_eq!(scoped["field_changes"], json!([2]));
+    assert_eq!(
+        scoped["sample_window"],
+        json!({"filter": "amount_mismatch", "offset": 0, "matching": 2})
+    );
+    assert_eq!(
+        scoped["samples"],
+        json!([
+            {"kind": "changed", "before": [3], "after": [4]},
+            {"kind": "changed", "before": [8], "after": [7]}
+        ])
+    );
+    Ok(())
+}
+
+#[test]
+fn only_and_offset_reject_invalid_flags_and_preserve_overflow_checks() -> Result {
+    let good = br#"[{"private_invoice":"private_a","private_cents":10}]"#;
+    for flags in [
+        &["--only", "amount-mismatch"][..],
+        &["--key", "private_invoice", "--only", "amount-mismatch"],
+        &[
+            "--key",
+            "private_invoice",
+            "--amount",
+            "private_cents",
+            "--only",
+            "unknown",
+        ],
+        &[
+            "--key",
+            "private_invoice",
+            "--amount",
+            "private_cents",
+            "--only",
+            "private_secret",
+        ],
+        &[
+            "--key",
+            "private_invoice",
+            "--amount",
+            "private_cents",
+            "--only",
+            "amount_mismatch",
+        ],
+        &[
+            "--key",
+            "private_invoice",
+            "--amount",
+            "private_cents",
+            "--only",
+            "changed",
+            "--only",
+            "before-only",
+        ],
+        &[
+            "--key",
+            "private_invoice",
+            "--amount",
+            "private_cents",
+            "--offset",
+            "0",
+            "--offset",
+            "16",
+        ],
+        &[
+            "--key",
+            "private_invoice",
+            "--amount",
+            "private_cents",
+            "--offset",
+            "-1",
+        ],
+        &[
+            "--key",
+            "private_invoice",
+            "--amount",
+            "private_cents",
+            "--offset",
+            "+1",
+        ],
+        &[
+            "--key",
+            "private_invoice",
+            "--amount",
+            "private_cents",
+            "--offset",
+            "abc",
+        ],
+        &[
+            "--key",
+            "private_invoice",
+            "--amount",
+            "private_cents",
+            "--offset",
+            "private_abc",
+        ],
+        &[
+            "--key",
+            "private_invoice",
+            "--amount",
+            "private_cents",
+            "--offset",
+            "99999999999999999999999",
+        ],
+        &[
+            "--key",
+            "private_invoice",
+            "--amount",
+            "private_cents",
+            "--only",
+            "",
+        ],
+        &[
+            "--key",
+            "private_invoice",
+            "--amount",
+            "private_cents",
+            "--offset",
+            "",
+        ],
+        &[
+            "--key",
+            "private_invoice",
+            "--amount",
+            "private_cents",
+            "--only",
+        ],
+        &[
+            "--key",
+            "private_invoice",
+            "--amount",
+            "private_cents",
+            "--offset",
+        ],
+        &[
+            "--key",
+            "private_invoice",
+            "--only",
+            "--amount",
+            "private_cents",
+        ],
+        &[
+            "--key",
+            "private_invoice",
+            "--offset",
+            "--amount",
+            "private_cents",
+        ],
+    ] {
+        let out = run(flags, good, good)?;
+        assert_eq!(out.status.code(), Some(2), "{flags:?}");
+        assert!(out.stdout.is_empty(), "{flags:?}");
+        assert!(!out.stderr.is_empty(), "{flags:?}");
+    }
+
+    // Overflow detection must remain fail-closed even when --only excludes changed rows.
+    let zero = br#"[{"private_invoice":1,"private_cents":0}]"#;
+    let max = br#"[{"private_invoice":1,"private_cents":9223372036854775807}]"#;
+    let min = br#"[{"private_invoice":1,"private_cents":-9223372036854775808}]"#;
+    let overflow = run(
+        &[
+            "--key",
+            "private_invoice",
+            "--amount",
+            "private_cents",
+            "--only",
+            "before-only",
+        ],
+        min,
+        max,
+    )?;
+    assert_eq!(overflow.status.code(), Some(2));
+    assert!(overflow.stdout.is_empty());
+    assert_eq!(overflow.stderr, b"broxy: amount overflow\n");
+    assert_eq!(
+        report(
+            &run(
+                &[
+                    "--key",
+                    "private_invoice",
+                    "--amount",
+                    "private_cents",
+                    "--only",
+                    "amount-mismatch",
+                ],
+                zero,
+                min,
+            )?,
+            1
+        )?["sample_window"]["matching"],
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn amount_mismatch_pagination_does_not_reveal_key_sort_order() -> Result {
+    let build = |keys: &[&str]| -> (Vec<u8>, Vec<u8>) {
+        let mut before = Vec::new();
+        let mut after = Vec::new();
+        for (i, key) in keys.iter().enumerate() {
+            before.extend_from_slice(
+                format!(
+                    "{{\"private_invoice\":\"{key}\",\"private_t\":1,\"private_cents\":100}}\n"
+                )
+                .as_bytes(),
+            );
+            let after_i = (i + 5) % keys.len();
+            let after_key = keys[after_i];
+            let cents = if after_i.is_multiple_of(3) { 100 } else { 101 };
+            after.extend_from_slice(
+                format!(
+                    "{{\"private_invoice\":\"{after_key}\",\"private_t\":2,\"private_cents\":{cents}}}\n"
+                )
+                .as_bytes(),
+            );
+        }
+        (before, after)
+    };
+
+    let asc_keys: Vec<String> = (0..36).map(|i| format!("private_a_{i:02}")).collect();
+    let desc_keys: Vec<String> = (0..36).rev().map(|i| format!("private_z_{i:02}")).collect();
+    let asc_refs: Vec<&str> = asc_keys.iter().map(String::as_str).collect();
+    let desc_refs: Vec<&str> = desc_keys.iter().map(String::as_str).collect();
+
+    let (before_a, after_a) = build(&asc_refs);
+    let (before_b, after_b) = build(&desc_refs);
+
+    for (offset, expected_len) in [("0", 16usize), ("8", 16), ("16", 8), ("24", 0)] {
+        let args = &[
+            "--key",
+            "private_invoice",
+            "--amount",
+            "private_cents",
+            "--only",
+            "amount-mismatch",
+            "--offset",
+            offset,
+        ];
+        let out_a = run(args, &before_a, &after_a)?;
+        let out_b = run(args, &before_b, &after_b)?;
+        let json_a = report(&out_a, 1)?;
+        assert_eq!(json_a["sample_window"]["matching"], 24);
+        let samples = json_a["samples"].as_array().ok_or("missing samples")?;
+        assert_eq!(samples.len(), expected_len);
+        assert_eq!(out_a.stdout, out_b.stdout);
+    }
+
+    // Help text advertises both new opt-in options.
+    let dir = TempDir::new()?;
+    let help_out = Command::new(env!("CARGO_BIN_EXE_broxy"))
+        .env_clear()
+        .env("HOME", dir.path())
+        .env("BROXY_FEEDBACK", "0")
+        .args(["reconcile", "--help"])
+        .output()?;
+    assert_eq!(help_out.status.code(), Some(0));
+    let help = String::from_utf8(help_out.stdout)?;
+    assert!(help.contains("--only KIND"), "missing --only KIND:\n{help}");
+    assert!(help.contains("--offset N"), "missing --offset N:\n{help}");
+    Ok(())
+}
