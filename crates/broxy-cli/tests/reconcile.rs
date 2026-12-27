@@ -88,6 +88,19 @@ fn equal_reorders_and_identical_duplicates_are_distinct_outcomes() -> Result {
         json["samples"],
         json!([{"kind":"ambiguous","before":[1,3],"after":[1,3]}])
     );
+
+    // Pin the v1 field order and trailing newline for both spellings of the defaults.
+    const V1: &str = concat!(
+        r#"{"schema":"broxy.reconcile.v1","verdict":"ambiguous","before_rows":4,"after_rows":4,"#,
+        r#""matched":1,"changed":0,"before_only":0,"after_only":0,"#,
+        r#""before_duplicates":2,"after_duplicates":2,"ambiguous_keys":1,"#,
+        r#""samples":[{"kind":"ambiguous","before":[1,3],"after":[1,3]}],"omitted":0}"#,
+        "\n",
+    );
+    assert_eq!(out.stdout.as_slice(), V1.as_bytes());
+    let explicit = run(&["--only", "all", "--offset", "0"], ids, ids)?;
+    report(&explicit, 1)?;
+    assert_eq!(explicit.stdout.as_slice(), V1.as_bytes());
     Ok(())
 }
 
@@ -970,7 +983,7 @@ fn amount_mismatch_pagination_recovers_all_160_pairs_across_8192_noisy_rows() ->
     assert_eq!(collected, expected_pairs);
 
     // Terminal empty pages at offset == matching and offset > matching.
-    for terminal_offset in [MISMATCHES, MISMATCHES + 500] {
+    for terminal_offset in [MISMATCHES, MISMATCHES + 500, usize::MAX] {
         let offset_str = terminal_offset.to_string();
         let end = report(
             &run(
