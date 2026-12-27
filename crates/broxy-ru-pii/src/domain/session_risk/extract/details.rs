@@ -2,7 +2,7 @@
 
 use std::sync::LazyLock;
 
-use aho_corasick::{AhoCorasick, BuildError, FindOverlappingIter};
+use aho_corasick::{AhoCorasick, AhoCorasickKind, BuildError, FindOverlappingIter};
 
 use super::super::{
     ExtractedSignal,
@@ -15,6 +15,10 @@ use super::super::{
     push_best,
 };
 
+type LazyAc = LazyLock<Result<AhoCorasick, BuildError>>;
+
+const AC_MIN_BYTES: usize = 8192;
+
 const NAME_FRAGMENT_PHRASES: &[&str] = &[
     "по фамилии на ",
     "фамилия начинается",
@@ -23,29 +27,21 @@ const NAME_FRAGMENT_PHRASES: &[&str] = &[
     "иниц. ",
 ];
 
-static CLINICAL_CONTEXT_AC: LazyLock<Result<AhoCorasick, BuildError>> = LazyLock::new(|| {
-    AhoCorasick::new(
-        PERSONAL_CLINICAL_PHRASES
-            .iter()
-            .copied()
-            .chain(PUBLIC_MEDICAL_NORM_PHRASES.iter().copied()),
-    )
-});
+fn build_ac(first: &[&str], second: &[&str]) -> Result<AhoCorasick, BuildError> {
+    AhoCorasick::builder()
+        .kind(Some(AhoCorasickKind::ContiguousNFA))
+        .build(first.iter().chain(second))
+}
 
-static RARE_CLINICAL_AC: LazyLock<Result<AhoCorasick, BuildError>> =
-    LazyLock::new(|| AhoCorasick::new(RARE_CLINICAL_STEMS));
+static CLINICAL_CONTEXT_AC: LazyAc =
+    LazyLock::new(|| build_ac(PERSONAL_CLINICAL_PHRASES, PUBLIC_MEDICAL_NORM_PHRASES));
 
-static NAME_FRAG_AC: LazyLock<Result<AhoCorasick, BuildError>> =
-    LazyLock::new(|| AhoCorasick::new(NAME_FRAGMENT_PHRASES));
+static RARE_CLINICAL_AC: LazyAc = LazyLock::new(|| build_ac(RARE_CLINICAL_STEMS, &[]));
 
-static FINANCIAL_AC: LazyLock<Result<AhoCorasick, BuildError>> = LazyLock::new(|| {
-    AhoCorasick::new(
-        PUBLIC_COMMERCIAL_PHRASES
-            .iter()
-            .copied()
-            .chain(FINANCIAL_DEAL_PHRASES.iter().copied()),
-    )
-});
+static NAME_FRAG_AC: LazyAc = LazyLock::new(|| build_ac(NAME_FRAGMENT_PHRASES, &[]));
+
+static FINANCIAL_AC: LazyAc =
+    LazyLock::new(|| build_ac(PUBLIC_COMMERCIAL_PHRASES, FINANCIAL_DEAL_PHRASES));
 
 enum ClinicalContext {
     SuppressedByPublicNorm,
@@ -53,11 +49,15 @@ enum ClinicalContext {
     Neutral,
 }
 
-fn overlapping<'a, 'h>(
-    ac: &'a Result<AhoCorasick, BuildError>,
-    haystack: &'h str,
-) -> Option<FindOverlappingIter<'a, 'h>> {
-    ac.as_ref().ok()?.try_find_overlapping_iter(haystack).ok()
+fn overlapping<'a, 'h>(ac: &'a LazyAc, haystack: &'h str) -> Option<FindOverlappingIter<'a, 'h>> {
+    if haystack.len() < AC_MIN_BYTES {
+        return None;
+    }
+    LazyLock::force(ac)
+        .as_ref()
+        .ok()?
+        .try_find_overlapping_iter(haystack)
+        .ok()
 }
 
 fn emit_signal<T, F>(
@@ -103,18 +103,19 @@ pub(super) fn extract_clinical<T, F>(
 
 fn scan_clinical_context(folded: &str) -> ClinicalContext {
     let Some(iter) = overlapping(&CLINICAL_CONTEXT_AC, folded) else {
-        return match PERSONAL_CLINICAL_PHRASES
+        if let Some(&phrase) = PERSONAL_CLINICAL_PHRASES
             .iter()
             .find(|&&p| folded.contains(p))
         {
-            Some(&phrase) => ClinicalContext::Personal(phrase),
-            None if PUBLIC_MEDICAL_NORM_PHRASES
-                .iter()
-                .any(|p| folded.contains(p)) =>
-            {
-                ClinicalContext::SuppressedByPublicNorm
-            }
-            None => ClinicalContext::Neutral,
+            return ClinicalContext::Personal(phrase);
+        }
+        return if PUBLIC_MEDICAL_NORM_PHRASES
+            .iter()
+            .any(|p| folded.contains(p))
+        {
+            ClinicalContext::SuppressedByPublicNorm
+        } else {
+            ClinicalContext::Neutral
         };
     };
     let personal_len = PERSONAL_CLINICAL_PHRASES.len();
@@ -197,7 +198,9 @@ pub(super) fn extract_initials_or_name<T, F>(
 }
 
 fn has_name_fragment(folded: &str) -> bool {
-    if let Ok(ac) = &*NAME_FRAG_AC {
+    if folded.len() >= AC_MIN_BYTES
+        && let Ok(ac) = LazyLock::force(&NAME_FRAG_AC)
+    {
         ac.is_match(folded)
     } else {
         NAME_FRAGMENT_PHRASES.iter().any(|k| folded.contains(k))
@@ -260,18 +263,12 @@ fn is_single_initial(tok: &str) -> bool {
 }
 
 fn is_pair_initials(tok: &str) -> bool {
-    let Some(without_trailing_dot) = tok.strip_suffix('.') else {
-        return false;
-    };
-    let Some((a, b)) = without_trailing_dot.split_once('.') else {
+    let Some((a, b)) = tok.strip_suffix('.').and_then(|s| s.split_once('.')) else {
         return false;
     };
     let valid_shape = single_cyr_upper(a)
         && (single_cyr_upper(b) || b.strip_prefix('-').is_some_and(single_cyr_upper));
-    if !valid_shape {
-        return false;
-    }
-    with_folded::<16, _>(tok, |low| !NON_INITIAL_ABBREVS.contains(&low))
+    valid_shape && with_folded::<16, _>(tok, |low| !NON_INITIAL_ABBREVS.contains(&low))
 }
 
 fn single_cyr_upper(seg: &str) -> bool {

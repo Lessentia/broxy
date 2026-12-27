@@ -627,6 +627,67 @@ fn financial_priority_suppression_yo_and_large_clean_prompts_match_baseline() {
     assert_details_parity(&clean_with_dots);
 }
 
+#[test]
+fn below_and_above_ac_threshold_branches_match_baseline() {
+    // 9+ KiB neutral padding guarantees `folded.len() >= AC_MIN_BYTES (8192)` to exercise the
+    // ContiguousNFA Aho-Corasick branch, while unpadded inputs exercise the `< AC_MIN_BYTES` path.
+    let pad = "нейтральный текст для проверки порога автомата ".repeat(110);
+    assert!(pad.len() > 8192);
+
+    let scenarios = [
+        "эпикриз и выписной эпикриз",
+        "справка врачебная, а потом выписной эпикриз",
+        "согласно рекомендациям минздрава описана гемофилия и цирроз",
+        "инфаркт миокарда, смотри референсный интервал",
+        "минздрав, но у пациента подтверждён диагноз цирроз",
+        "минздрав, оформлена справка врачебная",
+        "инфаркт миокарда и гемофилия",
+        "гепатит b и гепатит с",
+        "антигемофилия и саркома",
+        "саркома и антигемофилия",
+        "а.гемофилия и anti-цирроз и abc/цирроз",
+        "...гемофилия. и _цирроз и ТУБЕРКУЛЁЗ",
+        "неинсульт сначала, а потом инсульт",
+        "по фамилии на К",
+        "фамилия начинается с П",
+        "имя начинается на Ё",
+        "инициалы КС",
+        "иниц. АВ",
+        "И.И. и инициалы КС",
+        "бонусная схема и оклад",
+        "откат и зарплата",
+        "маржинальность и маржа",
+        "платёжное поручение по расчётному счёту",
+        "публичная оферта с упоминанием оклада и бонусная схема",
+        "оклад и платёжное поручение, но это открытый прайс",
+    ];
+
+    for case in scenarios {
+        // Branch 1: short input (< AC_MIN_BYTES, linear scan without LazyLock init).
+        assert!(case.len() < 8192);
+        assert_details_parity(case);
+
+        // Branch 2: long input (>= AC_MIN_BYTES, ContiguousNFA Aho-Corasick branch),
+        // placing signal at both the end and the start of the buffer.
+        let tail_case = format!("{pad}{case}");
+        assert!(tail_case.len() >= 8192);
+        assert_details_parity(&tail_case);
+
+        let head_case = format!("{case} {pad}");
+        assert!(head_case.len() >= 8192);
+        assert_details_parity(&head_case);
+    }
+
+    // Exact UTF-8 byte lengths straddling the 8192-byte threshold (8191, 8192, 8193 bytes).
+    let marker = " бонусная схема и оклад";
+    for target_len in [8191usize, 8192, 8193] {
+        let prefix_len = target_len.saturating_sub(marker.len());
+        let boundary = format!("{}{marker}", "a".repeat(prefix_len));
+        assert_eq!(boundary.len(), target_len);
+        assert_details_parity(&boundary);
+    }
+}
+
 const MIXED_TOKENS: &[&str] = &[
     "И.И.",
     "А.-Б.",
