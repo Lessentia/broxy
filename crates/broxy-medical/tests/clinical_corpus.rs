@@ -35,6 +35,20 @@ fn a_comma_after_a_complete_measurement_starts_the_next_token() {
 }
 
 #[test]
+fn a_dose_after_a_vital_keeps_its_own_digits() {
+    for (raw, vital, dose) in [
+        ("SpO2 98,500 мг", "SpO2 98%", "500 мг"),
+        ("spo2=97,0,5мл", "SpO2 97%", "0,5 мл"),
+        ("ЧСС 80,500мг", "HR 80", "500 мг"),
+        ("t 38,6,500 мг", "t 38,6", "500 мг"),
+    ] {
+        let missing = broxy_medical::verify_signal_preservation(raw, "");
+        assert_eq!(missing.missing_dosages, [dose], "{raw}");
+        assert_eq!(missing.missing_vitals, [vital], "{raw}");
+    }
+}
+
+#[test]
 fn a_decimal_dose_after_a_comma_is_a_separate_measurement() {
     let missing = broxy_medical::verify_signal_preservation("HR 80,0.5 мг; CRP=12,1.25мл", "");
     assert_eq!(missing.missing_dosages, ["0.5 мг", "1.25 мл"]);

@@ -117,11 +117,11 @@ fn signal_tokens(text: &str) -> Vec<&str> {
     for (i, ch) in text.char_indices() {
         if ch == ',' && i > start
             && bytes.get(start..i).is_some_and(|n| n.iter().all(u8::is_ascii_digit))
-            && text.get(i + 1..).is_some_and(starts_fraction)
+            && text.get(i + 1..).is_some_and(|tail| starts_fraction(tail, tokens.last().copied()))
         {
             continue;
         }
-        if ch.is_whitespace() || matches!(ch, ',' | ';' | '(' | ')' | ':' | '=' | '"') {
+        if signal_separator(ch) {
             if let Some(token) = text.get(start..i).filter(|s| !s.is_empty()) {
                 tokens.push(token);
             }
@@ -134,11 +134,27 @@ fn signal_tokens(text: &str) -> Vec<&str> {
     tokens
 }
 
-fn starts_fraction(after_comma: &str) -> bool {
+fn signal_separator(ch: char) -> bool {
+    ch.is_whitespace() || matches!(ch, ',' | ';' | '(' | ')' | ':' | '=' | '"')
+}
+
+fn starts_fraction(after_comma: &str, label: Option<&str>) -> bool {
     let rest = after_comma.trim_start_matches(|ch: char| ch.is_ascii_digit());
     // In "HR 80,0.5 mg" the digits start a new dose with its own decimal point.
-    rest.len() < after_comma.len()
-        && !rest.strip_prefix('.').is_some_and(|s| s.starts_with(|ch: char| ch.is_ascii_digit()))
+    if rest.len() == after_comma.len()
+        || rest.strip_prefix('.').is_some_and(|s| s.starts_with(|ch: char| ch.is_ascii_digit()))
+    {
+        return false;
+    }
+    let Some(name) = label else { return true };
+    // SpO2 accepts whole numbers only. In "SpO2 98,0,5 mg" the second comma belongs to the dose.
+    if name.eq_ignore_ascii_case("spo2") && rest.starts_with(',') {
+        return false;
+    }
+    if matches!(name.to_lowercase().as_str(), "spo2" | "hr" | "чсс" | "t" | "т" | "temp") {
+        return !rest.trim_start().split(signal_separator).next().is_some_and(is_dosage_unit);
+    }
+    true
 }
 
 fn extract_dosages(tokens: &[&str], out: &mut BTreeSet<String>) {
