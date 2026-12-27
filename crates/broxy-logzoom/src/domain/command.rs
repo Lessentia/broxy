@@ -176,36 +176,66 @@ impl RedactedTranscript {
                 .push_str(&format!(" | capture truncated (omitted {gap_lines} lines)"));
         }
         evidence.map = map;
-        let render = |e: &Evidence, h: &str| {
-            let ctx = super::triage::TriageContext {
-                outcome: e.outcome,
-                stderr_start: e.stderr_start,
-                extent: e.extent,
-                omitted_lines: e.omitted_lines,
-            };
-            if let Some(report) =
-                super::triage::diagnose(&e.text, (!h.is_empty()).then_some(h), &e.map, ctx, mode)
-            {
-                return report;
-            }
-            if mode == ReportMode::Agent {
-                return self.render_agent_fallback(e, h);
-            }
-            let digest = e.digest(h, &DigestConfig::default());
-            match self.present(e, digest) {
-                Presentation::Plain(text) => text,
-                Presentation::Digest(d) => d.digest,
-            }
-        };
         match store {
             Some((logs, handle, now)) => {
-                let (text, log_ref) = logs.record_with_ref(handle, evidence, now, render);
+                let (text, log_ref) = logs.record_with_ref(handle, evidence, now, |e, h| {
+                    self.render_evidence(e, h, mode)
+                });
                 StoredReport { text, log_ref }
             }
             None => StoredReport {
-                text: render(&evidence, ""),
+                text: self.render_evidence(&evidence, "", mode),
                 log_ref: None,
             },
+        }
+    }
+
+    /// Renders a bounded excerpt while storing a compressed [`super::archive::BlockLog`]
+    /// in [`super::store::LogStore`] and returning its proven handle.
+    pub fn report_archived_stored(
+        &self,
+        archive: super::archive::BlockLog,
+        excerpt_map: LineMap,
+        omitted_lines: usize,
+        store: (&mut super::store::LogStore, broxy_vault::RefHandle, u64),
+        mode: ReportMode,
+    ) -> StoredReport {
+        let mut evidence = self.evidence().with_omitted_lines(omitted_lines);
+        evidence.raw_bytes = evidence.raw_bytes.max(archive.raw_bytes());
+        if archive.is_truncated() && !self.truncated {
+            evidence = evidence.with_capture_truncation(true);
+        }
+        evidence.map = excerpt_map;
+        let (logs, handle, now) = store;
+        let (text, log_ref) = logs.record_archived_with_ref(
+            handle,
+            archive,
+            evidence,
+            now,
+            |e, h| self.render_evidence(e, h, mode),
+        );
+        StoredReport { text, log_ref }
+    }
+
+    fn render_evidence(&self, e: &Evidence, h: &str, mode: ReportMode) -> String {
+        let ctx = super::triage::TriageContext {
+            outcome: e.outcome,
+            stderr_start: e.stderr_start,
+            extent: e.extent,
+            omitted_lines: e.omitted_lines,
+        };
+        if let Some(report) =
+            super::triage::diagnose(&e.text, (!h.is_empty()).then_some(h), &e.map, ctx, mode)
+        {
+            return report;
+        }
+        if mode == ReportMode::Agent {
+            return self.render_agent_fallback(e, h);
+        }
+        let digest = e.digest(h, &DigestConfig::default());
+        match self.present(e, digest) {
+            Presentation::Plain(text) => text,
+            Presentation::Digest(d) => d.digest,
         }
     }
 

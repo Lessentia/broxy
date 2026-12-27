@@ -4,6 +4,9 @@
 pub mod domain;
 
 pub use domain::ansi::strip_ansi;
+pub use domain::archive::{
+    BLOCK_RAW_TARGET, BlockLog, CaptureArchive, CapturedArchive, MAX_ARCHIVE_RAW_BYTES,
+};
 pub use domain::command::{
     CommandLogInput, ExitOutcome, Presentation, RedactedTranscript, ReportMode, StoredReport,
     TranscriptCapture, build_command_digest, select_presentation, should_compress_output,

@@ -9,6 +9,7 @@ mod record;
 mod view;
 pub use facts::{FactKey, FactLimit, FactQuery, FieldName, facts_from_view_page};
 pub use view::{ByteBudget, Context, LineRange, LogView, ViewFormat};
+pub(super) use view::pattern_error;
 pub use entry::{GrepMatch, LogEntry, RawSlice, SliceFormat, parse_numbered_slice};
 
 use super::command::{CommandLogInput, Evidence, ExitOutcome, Extent, Presentation, RedactedTranscript};
@@ -110,48 +111,75 @@ impl LogStore {
     pub fn triage_at(&mut self, handle: &str, now: u64) -> Result<String, LogZoomError> {
         let entry = self.lookup(handle, now)?;
         let ctx = super::triage::TriageContext {
-            outcome: entry.outcome,
-            stderr_start: entry.stderr_start,
-            extent: entry.extent,
-            omitted_lines: entry.omitted_lines,
+            outcome: entry.outcome, stderr_start: entry.stderr_start,
+            extent: entry.extent, omitted_lines: entry.omitted_lines,
         };
-        super::triage::diagnose(
-            &entry.cleaned,
-            Some(entry.handle().as_str()),
-            &entry.map,
-            ctx,
-            super::command::ReportMode::Triage,
-        )
+        let handle_str = Some(entry.handle().as_str());
+        match &entry.body {
+            entry::LogBody::Plain { cleaned, .. } => {
+                super::triage::diagnose(cleaned, handle_str, &entry.map, ctx, super::command::ReportMode::Triage)
+            }
+            entry::LogBody::Blocked(blocks) => {
+                let (excerpt, jumps) = blocks.build_bounded_excerpt();
+                let map = super::window::LineMap::new(jumps, excerpt.lines().count())
+                    .unwrap_or_else(|_| entry.map.clone());
+                let block_ctx = super::triage::TriageContext { stderr_start: excerpt.len(), ..ctx };
+                super::triage::diagnose(&excerpt, handle_str, &map, block_ctx, super::command::ReportMode::Triage)
+            }
+        }
         .ok_or(LogZoomError::InvalidSliceFormat)
     }
 
     /// Convenience command ingest at time zero.
     pub fn ingest_command(
-        &mut self,
-        handle: RefHandle,
-        input: &CommandLogInput,
-        config: &DigestConfig,
+        &mut self, handle: RefHandle, input: &CommandLogInput, config: &DigestConfig,
     ) -> DigestResult {
         self.ingest_command_at(handle, input, config, 0)
     }
 
-    fn retain(&mut self, handle: RefHandle, evidence: Evidence, now_ms: u64) {
-        let _evicted = self.evict_expired(now_ms);
+    pub(in super::super) fn record_archived_with_ref<T>(
+        &mut self, handle: RefHandle, archive: super::archive::BlockLog,
+        mut excerpt_evidence: Evidence, now_ms: u64, present: impl FnOnce(&Evidence, &str) -> T,
+    ) -> (T, Option<RefHandle>) {
+        let cap = if self.config.max_entries == 0 { 0 } else { self.config.max_total_bytes };
+        if cap == 0 || archive.ram_bytes() > cap {
+            if excerpt_evidence.map.has_gaps() && excerpt_evidence.extent == Extent::Complete {
+                excerpt_evidence.extent = Extent::Truncated;
+                excerpt_evidence.note.push_str(" | store truncated");
+            }
+            return self.record_with_ref(handle, excerpt_evidence, now_ms, present);
+        }
+        let readable = now_ms.saturating_add(self.config.ttl_ms) > now_ms;
         let key = handle.lookup_key();
+        let result = present(&excerpt_evidence, if readable { handle.as_str() } else { "" });
+        let extent = if archive.is_truncated() { Extent::Truncated } else { Extent::Complete };
         let expires_at_ms = now_ms.saturating_add(self.config.ttl_ms);
+        let mut entry = LogEntry::from_blocks(handle, archive, expires_at_ms, extent);
+        entry.outcome = excerpt_evidence.outcome;
+        entry.omitted_lines = excerpt_evidence.omitted_lines;
+        self.insert_entry(entry, now_ms);
+        let stored = readable.then(|| self.entries.get(&key).map(|e| e.handle().clone())).flatten();
+        (result, stored)
+    }
 
+    fn retain(&mut self, handle: RefHandle, evidence: Evidence, now_ms: u64) {
+        let expires_at_ms = now_ms.saturating_add(self.config.ttl_ms);
+        let mut entry = LogEntry::indexed(handle, evidence.text, expires_at_ms, evidence.extent);
+        entry.map = evidence.map.retained(entry.line_count());
+        entry.stderr_start = evidence.stderr_start.min(entry.byte_len());
+        entry.outcome = evidence.outcome;
+        entry.omitted_lines = evidence.omitted_lines;
+        self.insert_entry(entry, now_ms);
+    }
+
+    fn insert_entry(&mut self, entry: LogEntry, now_ms: u64) {
+        let _evicted = self.evict_expired(now_ms);
+        let key = entry.handle().lookup_key();
         if let Some(prev) = self.entries.remove(&key) {
             self.total_bytes = self.total_bytes.saturating_sub(prev.byte_len());
             self.order.retain(|k| k != &key);
         }
-        if self.config.max_total_bytes == 0 || self.config.max_entries == 0 {
-            return;
-        }
-        let mut entry = LogEntry::indexed(handle, evidence.text, expires_at_ms, evidence.extent);
-        entry.map = evidence.map.retained(entry.line_count());
-        entry.stderr_start = evidence.stderr_start.min(entry.cleaned.len());
-        entry.outcome = evidence.outcome;
-        entry.omitted_lines = evidence.omitted_lines;
+        if self.config.max_total_bytes == 0 || self.config.max_entries == 0 { return; }
         let entry_bytes = entry.byte_len();
         self.evict_for_budget(entry_bytes);
         self.total_bytes = self.total_bytes.saturating_add(entry_bytes);
@@ -279,10 +307,10 @@ impl LogStore {
         self.total_bytes
     }
 
-    /// Total heap byte capacity retained by stored cleaned log buffers.
+    /// Total heap byte capacity retained by stored cleaned or compressed log buffers.
     #[must_use]
     pub fn total_capacity_bytes(&self) -> usize {
-        self.entries.values().map(|e| e.cleaned.capacity()).sum()
+        self.entries.values().map(LogEntry::capacity_bytes).sum()
     }
 
     /// Returns true when no logs are stored.

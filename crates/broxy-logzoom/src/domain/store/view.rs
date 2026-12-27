@@ -1,5 +1,7 @@
 //! Opt-in log views. Budgeting is a property of numbered output only.
+use super::super::archive::blocks::BlockCursor;
 use super::{LogEntry, LogStore, LogZoomError, RawSlice};
+use regex_automata::meta::BuildError;
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroUsize;
 
@@ -155,15 +157,20 @@ impl LogEntry {
             notes.push("capture incomplete: requested lines missing or partial".to_owned());
         }
         let mut text = String::new();
+        let mut cursor = BlockCursor::default();
+        let mut first_row = String::new();
         while first <= last {
+            first_row.clear();
+            first_row.push_str(self.row_str(&mut cursor, first));
             let mut run = first;
             while run < last
                 && self.map.source(run + 1) - self.map.source(run) == 1
-                && self.rows(run + 1, run + 1) == self.rows(first, first)
+                && self.row_str(&mut cursor, run + 1) == first_row.as_str()
             {
                 run += 1;
             }
-            if !self.append(&mut text, first, run, ViewFormat::Numbered(budget)) {
+            let body = first_row.trim_end_matches(['\r', '\n']);
+            if !self.append_body(&mut text, first, run, body, ViewFormat::Numbered(budget)) {
                 let n = self.map.source(first);
                 let handle = self.handle().as_str();
                 let next = if text.is_empty() {
@@ -211,6 +218,7 @@ impl LogEntry {
         let mut next = 1;
         let mut incomplete_window = false;
         let handle = self.handle().as_str();
+        let mut cursor = BlockCursor::default();
         self.search(pattern, |first, last| {
             let hit = self.map.source(first);
             if hit < from.get() { return true; }
@@ -229,7 +237,8 @@ impl LogEntry {
             seen += 1;
             let (left, right) = self.map.neighbors(first, last, context.0, self.line_count());
             for row in left.max(next)..=right {
-                if !self.append(&mut text, row, row, output) {
+                let body = self.row_str(&mut cursor, row).trim_end_matches(['\r', '\n']);
+                if !self.append_body(&mut text, row, row, body, output) {
                     let n = self.map.source(row);
                     let end = self.map.source(right);
                     let mode = match output {
@@ -254,8 +263,9 @@ impl LogEntry {
         })
     }
 
-    fn append(&self, text: &mut String, first: usize, last: usize, output: ViewFormat) -> bool {
-        let body = self.rows(first, first).trim_end_matches(['\r', '\n']);
+    fn append_body(
+        &self, text: &mut String, first: usize, last: usize, body: &str, output: ViewFormat,
+    ) -> bool {
         if let ViewFormat::Numbered(ByteBudget(limit)) = output {
             let start = self.map.source(first);
             let prefix = if first == last {
@@ -272,4 +282,57 @@ impl LogEntry {
         text.push('\n');
         true
     }
+}
+
+// regex-automata exposes the syntax error but does not re-export the enum needed to
+// match its AST/HIR variants. Its formatter ends with the parser's own cause.
+// Keep that cause and numeric marker coordinates only, never the annotated source.
+pub(in super::super) fn pattern_error(error: &BuildError, pattern: &str) -> LogZoomError {
+    let Some(syntax) = error.syntax_error() else {
+        let message = match error.size_limit() {
+            Some(limit) => format!("compiled regex exceeds the {limit}-byte limit"),
+            None => "regex compilation failed".to_string(),
+        };
+        return LogZoomError::InvalidPattern(message);
+    };
+    if pattern.len() > 8192 {
+        return LogZoomError::InvalidPattern(
+            "regex syntax error in a long pattern; check smaller subexpressions".into(),
+        );
+    }
+    let report = syntax.to_string();
+    let Some((annotated, cause)) = report.rsplit_once("\nerror: ") else {
+        return LogZoomError::InvalidPattern("invalid regex syntax".into());
+    };
+    let cause = if cause.len() <= 120 && !cause.contains(char::is_control) {
+        cause
+    } else {
+        "invalid regex syntax"
+    };
+    let message = match marker_position(annotated, pattern) {
+        Some((line, column)) => format!("{cause} at line {line}, column {column}"),
+        None => cause.to_string(),
+    };
+    LogZoomError::InvalidPattern(message)
+}
+
+fn marker_position(annotated: &str, pattern: &str) -> Option<(usize, usize)> {
+    let mut lines = annotated.lines();
+    lines.next()?; // "regex parse error:"
+    if !pattern.contains('\n') {
+        lines.next()?; // the literal input, potentially containing carets itself
+        let marker = lines.next()?.strip_prefix("    ")?;
+        return Some((1, marker.find('^')? + 1));
+    }
+    lines.next()?; // divider before numbered input lines
+    let mut numbered = lines.peekable();
+    for (index, _) in pattern.lines().enumerate() {
+        let (number, _) = numbered.next()?.split_once(": ")?;
+        let marker = numbered.peek()?;
+        if marker.trim_start().starts_with('^') {
+            let padding = number.len() + 2;
+            return Some((index + 1, marker.get(padding..)?.find('^')? + 1));
+        }
+    }
+    None
 }
