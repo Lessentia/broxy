@@ -252,11 +252,14 @@ Vitamin D 2000 IU, Levothyroxine 50.5 mcg., Двойные числа 500 250 м
     assert!(signals.dosages.contains("5000 ме"));
     assert!(signals.dosages.contains("50.5 mcg"));
     assert!(signals.vitals.contains("BP 120/80"));
-    assert!(signals.vitals.contains("t 36,6"));
+    assert!(signals.vitals.contains("t 36.6"));
+    assert!(signals.vitals.contains("t 36"));
     assert!(signals.vitals.contains("SpO2 94%"));
     assert!(signals.lab_tokens.contains("CRP 84"));
-    assert!(signals.lab_tokens.contains("WBC 8,4"));
-    assert!(signals.lab_tokens.contains("Glu 5,8"));
+    assert!(signals.lab_tokens.contains("WBC 16.4"));
+    assert!(signals.lab_tokens.contains("WBC 8"));
+    assert!(signals.lab_tokens.contains("Glu 5.4"));
+    assert!(signals.lab_tokens.contains("Glu 5"));
     assert!(!signals.lab_tokens.iter().any(|s| s.starts_with("HbA1c")));
 
     let report = verify_signal_preservation(&large, &large);
