@@ -1,6 +1,7 @@
 mod arena;
 mod build_graph;
 mod build_slot;
+mod clippy_pass;
 mod inventory;
 mod metrics;
 mod mutation;
@@ -12,13 +13,16 @@ mod standalone;
 mod static_checks;
 mod suites;
 
+pub use clippy_pass::{CLIPPY_DRIVER_ENV, exec_wrapper as exec_clippy_wrapper};
+
 use crate::domain::{
     cli::{Action, Options, Scope, parse},
     dag::{AffectedScope, affected_packages, parse_nul_paths},
+    job_budget::JobBudget,
     report::{Layer, Report, Status},
 };
 use build_graph::{CompiledSuite, WorkspaceGraph};
-use process::{Result, detect_mold, git, output_file, worker_count};
+use process::{Result, detect_mold, git, job_budget, output_file};
 use scratch::Scratch;
 use serde_json::{Value, json};
 use std::{
@@ -34,7 +38,7 @@ pub struct RunSettings {
     pub changed_since: Option<String>,
     pub linker_flag: Option<&'static str>,
     pub target_dir: PathBuf,
-    pub jobs: usize,
+    pub jobs: JobBudget,
 }
 
 struct PreparedRun {
@@ -83,7 +87,7 @@ fn prepare_run(
     copy: &Scratch,
     opts: &Options,
     linker_flag: Option<&'static str>,
-    jobs: usize,
+    jobs: JobBudget,
 ) -> std::result::Result<PreparedRun, String> {
     let (scratch_root, target_dir) = (copy.root(), copy.target_dir());
     let graph = WorkspaceGraph::load(scratch_root, target_dir).map_err(|e| format!("metadata: {e}"))?;
@@ -159,7 +163,7 @@ fn execute_layers(
 
 fn run(repo: &Path, opts: Options, git_head: String) -> Result<Value> {
     let linker_flag = detect_mold(opts.linker)?;
-    let jobs = worker_count(opts.jobs);
+    let jobs = job_budget(opts.jobs)?;
     let scratch = Scratch::new(repo);
     let prepared = scratch
         .as_ref()
@@ -188,11 +192,8 @@ fn run(repo: &Path, opts: Options, git_head: String) -> Result<Value> {
     let mut value = serde_json::to_value(report)?;
     if let Some(obj) = value.as_object_mut() {
         obj.insert("inventory_version".into(), json!(inventory::INVENTORY_VERSION));
-        obj.insert(
-            "linker".into(),
-            json!(if linker_flag.is_some() { "mold" } else { "default" }),
-        );
-        obj.insert("workers".into(), json!(jobs));
+        obj.insert("linker".into(), json!(process::reported_linker(linker_flag)));
+        obj.insert("workers".into(), json!(jobs.total()));
         obj.insert("incremental".into(), json!(incremental));
         if let Ok(prep) = prepared {
             obj.insert(

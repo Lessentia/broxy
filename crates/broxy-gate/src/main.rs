@@ -7,6 +7,9 @@ use std::{
 };
 
 fn main() -> ExitCode {
+    if let Some(driver) = std::env::var_os(shell::CLIPPY_DRIVER_ENV) {
+        return shell::exec_clippy_wrapper(driver);
+    }
     match shell::execute() {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,

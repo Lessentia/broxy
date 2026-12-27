@@ -178,7 +178,7 @@ fn push_health_result(
 }
 
 pub(in crate::shell) fn record_fallback_impact(dir: &Path, sample: Sample) {
-    let _guard = match FallbackLock::exclusive(dir, LockBudget::FallbackFast) {
+    let _guard = match FallbackLock::exclusive(dir, LockBudget::OverflowWrite) {
         Ok(lock) => lock,
         Err(err) => {
             let missed = Miss::Automatic(vec![(StorageSchema::Impact, err.reason)]);
@@ -212,7 +212,7 @@ pub(in crate::shell) fn record_fallback_efficiency(
     event: Event,
     sample: Option<Sample>,
 ) {
-    let _guard = match FallbackLock::exclusive(dir, LockBudget::FallbackFast) {
+    let _guard = match FallbackLock::exclusive(dir, LockBudget::OverflowWrite) {
         Ok(lock) => lock,
         Err(err) => {
             let mut missed = vec![(StorageSchema::Efficiency, err.reason)];
