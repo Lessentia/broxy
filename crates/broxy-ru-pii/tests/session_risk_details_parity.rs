@@ -7,26 +7,50 @@ use broxy_ru_pii::domain::session_risk::{
 use proptest::prelude::*;
 
 type DetailsTriple = [Option<ExtractedSignal<String>>; 3];
+type TagTrace = Vec<(QuasiCategory, String)>;
 
-fn actual_details(text: &str) -> DetailsTriple {
+fn is_details_category(cat: QuasiCategory) -> bool {
+    matches!(
+        cat,
+        QuasiCategory::ClinicalHint
+            | QuasiCategory::InitialsOrNameFragment
+            | QuasiCategory::FinancialDealHint
+    )
+}
+
+fn actual_details(text: &str) -> (DetailsTriple, TagTrace) {
     let mut out: [Option<ExtractedSignal<String>>; CATEGORY_COUNT] = std::array::from_fn(|_| None);
-    extract_turn_signals(text, |_, key| key.to_owned(), &mut out);
+    let mut tags = Vec::new();
+    extract_turn_signals(
+        text,
+        |cat, key| {
+            if is_details_category(cat) {
+                tags.push((cat, key.to_owned()));
+            }
+            key.to_owned()
+        },
+        &mut out,
+    );
     let [_, _, _, clinical, initials, financial] = out;
-    [clinical, initials, financial]
+    ([clinical, initials, financial], tags)
 }
 
 fn assert_details_parity(text: &str) {
-    let actual = actual_details(text);
-    let baseline = baseline_40d33fc::extract_details(text);
+    let (actual_slots, actual_tags) = actual_details(text);
+    let (baseline_slots, baseline_tags) = baseline_40d33fc::extract_details(text);
     assert_eq!(
-        actual, baseline,
-        "session_risk details parity mismatch for input: {text:?}"
+        actual_slots, baseline_slots,
+        "session_risk details slots mismatch for input: {text:?}"
+    );
+    assert_eq!(
+        actual_tags, baseline_tags,
+        "session_risk details tag trace mismatch for input: {text:?}"
     );
 }
 
 /// Verbatim `40d33fcb1d21` reference implementation of `extract/details.rs` and its lexicons.
 mod baseline_40d33fc {
-    use super::{DetailsTriple, ExtractedSignal, QuasiCategory, push_best};
+    use super::{DetailsTriple, ExtractedSignal, QuasiCategory, TagTrace, push_best};
 
     pub(super) const RARE_CLINICAL_STEMS: &[&str] = &[
         "гемофил",
@@ -231,19 +255,23 @@ mod baseline_40d33fc {
         "т.д.", "т.п.", "т.е.", "н.э.", "г.г.", "п.п.", "с.г.", "в.в.", "г.р.", "к.т.", "д.р.",
     ];
 
-    pub(super) fn extract_details(text: &str) -> DetailsTriple {
+    pub(super) fn extract_details(text: &str) -> (DetailsTriple, TagTrace) {
         let folded = text.to_lowercase().replace('ё', "е");
         let words: Vec<&str> = folded
             .split(|c: char| !c.is_alphanumeric() && !matches!(c, '-' | '.' | '/'))
             .filter(|w| !w.is_empty())
             .collect();
-        let mut tag = |_: QuasiCategory, key: &str| key.to_owned();
+        let mut tags = Vec::new();
+        let mut tag = |cat: QuasiCategory, key: &str| {
+            tags.push((cat, key.to_owned()));
+            key.to_owned()
+        };
         let mut out: DetailsTriple = [None, None, None];
         let [clinical, initials, financial] = &mut out;
         extract_clinical(&folded, &words, &mut tag, clinical);
         extract_initials_or_name(text, &folded, &mut tag, initials);
         extract_financial(&folded, &mut tag, financial);
-        out
+        (out, tags)
     }
 
     fn extract_clinical<T, F>(
@@ -685,6 +713,79 @@ fn below_and_above_ac_threshold_branches_match_baseline() {
         let boundary = format!("{}{marker}", "a".repeat(prefix_len));
         assert_eq!(boundary.len(), target_len);
         assert_details_parity(&boundary);
+    }
+}
+
+#[test]
+fn matrix_6x9_slots_and_tag_trace_match_baseline_across_sizes() {
+    let left_phrases = [
+        "",
+        "Анамнез",
+        "выписной эпикриз",
+        "референсные значения",
+        "типовой шаблон",
+        "инициалы ",
+    ];
+    let right_phrases = [
+        "",
+        "..гемофилия",
+        "а.гемофилия",
+        "а/гемофилия",
+        "оклад",
+        "зарплата",
+        "имя начинается",
+        "эпикриз",
+        "миастения",
+    ];
+    let sizes = [128usize, 8191, 8192, 8193, 65_536];
+    let filler_unit = "нейтральный текст ";
+    let filler_len = filler_unit.len();
+
+    for &target_size in &sizes {
+        for left in left_phrases {
+            for right in right_phrases {
+                let core = format!("{left} {right}");
+                let needed = target_size.saturating_sub(core.len());
+                let repeats = needed / filler_len;
+                let rem = needed % filler_len;
+                let mut input = String::with_capacity(target_size.max(core.len()));
+                for _ in 0..repeats {
+                    input.push_str(filler_unit);
+                }
+                for _ in 0..rem {
+                    input.push(' ');
+                }
+                input.push_str(&core);
+                assert!(input.len() >= target_size);
+                if core.len() <= target_size {
+                    assert_eq!(input.len(), target_size);
+                }
+
+                // Compare both details slots and the full callback sequence `tag(category, key)`.
+                let mut full_out: [Option<ExtractedSignal<String>>; CATEGORY_COUNT] =
+                    std::array::from_fn(|_| None);
+                let mut full_tags = Vec::new();
+                extract_turn_signals(
+                    &input,
+                    |cat, key| {
+                        full_tags.push((cat, key.to_owned()));
+                        key.to_owned()
+                    },
+                    &mut full_out,
+                );
+                let [_, _, _, clinical, initials, financial] = full_out;
+                let (base_slots, base_tags) = baseline_40d33fc::extract_details(&input);
+                assert_eq!(
+                    [clinical, initials, financial],
+                    base_slots,
+                    "matrix slots mismatch at size={target_size} pair=({left:?}, {right:?})"
+                );
+                assert_eq!(
+                    full_tags, base_tags,
+                    "matrix tag trace mismatch at size={target_size} pair=({left:?}, {right:?})"
+                );
+            }
+        }
     }
 }
 
