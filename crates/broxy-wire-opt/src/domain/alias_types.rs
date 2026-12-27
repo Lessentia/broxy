@@ -1,8 +1,9 @@
 //! Validated value types for strictly append-only session micro-token aliasing.
 
+use std::borrow::Cow;
 use std::fmt;
 
-use broxy_vault::{RefHandle, RefKind};
+use broxy_vault::{HANDLE_PREFIX, HANDLE_SUFFIX, RefHandle, RefKind};
 use serde::{Deserialize, Serialize};
 
 use super::error::WireOptError;
@@ -168,21 +169,42 @@ pub struct CanonicalRef {
 impl CanonicalRef {
     /// Normalizes a validated [`RefHandle`] to canonical metadata-free form.
     pub fn from_handle(handle: &RefHandle) -> Result<Self, WireOptError> {
-        let canonical = format!("{{{{ref:{}}}}}", handle.lookup_key());
+        if !handle.as_str().contains('|') {
+            return Ok(Self {
+                handle: handle.clone(),
+            });
+        }
+        let canonical = lookup_key_str(handle).map_or_else(
+            || format!("{HANDLE_PREFIX}{}{HANDLE_SUFFIX}", handle.lookup_key()),
+            |key| format!("{HANDLE_PREFIX}{key}{HANDLE_SUFFIX}"),
+        );
         Ok(Self {
             handle: RefHandle::parse(&canonical)?,
         })
     }
 
+    pub(super) fn from_owned_handle(handle: RefHandle) -> Result<Self, WireOptError> {
+        if !handle.as_str().contains('|') {
+            return Ok(Self { handle });
+        }
+        Self::from_handle(&handle)
+    }
+
     /// Parses a raw `{{ref:...}}` handle and strips any optional passport preview metadata.
     pub fn parse(raw: &str) -> Result<Self, WireOptError> {
         let parsed = RefHandle::parse(raw)?;
-        Self::from_handle(&parsed)
+        Self::from_owned_handle(parsed)
     }
 
     #[must_use]
     pub fn lookup_key(&self) -> String {
         self.handle.lookup_key()
+    }
+
+    #[must_use]
+    pub(super) fn lookup_key_cow(&self) -> Cow<'_, str> {
+        lookup_key_str(&self.handle)
+            .map_or_else(|| Cow::Owned(self.handle.lookup_key()), Cow::Borrowed)
     }
 
     #[must_use]
@@ -194,6 +216,16 @@ impl CanonicalRef {
     pub fn as_str(&self) -> &str {
         self.handle.as_str()
     }
+}
+
+/// Borrows the `<tag>_<hex_id>` lookup key directly from a validated [`RefHandle`] without allocating.
+#[must_use]
+pub(super) fn lookup_key_str(handle: &RefHandle) -> Option<&str> {
+    let body = handle
+        .as_str()
+        .strip_prefix(HANDLE_PREFIX)?
+        .strip_suffix(HANDLE_SUFFIX)?;
+    Some(body.split_once('|').map_or(body, |(head, _)| head))
 }
 
 /// Immutable append-only ledger entry recording when a binding was first introduced.
