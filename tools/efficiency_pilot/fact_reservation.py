@@ -285,7 +285,12 @@ def preflight_begin(
 ) -> int:
     """Pre-lock consent, day resolution, and trial-root day-watermark check (zero writes)."""
     ledger._require_consent(env)
-    effective_day = number(ledger._day_provider()) if day is None else number(day)
+    candidate = ledger._day_provider() if day is None else day
+    try:
+        effective_day = number(candidate)
+    except Refusal:
+        # A bad day argument is distinct from malformed data read from a ledger.
+        raise Refusal("invalid_number") from None
     ledger._require_consent(env)
     trial_arm = ledger.trial_arm
     if trial_arm is not None and trial_arm._check_trial_day is not None:
