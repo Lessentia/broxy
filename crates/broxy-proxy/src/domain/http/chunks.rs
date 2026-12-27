@@ -1,4 +1,4 @@
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use super::ProxyError;
 
@@ -58,6 +58,7 @@ impl ChunkedDecoder {
     pub fn push(&mut self, bytes: &[u8]) -> Result<(), ProxyError> {
         if !bytes.is_empty() {
             self.compact_if_needed();
+            self.reserve_zeroizing(bytes.len());
             self.buf.extend_from_slice(bytes);
         }
         if self.state == ChunkState::SizeLine {
@@ -153,9 +154,16 @@ impl ChunkedDecoder {
         self.read_pos = self.read_pos.saturating_add(n).min(self.buf.len());
         self.scan_pos = 0;
         if self.read_pos == self.buf.len() {
-            self.buf.clear();
-            self.read_pos = 0;
+            self.clear_buf();
         }
+    }
+
+    fn clear_buf(&mut self) {
+        if !self.buf.is_empty() {
+            self.buf.as_mut_slice().zeroize();
+            self.buf.clear();
+        }
+        self.read_pos = 0;
     }
 
     fn compact_if_needed(&mut self) {
@@ -163,16 +171,33 @@ impl ChunkedDecoder {
             return;
         }
         if self.read_pos >= self.buf.len() {
-            self.buf.clear();
-            self.read_pos = 0;
+            self.clear_buf();
             return;
         }
         let unread_len = self.buf.len().saturating_sub(self.read_pos);
         if self.read_pos >= COMPACT_THRESHOLD && self.read_pos >= unread_len {
             self.buf.copy_within(self.read_pos.., 0);
+            if let Some(tail) = self.buf.get_mut(unread_len..) {
+                tail.zeroize();
+            }
             self.buf.truncate(unread_len);
             self.read_pos = 0;
         }
+    }
+
+    fn reserve_zeroizing(&mut self, additional: usize) {
+        let spare = self.buf.capacity().saturating_sub(self.buf.len());
+        if additional <= spare {
+            return;
+        }
+        let unread = self.buf.get(self.read_pos..).unwrap_or(&[]);
+        let needed = unread.len().saturating_add(additional);
+        let new_cap = needed.max(self.buf.capacity().saturating_mul(2));
+        let mut next = Zeroizing::new(Vec::with_capacity(new_cap));
+        next.extend_from_slice(unread);
+        let old = std::mem::replace(&mut self.buf, next);
+        drop(old);
+        self.read_pos = 0;
     }
 
     fn scan_line_end(&mut self, limit: usize) -> Result<Option<usize>, ProxyError> {

@@ -524,3 +524,80 @@ fn streaming_read_eof_fails_closed_in_every_decoder_state() {
         assert_eq!(decoded, Ok(b"helloTEST".to_vec()));
     }
 }
+
+#[test]
+fn buffer_growth_across_repeated_pushes_preserves_bytes() {
+    let mut expected_payload = Vec::new();
+    let mut wire = Vec::new();
+    for idx in 0usize..128 {
+        let len = (idx % 97) + 1;
+        let payload: Vec<u8> = (0..len)
+            .map(|j| u8::try_from((idx.wrapping_mul(19).wrapping_add(j.wrapping_mul(7))) & 0xFF).unwrap_or(0))
+            .collect();
+        expected_payload.extend_from_slice(&payload);
+        wire.extend_from_slice(&encode_http_chunk(&payload));
+    }
+    wire.extend_from_slice(b"0\r\nX-Big: ");
+    wire.extend(std::iter::repeat_n(b'k', 6000));
+    wire.extend_from_slice(b"\r\n\r\n");
+
+    let oracle = reference_decode_chunked(&wire, expected_payload.len());
+    assert_eq!(oracle, Ok(expected_payload.clone()));
+
+    // 1. Repeated pushes with escalating sizes BEFORE draining: forces repeated zeroizing growth.
+    let mut dec_eager = ChunkedDecoder::new(expected_payload.len());
+    let mut pos = 0usize;
+    let mut step = 1usize;
+    while pos < wire.len() {
+        let end = pos.saturating_add(step).min(wire.len());
+        let slice = wire.get(pos..end).unwrap_or(&[]);
+        assert!(dec_eager.push(slice).is_ok());
+        pos = end;
+        step = step.saturating_mul(2).min(4096);
+    }
+    let mut out_eager = Vec::with_capacity(expected_payload.len());
+    loop {
+        match dec_eager.next_step() {
+            Ok(ChunkStep::Data(bytes)) => out_eager.extend_from_slice(&bytes),
+            Ok(ChunkStep::Complete) => break,
+            other => panic!("unexpected step after eager growth pushes: {other:?}"),
+        }
+    }
+    assert!(dec_eager.finish().is_ok());
+    assert_eq!(out_eager, expected_payload);
+
+    // 2. Growth while read_pos > 0 and scan_pos > 0 (partial drain + larger push triggering realloc).
+    let mut dec_mid = ChunkedDecoder::new(expected_payload.len());
+    let mut out_mid = Vec::with_capacity(expected_payload.len());
+    let mut cursor = 0usize;
+    let strides = [3usize, 11, 29, 73, 199, 509, 1301, 3511];
+    let mut stride_idx = 0usize;
+    let mut completed = false;
+    while cursor < wire.len() {
+        let stride = strides.get(stride_idx % strides.len()).copied().unwrap_or(64);
+        stride_idx = stride_idx.saturating_add(1);
+        let end = cursor.saturating_add(stride).min(wire.len());
+        let slice = wire.get(cursor..end).unwrap_or(&[]);
+        assert!(dec_mid.push(slice).is_ok());
+        cursor = end;
+        // Take at most one step so read_pos stays > 0 with non-empty unread tail when next push grows.
+        match dec_mid.next_step() {
+            Ok(ChunkStep::Data(bytes)) => out_mid.extend_from_slice(&bytes),
+            Ok(ChunkStep::NeedMore) => {}
+            Ok(ChunkStep::Complete) => {
+                completed = true;
+                break;
+            }
+            Err(err) => panic!("unexpected error during mid-stream growth: {err:?}"),
+        }
+    }
+    while !completed {
+        match dec_mid.next_step() {
+            Ok(ChunkStep::Data(bytes)) => out_mid.extend_from_slice(&bytes),
+            Ok(ChunkStep::Complete) => completed = true,
+            other => panic!("unexpected step draining mid-stream growth tail: {other:?}"),
+        }
+    }
+    assert!(dec_mid.finish().is_ok());
+    assert_eq!(out_mid, expected_payload);
+}
