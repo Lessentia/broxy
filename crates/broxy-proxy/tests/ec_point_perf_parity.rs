@@ -122,13 +122,12 @@ fn hex_nibble(b: u8) -> TestResult<u8> {
 }
 
 fn decode_hex(hex: &str) -> TestResult<Vec<u8>> {
-    let bytes = hex.as_bytes();
-    if !bytes.len().is_multiple_of(2) {
+    let (pairs, rem) = hex.as_bytes().as_chunks::<2>();
+    if !rem.is_empty() {
         return Err("odd hex length".into());
     }
-    let mut out = Vec::with_capacity(bytes.len() / 2);
-    for pair in bytes.chunks_exact(2) {
-        let &[hi, lo] = pair else { return Err("hex pair error".into()); };
+    let mut out = Vec::with_capacity(pairs.len());
+    for &[hi, lo] in pairs {
         out.push((hex_nibble(hi)? << 4) | hex_nibble(lo)?);
     }
     Ok(out)

@@ -8,8 +8,8 @@ use super::der::{
 };
 use crate::ProxyError;
 use field::{
-    MontParams, P256_FIELD, P384_FIELD, P521Field, PrimeField, add_mod, from_be_bytes_lt, is_odd,
-    small_limb, sub_mod, to_be_bytes,
+    Curve, P256, P384, P521, PrimeField, curve_rhs, from_be_bytes_lt, resolve_compressed_y,
+    to_be_bytes,
 };
 use zeroize::Zeroizing;
 
@@ -18,77 +18,21 @@ const P256_OID: &[u8] = &[42, 134, 72, 206, 61, 3, 1, 7];
 const P384_OID: &[u8] = &[43, 129, 4, 0, 34];
 const P521_OID: &[u8] = &[43, 129, 4, 0, 35];
 
-struct Curve<const N: usize, F> {
-    coord_len: usize,
-    field: F,
-    b: [u64; N],
-    sqrt_exp: [u64; N],
-}
-
-const P256: Curve<4, MontParams<4>> = Curve {
-    coord_len: 32,
-    field: P256_FIELD,
-    b: [0x3bce_3c3e_27d2_604b, 0x651d_06b0_cc53_b0f6, 0xb3eb_bd55_7698_86bc, 0x5ac6_35d8_aa3a_93e7],
-    sqrt_exp: [0, 0x4000_0000, 0x4000_0000_0000_0000, 0x3fff_ffff_c000_0000],
-};
-
-const P384: Curve<6, MontParams<6>> = Curve {
-    coord_len: 48,
-    field: P384_FIELD,
-    b: [
-        0x2a85_c8ed_d3ec_2aef, 0xc656_398d_8a2e_d19d, 0x0314_088f_5013_875a,
-        0x181d_9c6e_fe81_4112, 0x988e_056b_e3f8_2d19, 0xb331_2fa7_e23e_e7e4,
-    ],
-    sqrt_exp: [0x4000_0000, 0xbfff_ffff_c000_0000, u64::MAX, u64::MAX, u64::MAX, 0x3fff_ffff_ffff_ffff],
-};
-
-const P521: Curve<9, P521Field> = Curve {
-    coord_len: 66,
-    field: P521Field,
-    b: [
-        0xef45_1fd4_6b50_3f00, 0x3573_df88_3d2c_34f1, 0x1652_c0bd_3bb1_bf07,
-        0x5619_3951_ec7e_937b, 0xb8b4_8991_8ef1_09e1, 0xa2da_725b_99b3_15f3,
-        0x929a_21a0_b685_40ee, 0x953e_b961_8e1c_9a1f, 0x51,
-    ],
-    sqrt_exp: [0, 0, 0, 0, 0, 0, 0, 0, 0x80],
-};
-
-fn curve_rhs<const N: usize, F: PrimeField<N>>(curve: &Curve<N, F>, x: &[u64; N]) -> [u64; N] {
-    let p = curve.field.modulus();
-    let x2 = curve.field.mul_mod(x, x);
-    let sq_minus_3 = sub_mod(&x2, &small_limb(3), p);
-    let cubic = curve.field.mul_mod(&sq_minus_3, x);
-    add_mod(&cubic, &curve.b, p)
-}
-
 fn validate_uncompressed_point<const N: usize, F: PrimeField<N>>(
     curve: &Curve<N, F>,
     coords: &[u8],
 ) -> Result<(), ProxyError> {
-    if coords.len() != curve.coord_len * 2 { return Err(crypto_error()); }
+    if coords.len() != curve.coord_len * 2 {
+        return Err(crypto_error());
+    }
     let p = curve.field.modulus();
     let (xb, yb) = coords.split_at_checked(curve.coord_len).ok_or_else(crypto_error)?;
     let x = from_be_bytes_lt(xb, p).ok_or_else(crypto_error)?;
     let y = from_be_bytes_lt(yb, p).ok_or_else(crypto_error)?;
-    if curve.field.mul_mod(&y, &y) != curve_rhs(curve, &x) { return Err(crypto_error()); }
-    Ok(())
-}
-
-fn resolve_compressed_y<const N: usize, F: PrimeField<N>>(
-    curve: &Curve<N, F>,
-    prefix: u8,
-    coords: &[u8],
-) -> Result<[u64; N], ProxyError> {
-    if coords.len() != curve.coord_len { return Err(crypto_error()); }
-    let p = curve.field.modulus();
-    let x = from_be_bytes_lt(coords, p).ok_or_else(crypto_error)?;
-    let rhs = curve_rhs(curve, &x);
-    let mut y = curve.field.pow_mod(&rhs, &curve.sqrt_exp);
-    if curve.field.mul_mod(&y, &y) != rhs || (y == [0u64; N] && prefix == 0x03) {
+    if curve.field.mul_mod(&y, &y) != curve_rhs(curve, &x) {
         return Err(crypto_error());
     }
-    if y != [0u64; N] && is_odd(&y) != (prefix == 0x03) { y = sub_mod(p, &y, p); }
-    Ok(y)
+    Ok(())
 }
 
 fn validate_curve_point<const N: usize, F: PrimeField<N>>(
@@ -98,7 +42,10 @@ fn validate_curve_point<const N: usize, F: PrimeField<N>>(
     let (&prefix, coords) = key_bytes.split_first().ok_or_else(crypto_error)?;
     match prefix {
         0x04 => validate_uncompressed_point(curve, coords),
-        0x02 | 0x03 => resolve_compressed_y(curve, prefix, coords).map(|_| ()),
+        0x02 | 0x03 => {
+            let _ = resolve_compressed_y(curve, prefix, coords).ok_or_else(crypto_error)?;
+            Ok(())
+        }
         _ => Err(crypto_error()),
     }
 }
@@ -112,11 +59,17 @@ pub(crate) fn decompress_p256_point(key_bytes: &[u8]) -> Result<[u8; 65], ProxyE
             <[u8; 65]>::try_from(key_bytes).map_err(|_| crypto_error())
         }
         0x02 | 0x03 => {
-            let y = resolve_compressed_y(&P256, prefix, coords)?;
+            let y = resolve_compressed_y(&P256, prefix, coords).ok_or_else(crypto_error)?;
             let mut out = [0u8; 65];
-            if let Some(first) = out.first_mut() { *first = 0x04; }
-            if let Some(x_dst) = out.get_mut(1..33) { x_dst.copy_from_slice(coords); }
-            if let Some(y_dst) = out.get_mut(33..65) { to_be_bytes(&y, y_dst); }
+            if let Some(first) = out.first_mut() {
+                *first = 0x04;
+            }
+            if let Some(x_dst) = out.get_mut(1..33) {
+                x_dst.copy_from_slice(coords);
+            }
+            if let Some(y_dst) = out.get_mut(33..65) {
+                to_be_bytes(&y, y_dst);
+            }
             Ok(out)
         }
         _ => Err(crypto_error()),
@@ -224,7 +177,9 @@ pub(crate) fn parse_p256_pkcs8(pkcs8: &[u8]) -> Result<P256Pkcs8Key, ProxyError>
     let outer_pub = if let Some((bits, next)) = expect_tag(rest, 0x81) {
         validate_bit_string(bits)?;
         let (&unused, key_bytes) = bits.split_first().ok_or_else(crypto_error)?;
-        if unused != 0 { return Err(crypto_error()); }
+        if unused != 0 {
+            return Err(crypto_error());
+        }
         rest = next;
         Some(decompress_p256_point(key_bytes)?)
     } else {
@@ -244,8 +199,8 @@ pub(crate) fn parse_p256_pkcs8(pkcs8: &[u8]) -> Result<P256Pkcs8Key, ProxyError>
 
 #[cfg(test)]
 mod tests {
-    use super::field::{PrimeField, add_mod, bit_at, small_limb, sub_mod};
-    use super::{P256, P384, P521, decompress_p256_point};
+    use super::decompress_p256_point;
+    use super::field::{P256, P384, P521, PrimeField, add_mod, bit_at, small_limb, sub_mod};
 
     fn ref_mul_mod<const N: usize>(a: &[u64; N], b: &[u64; N], p: &[u64; N], bits: usize) -> [u64; N] {
         let mut acc = [0u64; N];
