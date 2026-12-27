@@ -14,11 +14,11 @@ import inspect
 import os
 from pathlib import Path
 import random
+import select
 import subprocess
 import sys
 import tempfile
 import threading
-import time
 import unittest
 from unittest.mock import patch
 
@@ -266,7 +266,9 @@ class FactReservationTests(unittest.TestCase):
         arm = facts.arm("variant")
         trial_arm = store.arm("variant")
 
-        for round_idx in range(5):
+        thread_rounds = 5
+        process_rounds = 8
+        for round_idx in range(thread_rounds):
             barrier = threading.Barrier(8)
             winners: list[FactStepLease] = []
             errors: list[BaseException] = []
@@ -309,65 +311,51 @@ class FactReservationTests(unittest.TestCase):
             self.assertEqual(f_st["active_step"]["trial_step_seq"], round_idx + 1)
             winners[0].finish(verification=Verdict.VERIFIED_CORRECT, day=1000)
 
-        # Part B: Real separate OS child process hammering flock(arm.root) while parent runs begin_step!
-        stop_file = self.base / "hammer.stop"
-        ready_file = self.base / "hammer.ready"
-        hammer_code = (
-            "import fcntl, os, pathlib, sys, time\n"
-            "arm_dir, ready, stop = sys.argv[1], pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3])\n"
-            "ready.write_text('1')\n"
-            "while not stop.exists():\n"
-            "    fd = os.open(arm_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)\n"
-            "    try:\n"
-            "        try:\n"
-            "            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
-            "        except BlockingIOError:\n"
-            "            pass\n"
-            "        else:\n"
-            "            time.sleep(0.0005)\n"
-            "            fcntl.flock(fd, fcntl.LOCK_UN)\n"
-            "    finally:\n"
-            "        os.close(fd)\n"
-        )
-        proc = subprocess.Popen(
-            [sys.executable, "-I", "-B", "-c", hammer_code, str(arm.root), str(ready_file), str(stop_file)],
-        )
-        try:
-            deadline = time.monotonic() + 5.0
-            while not ready_file.exists() and time.monotonic() < deadline:
-                time.sleep(0.005)
-            self.assertTrue(ready_file.exists())
+        # Part B: force contention at both boundaries. A free-running process can
+        # reacquire the lock before every attempt, or miss every attempt.
+        child = """
+import fcntl, os, sys
+fd = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+try:
+    for command in sys.stdin:
+        op = {"hold": fcntl.LOCK_EX | fcntl.LOCK_NB, "release": fcntl.LOCK_UN}[command.strip()]
+        fcntl.flock(fd, op)
+        print(command.strip(), flush=True)
+finally:
+    os.close(fd)
+"""
+        with subprocess.Popen(
+            [sys.executable, "-I", "-B", "-c", child, str(arm.root)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+        ) as proc:
+            def command(action: str) -> None:
+                assert proc.stdin is not None and proc.stdout is not None
+                print(action, file=proc.stdin, flush=True)
+                self.assertTrue(select.select([proc.stdout], [], [], 5)[0], action)
+                self.assertEqual(proc.stdout.readline().strip(), action)
 
-            completed = 0
-            busy_hits = 0
-            for _ in range(40):
+            @contextmanager
+            def contended():
+                command("hold")
                 try:
-                    lease = arm.begin_step(conditions=[FactCondition.literal("ok")], auto_finish=False, day=1000)
-                except Busy:
-                    busy_hits += 1
-                    # On Busy, NEVER leave an orphaned step!
-                    t_cur = None
-                    while t_cur is None:
-                        try:
-                            t_cur = trial_arm.load()
-                        except Busy:
-                            time.sleep(0.001)
-                    self.assertEqual(t_cur["steps"]["in_flight"], 0)
-                    continue
-                # Wait out brief Busy on finish under hammer.
-                while True:
-                    try:
-                        lease.finish(verification=Verdict.VERIFIED_CORRECT, day=1000)
-                        break
-                    except Busy:
-                        time.sleep(0.001)
-                completed += 1
-                if completed >= 8:
-                    break
-            self.assertGreaterEqual(completed, 1)
-        finally:
-            stop_file.write_text("stop", encoding="utf-8")
-            proc.wait(timeout=5.0)
+                    with self.assertRaises(Busy):
+                        yield
+                finally:
+                    command("release")
+
+            for completed in range(thread_rounds, thread_rounds + process_rounds):
+                with contended():
+                    arm.begin_step(conditions=[FactCondition.literal("ok")], auto_finish=False, day=1000)
+                self.assertEqual(inspect_reservation(arm).status, Status.IDLE)
+                self.assertEqual(trial_arm.load()["steps"]["started"], completed)
+                lease = arm.begin_step(conditions=[FactCondition.literal("ok")], auto_finish=False, day=1000)
+                with contended():
+                    lease.finish(verification=Verdict.VERIFIED_CORRECT, day=1000)
+                self.assertEqual(inspect_reservation(arm).status, Status.PAIRED_ACTIVE)
+                lease.finish(verification=Verdict.VERIFIED_CORRECT, day=1000)
+            assert proc.stdin is not None
+            proc.stdin.close()
+            self.assertEqual(proc.wait(timeout=5), 0)
 
         t_final = trial_arm.load()
         f_final = arm.load(required=True)
@@ -376,6 +364,7 @@ class FactReservationTests(unittest.TestCase):
         validate_fact_state(f_final, "lab", "variant")
         self.assertEqual(t_final["steps"]["in_flight"], 0)
         self.assertEqual(f_final["steps"]["in_flight"], 0)
+        self.assertEqual(t_final["steps"]["finished"], thread_rounds + process_rounds)
         self.assertEqual(t_final["steps"]["finished"], f_final["steps"]["finished"])
 
     # ------------------------------------------------------------------
