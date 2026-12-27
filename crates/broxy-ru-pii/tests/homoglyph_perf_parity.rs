@@ -113,7 +113,15 @@ fn check_view_parity(
         for e in 0..=upper {
             let got = actual.map_span(s, e);
             let want = ref_map_span(&expected.spans, s, e);
-            prop_assert_eq!(got, want, "orig={orig:?} norm={norm:?} range={s}..{e}");
+            prop_assert_eq!(
+                got,
+                want,
+                "orig={:?} norm={:?} range={}..{}",
+                orig,
+                norm,
+                s,
+                e
+            );
             if let Some((os, oe)) = got {
                 prop_assert!(os < oe);
                 prop_assert!(oe <= orig.len());
@@ -133,7 +141,7 @@ fn check_view_parity(
     for (s, e) in extreme_pairs {
         let got = actual.map_span(s, e);
         let want = ref_map_span(&expected.spans, s, e);
-        prop_assert_eq!(got, want, "orig={orig:?} extreme={s}..{e}");
+        prop_assert_eq!(got, want, "orig={:?} extreme={}..{}", orig, s, e);
     }
     Ok(())
 }
