@@ -419,7 +419,10 @@ fn check_effects(dir: &Path, args: &[&str]) -> Result {
 
 #[test]
 fn every_emitting_command_survives_terminal_failures() -> Result {
-    let tmp = tempfile::tempdir()?;
+    let tmp = tempfile::Builder::new()
+        .prefix("t")
+        .rand_bytes(3)
+        .tempdir_in(std::env::temp_dir())?;
     let dir = tmp.path();
     fs::create_dir(dir.join("scratch"))?;
     fs::create_dir(dir.join("stage"))?;

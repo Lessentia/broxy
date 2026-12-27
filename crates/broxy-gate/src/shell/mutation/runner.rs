@@ -27,9 +27,12 @@ fn test_via_cargo(
     target_dir: &Path,
     m: &Mutant,
     linker_flag: Option<&str>,
+    cargo_jobs: usize,
 ) -> Result<Output> {
     let mut cmd = cargo_with_target(root, target_dir, "test", linker_flag);
-    cmd.arg("-p").arg(m.package);
+    cmd.env("CARGO_BUILD_JOBS", cargo_jobs.to_string())
+        .arg("-p")
+        .arg(m.package);
     if m.target == "bin" {
         cmd.args(["--bin", "broxy"]);
     } else {
@@ -37,6 +40,7 @@ fn test_via_cargo(
     }
     Ok(cmd
         .args(["--", m.witness, "--exact"])
+        .env("RUST_TEST_THREADS", "1")
         .env("CARGO_TERM_COLOR", "never")
         .env_remove("PROPTEST_CASES")
         .env_remove("BROXY_GATE_CASES")
@@ -71,6 +75,7 @@ fn baseline_direct(m: &Mutant, graph: &WorkspaceGraph, compiled: &CompiledSuite)
         .env("CARGO_MANIFEST_DIR", pkg_dir)
         .env("CARGO_PKG_NAME", m.package)
         .args([m.witness, "--exact"])
+        .env("RUST_TEST_THREADS", "1")
         .env("CARGO_TERM_COLOR", "never")
         .env_remove("PROPTEST_CASES")
         .env_remove("BROXY_GATE_CASES")
@@ -167,11 +172,12 @@ fn exercise(
     target_dir: &Path,
     m: &Mutant,
     linker_flag: Option<&str>,
+    cargo_jobs: usize,
 ) -> Result<(&'static str, String)> {
     let path = root.join(m.path);
     let original = fs::read_to_string(&path)?;
     replace(&path, patch(&original, m)?.as_bytes())?;
-    let result = test_via_cargo(root, target_dir, m, linker_flag);
+    let result = test_via_cargo(root, target_dir, m, linker_flag, cargo_jobs);
     restore(&path, original.as_bytes())
         .map_err(|e| RestoreError(format!("could not restore {}: {e}", m.path)))?;
     let output = result?;
@@ -198,11 +204,12 @@ pub fn run_shard_list(
     target_dir: &Path,
     shards: &[Vec<&'static Mutant>],
     linker_flag: Option<&str>,
+    cargo_jobs: usize,
 ) -> std::result::Result<Vec<MutantRow>, PoisonFailure> {
     let mut rows = Vec::new();
     for shard in shards {
         for &m in shard {
-            match exercise(slot_root, target_dir, m, linker_flag) {
+            match exercise(slot_root, target_dir, m, linker_flag, cargo_jobs) {
                 Ok((status, detail)) => rows.push(MutantRow {
                     mutant: m,
                     status,

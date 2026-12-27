@@ -59,6 +59,7 @@ fn run_layer_a_extras(
     }
     let mut cmd = cargo_with_target(root, &cfg.target_dir, "test", cfg.linker_flag);
     cmd.args(["--doc", "--message-format=json"])
+        .env("RUST_TEST_THREADS", cfg.jobs.total().to_string())
         .env("PROPTEST_CASES", opts.cases.to_string())
         .env("BROXY_GATE_CASES", opts.cases.to_string())
         .env("PROPTEST_RNG_SEED", opts.seed.to_string())
@@ -89,7 +90,7 @@ fn run_layer_a_extras(
             &member_srcs,
             &out.stdout,
             scope.is_none(),
-            cfg.jobs,
+            cfg.jobs.total(),
         ),
     );
     Ok(())
@@ -226,7 +227,8 @@ pub fn run(
     }
 
     let jobs = collect_jobs(layer, graph, compiled, scope)?;
-    let mut done = run_jobs(jobs, opts, &cfg.repo, cfg.jobs)?;
+    let allocation = cfg.jobs.split(jobs.len().min(8));
+    let mut done = run_jobs(jobs, opts, &cfg.repo, allocation)?;
     done.sort_by(|a, b| a.label.cmp(&b.label));
     let mut passed_pairs = BTreeSet::new();
     for item in done {
@@ -260,7 +262,8 @@ pub fn run(
             "checks": checks,
             "missing_targets": missing,
             "inventory_version": INVENTORY_VERSION,
-            "workers": cfg.jobs.clamp(1, 8),
+            "workers": allocation.workers,
+            "test_threads": allocation.per_worker,
         }),
     ))
 }

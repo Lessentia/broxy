@@ -1,4 +1,4 @@
-use crate::domain::cli::LinkerMode;
+use crate::domain::{cli::LinkerMode, job_budget::JobBudget};
 use std::{
     env, io,
     path::Path,
@@ -40,8 +40,7 @@ pub fn git(root: &Path, args: &[&str]) -> Result<String> {
 }
 pub fn detect_mold(mode: LinkerMode) -> Result<Option<&'static str>> {
     match mode {
-        LinkerMode::Default => Ok(None),
-        LinkerMode::Auto => Ok(Path::new(MOLD_PATH).is_file().then_some(MOLD_FLAG)),
+        LinkerMode::Default | LinkerMode::Auto => Ok(None),
         LinkerMode::Mold => {
             if Path::new(MOLD_PATH).is_file() {
                 Ok(Some(MOLD_FLAG))
@@ -51,21 +50,156 @@ pub fn detect_mold(mode: LinkerMode) -> Result<Option<&'static str>> {
         }
     }
 }
-pub fn merged_rustflags(extra: Option<&str>) -> Option<String> {
-    let existing = env::var_os("RUSTFLAGS")
-        .and_then(|val| val.into_string().ok())
+const ENCODED_SEP: char = '\x1f';
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum RustflagsEnv {
+    Encoded(String),
+    Plain(String),
+    Unset,
+}
+
+fn fuse_ld_value(token: &str) -> Option<&str> {
+    token
+        .strip_prefix("link-arg=-fuse-ld=")
+        .or_else(|| token.strip_prefix("-Clink-arg=-fuse-ld="))
+        .or_else(|| token.strip_prefix("-fuse-ld="))
+}
+
+fn linker_value(token: &str) -> Option<&str> {
+    token
+        .strip_prefix("linker=")
+        .or_else(|| token.strip_prefix("-Clinker="))
+}
+
+fn basename(val: &str) -> Option<&str> {
+    Path::new(val).file_name().and_then(std::ffi::OsStr::to_str)
+}
+
+fn is_compiler_driver(name: &str) -> bool {
+    let core = name
+        .rsplit('-')
+        .find(|p| !p.is_empty() && !p.chars().all(|c| c.is_ascii_digit() || c == '.'));
+    matches!(
+        core,
+        Some("cc" | "c++" | "gcc" | "g++" | "clang" | "clang++")
+    )
+}
+
+fn is_non_driver_linker(val: &str) -> bool {
+    basename(val).is_none_or(|name| !is_compiler_driver(name))
+}
+
+fn strip_conflicting_linker_tokens<'a>(tokens: &[&'a str]) -> Vec<&'a str> {
+    let mut kept = Vec::with_capacity(tokens.len());
+    let mut idx = 0usize;
+    while let Some(&token) = tokens.get(idx) {
+        if token == "-C"
+            && let Some(&next) = tokens.get(idx.saturating_add(1))
+            && (fuse_ld_value(next).is_some()
+                || linker_value(next).is_some_and(is_non_driver_linker))
+        {
+            idx = idx.saturating_add(2);
+            continue;
+        }
+        if fuse_ld_value(token).is_some() || linker_value(token).is_some_and(is_non_driver_linker) {
+            idx = idx.saturating_add(1);
+            continue;
+        }
+        kept.push(token);
+        idx = idx.saturating_add(1);
+    }
+    kept
+}
+
+fn resolve_rustflags_env(
+    encoded: Option<&str>,
+    plain: Option<&str>,
+    extra: Option<&str>,
+) -> RustflagsEnv {
+    let extra_tokens: Vec<&str> = extra
+        .map(|flag| flag.split_whitespace().collect())
         .unwrap_or_default();
-    let Some(flag) = extra else {
-        return (!existing.is_empty()).then_some(existing);
+    if let Some(raw) = encoded {
+        if extra_tokens.is_empty() {
+            return RustflagsEnv::Encoded(raw.to_owned());
+        }
+        let existing: Vec<&str> = if raw.is_empty() {
+            Vec::new()
+        } else {
+            raw.split(ENCODED_SEP).collect()
+        };
+        let mut kept = strip_conflicting_linker_tokens(&existing);
+        kept.extend(extra_tokens);
+        return RustflagsEnv::Encoded(kept.join(&ENCODED_SEP.to_string()));
+    }
+    let raw = plain.unwrap_or_default();
+    if extra_tokens.is_empty() {
+        return if raw.trim().is_empty() {
+            RustflagsEnv::Unset
+        } else {
+            RustflagsEnv::Plain(raw.to_owned())
+        };
+    }
+    let existing: Vec<&str> = raw.split_whitespace().collect();
+    let mut kept = strip_conflicting_linker_tokens(&existing);
+    kept.extend(extra_tokens);
+    RustflagsEnv::Plain(kept.join(" "))
+}
+
+fn current_rustflags(extra: Option<&str>) -> RustflagsEnv {
+    let encoded = env::var_os("CARGO_ENCODED_RUSTFLAGS").and_then(|v| v.into_string().ok());
+    let plain = env::var_os("RUSTFLAGS").and_then(|v| v.into_string().ok());
+    resolve_rustflags_env(encoded.as_deref(), plain.as_deref(), extra)
+}
+
+fn linker_name_from_tokens(tokens: &[&str]) -> &'static str {
+    let (mut fuse_ld, mut direct) = (None, None);
+    let mut idx = 0usize;
+    while let Some(&token) = tokens.get(idx) {
+        if token == "-C"
+            && let Some(&next) = tokens.get(idx.saturating_add(1))
+        {
+            if let Some(val) = fuse_ld_value(next) {
+                fuse_ld = Some(val);
+            } else if let Some(val) = linker_value(next) {
+                direct = Some(val);
+            }
+            idx = idx.saturating_add(2);
+            continue;
+        }
+        if let Some(val) = fuse_ld_value(token) {
+            fuse_ld = Some(val);
+        } else if let Some(val) = linker_value(token) {
+            direct = Some(val);
+        }
+        idx = idx.saturating_add(1);
+    }
+    match direct.and_then(basename) {
+        Some("mold" | "ld.mold") => return "mold",
+        Some("lld" | "ld.lld") => return "lld",
+        None => {}
+        Some(name) if is_compiler_driver(name) => {}
+        Some(_) => return "default",
+    }
+    match fuse_ld.and_then(basename) {
+        Some("mold" | "ld.mold") => "mold",
+        Some("lld" | "ld.lld") => "lld",
+        _ => "default",
+    }
+}
+
+fn linker_name_from_env(env: &RustflagsEnv) -> &'static str {
+    let tokens: Vec<&str> = match env {
+        RustflagsEnv::Encoded(raw) if !raw.is_empty() => raw.split(ENCODED_SEP).collect(),
+        RustflagsEnv::Plain(raw) => raw.split_whitespace().collect(),
+        RustflagsEnv::Encoded(_) | RustflagsEnv::Unset => return "default",
     };
-    if existing.contains("-fuse-ld=") || existing.contains("linker=") {
-        return Some(existing);
-    }
-    if existing.trim().is_empty() {
-        Some(flag.to_owned())
-    } else {
-        Some(format!("{existing} {flag}"))
-    }
+    linker_name_from_tokens(&tokens)
+}
+
+pub fn reported_linker(extra: Option<&str>) -> &'static str {
+    linker_name_from_env(&current_rustflags(extra))
 }
 /// Constructs a `cargo` command honoring PATH (including any arena shim; never forces bypass flags)
 /// and keeping `RUSTC_WRAPPER=""` safe by default.
@@ -83,22 +217,30 @@ pub fn cargo_with_target(
         .env_remove("CARGO_BUILD_TARGET_DIR")
         .env_remove("CARGO_BUILD_OUT_DIR")
         .env("RUSTC_WRAPPER", "");
-    if let Some(flags) = merged_rustflags(linker_flag) {
-        cmd.env("RUSTFLAGS", flags);
+    match current_rustflags(linker_flag) {
+        RustflagsEnv::Encoded(flags) => {
+            cmd.env("CARGO_ENCODED_RUSTFLAGS", flags);
+        }
+        RustflagsEnv::Plain(flags) => {
+            cmd.env("RUSTFLAGS", flags);
+        }
+        RustflagsEnv::Unset => {}
     }
     cmd
 }
 pub fn cargo(root: &Path, target_dir: &Path, verb: &str) -> Command {
     cargo_with_target(root, target_dir, verb, None)
 }
-pub fn worker_count(requested: Option<usize>) -> usize {
-    if let Some(n) = requested {
-        return n.clamp(1, 16);
-    }
-    std::thread::available_parallelism()
+pub fn job_budget(requested: Option<usize>) -> Result<JobBudget> {
+    let limit = match env::var("CARGO_BUILD_JOBS") {
+        Ok(value) => Some(value),
+        Err(env::VarError::NotPresent) => None,
+        Err(env::VarError::NotUnicode(_)) => return Err("invalid CARGO_BUILD_JOBS encoding".into()),
+    };
+    let available = std::thread::available_parallelism()
         .map(std::num::NonZeroUsize::get)
-        .unwrap_or(4)
-        .clamp(1, 6)
+        .unwrap_or(4);
+    Ok(JobBudget::new(requested, available, limit.as_deref())?)
 }
 /// Runs owned items across `workers` threads using lock-free `AtomicUsize` work-stealing
 /// (zero `Mutex`, zero shared mutable output; each worker owns its local result vector).
@@ -163,3 +305,6 @@ pub fn output_file(repo: &Path, path: &Path, bytes: &[u8]) -> Result<()> {
     file.write_all(bytes)?;
     file.flush().map_err(io::Error::into)
 }
+
+#[cfg(test)]
+mod tests;

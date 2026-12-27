@@ -56,6 +56,24 @@ webpki-roots = "0.26"
 zeroize = "1.8"
 proptest = "1.6"
 
+# Optimize dependencies and the four Layer B hot-path crates in tests while
+# preserving debug_assertions, overflow_checks, and fast opt-level=0 rebuilds
+# for the remaining workspace crates.
+[profile.test.package."*"]
+opt-level = 2
+
+[profile.test.package.broxy-scanner]
+opt-level = 2
+
+[profile.test.package.broxy-ru-pii]
+opt-level = 2
+
+[profile.test.package.broxy-proxy]
+opt-level = 2
+
+[profile.test.package.broxy-adversary]
+opt-level = 2
+
 # Keep the 256 MiB streaming fixtures affordable with debug assertions enabled.
 [profile.test.package.sha2]
 opt-level = 3

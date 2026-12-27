@@ -3,7 +3,10 @@ use super::super::{
     inventory,
     process::{Result, checked, run_parallel},
 };
-use crate::domain::cli::Options;
+use crate::domain::{
+    cli::Options,
+    job_budget::{Allocation, JobBudget},
+};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
@@ -34,8 +37,10 @@ fn configure_test_env(
     pkg: &str,
     opts: &Options,
     mode: &str,
+    test_threads: usize,
 ) {
     cmd.current_dir(pkg_dir)
+        .env("RUST_TEST_THREADS", test_threads.to_string())
         .env("CARGO_MANIFEST_DIR", pkg_dir)
         .env("CARGO_PKG_NAME", pkg)
         .env("CARGO_TERM_COLOR", "never")
@@ -115,11 +120,24 @@ fn check_ignored(pkg: &str, target: &str, observed: &BTreeSet<String>) -> Result
     Ok(observed.iter().cloned().collect())
 }
 
-fn run_direct_binary(job: &SuiteJob, opts: &Options, repo: &Path) -> Result<Value> {
+fn run_direct_binary(
+    job: &SuiteJob,
+    opts: &Options,
+    repo: &Path,
+    test_threads: usize,
+) -> Result<Value> {
     let started = std::time::Instant::now();
     let mode = inventory::budget(&job.target);
     let mut cmd = Command::new(&job.exe);
-    configure_test_env(&mut cmd, &job.pkg_dir, repo, &job.package, opts, mode);
+    configure_test_env(
+        &mut cmd,
+        &job.pkg_dir,
+        repo,
+        &job.package,
+        opts,
+        mode,
+        test_threads,
+    );
     if let Some(test) = job.filter {
         cmd.args([test, "--exact"]);
     }
@@ -135,6 +153,7 @@ fn run_direct_binary(job: &SuiteJob, opts: &Options, repo: &Path) -> Result<Valu
         "target": job.target,
         "filter": job.filter,
         "passed": count,
+        "test_threads": test_threads,
         "budget_mode": mode,
         "elapsed_ms": started.elapsed().as_millis(),
     });
@@ -146,24 +165,37 @@ fn run_direct_binary(job: &SuiteJob, opts: &Options, repo: &Path) -> Result<Valu
     Ok(detail)
 }
 
+// Some tests create their own process pool outside libtest. Give them the entire
+// gate budget without running other suites or sibling tests at the same time.
+fn partition_jobs(jobs: Vec<SuiteJob>) -> (Vec<SuiteJob>, Vec<SuiteJob>) {
+    jobs.into_iter()
+        .partition(|job| job.package == "broxy-cli" && job.target == "storage_contention")
+}
+
 pub fn run_jobs(
     jobs: Vec<SuiteJob>,
     opts: &Options,
     repo: &Path,
-    workers: usize,
+    allocation: Allocation,
 ) -> Result<Vec<SuiteOutcome>> {
-    run_parallel(jobs, workers.clamp(1, 8), |job| {
+    let (exclusive, shared) = partition_jobs(jobs);
+    let run = |job: &SuiteJob, threads| {
         let label = job
             .filter
             .map_or_else(|| format!("{}/{}", job.package, job.target), str::to_owned);
-        let result = run_direct_binary(job, opts, repo);
+        let result = run_direct_binary(job, opts, repo, threads);
         SuiteOutcome {
             package: job.package.clone(),
             target: job.target.clone(),
             label,
             result,
         }
-    })
+    };
+    let mut done: Vec<_> = exclusive.iter().map(|job| run(job, 1)).collect();
+    done.extend(run_parallel(shared, allocation.workers, |job| {
+        run(job, allocation.per_worker)
+    })?);
+    Ok(done)
 }
 
 pub fn run_unit_bins(
@@ -171,7 +203,7 @@ pub fn run_unit_bins(
     opts: &Options,
     scope: Option<&BTreeSet<String>>,
     repo: &Path,
-    workers: usize,
+    budget: JobBudget,
 ) -> Result<Value> {
     let selected: Vec<UnitBin> = bins
         .iter()
@@ -182,7 +214,8 @@ pub fn run_unit_bins(
         return Ok(json!({"passed": 0, "binaries": 0, "budget_mode": "gate_cases"}));
     }
     let bin_count = selected.len();
-    let results = run_parallel(selected, workers.clamp(1, 8), |bin| -> Result<usize> {
+    let allocation = budget.split(bin_count.min(8));
+    let results = run_parallel(selected, allocation.workers, |bin| -> Result<usize> {
         let mut cmd = Command::new(&bin.exe);
         configure_test_env(
             &mut cmd,
@@ -191,6 +224,7 @@ pub fn run_unit_bins(
             &bin.package,
             opts,
             "gate_cases",
+            allocation.per_worker,
         );
         let out = checked(&mut cmd)?;
         let (n, ignored) = parse_libtest(&out.stdout, 0)?;
@@ -210,5 +244,37 @@ pub fn run_unit_bins(
     if scope.is_none() && total < 1 {
         return Err("workspace unit tests passed 0".into());
     }
-    Ok(json!({"passed": total, "binaries": bin_count, "budget_mode": "gate_cases"}))
+    Ok(
+        json!({"passed": total, "binaries": bin_count, "workers": allocation.workers, "test_threads": allocation.per_worker, "budget_mode": "gate_cases"}),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn self_parallelizing_burst_runs_alone_without_dropping_other_targets() {
+        let job = |package: &str, target: &str| SuiteJob {
+            package: package.into(),
+            target: target.into(),
+            filter: None,
+            exe: PathBuf::new(),
+            pkg_dir: PathBuf::new(),
+            priority: 0,
+        };
+        let (exclusive, shared) = partition_jobs(vec![
+            job("broxy-cli", "cli_e2e"),
+            job("broxy-cli", "storage_contention"),
+            job("other", "storage_contention"),
+        ]);
+        assert_eq!(exclusive.len(), 1);
+        assert_eq!(exclusive[0].package, "broxy-cli");
+        assert_eq!(exclusive[0].target, "storage_contention");
+        assert_eq!(shared.len(), 2);
+        assert_eq!(shared[0].target, "cli_e2e");
+        assert_eq!(shared[1].package, "other");
+        let (exclusive, shared) = partition_jobs(Vec::new());
+        assert!(exclusive.is_empty() && shared.is_empty());
+    }
 }

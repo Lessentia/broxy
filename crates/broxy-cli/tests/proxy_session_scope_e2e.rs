@@ -680,7 +680,8 @@ fn live_broxy_proxy_binary_override_banner_and_scoped_ipc_burn() -> TestResult {
 
     // Case A: Default unset scope -> banner shows scope=default; unscoped burn clears E8 latch.
     let default_cfg = tmp.path().join("default.toml");
-    let default_sock = tmp.path().join("default.sock");
+    let default_sock = tmp.path().join("d.s");
+    assert!(default_sock.as_os_str().as_encoded_bytes().len() < 108); // SUN_LEN incl. NUL
     fs::write(&default_cfg, RU_E8_TOML)?;
     let (default_proc, default_addr, default_banner) =
         spawn_live_proxy(tmp.path(), &default_cfg, &default_sock, &upstream_url, &[])?;
@@ -699,7 +700,8 @@ fn live_broxy_proxy_binary_override_banner_and_scoped_ipc_burn() -> TestResult {
     // Case B: CLI --session-scope overrides [proxy].session_scope; banner prints scope=scoped
     // without echoing either scope token; only burning the CLI scope resets E8 state.
     let override_cfg = tmp.path().join("override.toml");
-    let override_sock = tmp.path().join("override.sock");
+    let override_sock = tmp.path().join("o.s");
+    assert!(override_sock.as_os_str().as_encoded_bytes().len() < 108); // SUN_LEN incl. NUL
     fs::write(
         &override_cfg,
         format!("{RU_E8_TOML}[proxy]\nsession_scope = \"cfg-scope-token-1\"\n"),
@@ -751,7 +753,8 @@ fn live_broxy_proxy_binary_override_banner_and_scoped_ipc_burn() -> TestResult {
     drop(override_proc);
 
     // Case C: Config-only [proxy].session_scope activates scoped isolation when CLI flag is omitted.
-    let cfg_only_sock = tmp.path().join("cfg_only.sock");
+    let cfg_only_sock = tmp.path().join("c.s");
+    assert!(cfg_only_sock.as_os_str().as_encoded_bytes().len() < 108); // SUN_LEN incl. NUL
     let (cfg_proc, cfg_addr, cfg_banner) = spawn_live_proxy(
         tmp.path(),
         &override_cfg,

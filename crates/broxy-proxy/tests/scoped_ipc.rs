@@ -12,18 +12,30 @@ impl RuntimeDir {
     fn new() -> std::io::Result<Self> {
         use std::os::unix::fs::DirBuilderExt;
         use std::sync::atomic::{AtomicUsize, Ordering};
+        const LINUX_SUN_LEN: usize = 108;
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let env_tmp = std::env::temp_dir();
-        let base = if env_tmp.as_os_str().len() > 64 && std::path::Path::new("/tmp").is_dir() {
+        let max_suffix = format!("s{:x}99/d.s", std::process::id()).len() + 2;
+        let base = if env_tmp.as_os_str().as_encoded_bytes().len() + max_suffix <= LINUX_SUN_LEN {
+            env_tmp
+        } else if std::path::Path::new("/tmp").is_dir() {
             std::path::PathBuf::from("/tmp")
         } else {
             env_tmp
         };
         loop {
             let seq = NEXT.fetch_add(1, Ordering::Relaxed);
-            let path = base.join(format!("bx-sc-{}-{seq}", std::process::id()));
+            let path = base.join(format!("s{:x}{seq}", std::process::id()));
             match std::fs::DirBuilder::new().mode(0o700).create(&path) {
-                Ok(()) => return Ok(Self(path)),
+                Ok(()) => {
+                    let sock = path.join("d.s");
+                    assert!(
+                        sock.as_os_str().as_encoded_bytes().len() < LINUX_SUN_LEN,
+                        "socket path exceeds SUN_LEN ({LINUX_SUN_LEN} B with NUL): {}",
+                        sock.display()
+                    );
+                    return Ok(Self(path));
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e),
             }
@@ -31,13 +43,13 @@ impl RuntimeDir {
     }
 
     fn socket(&self) -> std::path::PathBuf {
-        self.0.join("daemon.sock")
+        self.0.join("d.s")
     }
 }
 
 impl Drop for RuntimeDir {
     fn drop(&mut self) {
-        for name in ["daemon.sock", "session", "linked-session"] {
+        for name in ["d.s", "session", "linked-session"] {
             let _removed = std::fs::remove_file(self.0.join(name));
         }
         let _removed = std::fs::remove_dir(&self.0);
