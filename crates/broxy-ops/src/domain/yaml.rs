@@ -5,7 +5,7 @@
 mod scalar;
 
 use saphyr_parser::{Event, Marker, Parser, Span, Tag};
-use scalar::TagKey;
+use scalar::{BigIntKind, BigIntMode, TagKey};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 type Id = usize;
@@ -39,6 +39,7 @@ struct InternedFrame {
     children: InternedChildren,
 }
 
+#[derive(Clone, Copy)]
 enum UninternedSlot {
     Key,
     Value,
@@ -53,6 +54,39 @@ enum Frame {
     },
 }
 
+enum Collection {
+    Mapping,
+    Sequence,
+}
+
+#[derive(Default, Clone, Copy)]
+enum BigIntState {
+    #[default]
+    SplitClean,
+    SplitWithDecimal,
+    UnifiedHex,
+}
+
+impl BigIntState {
+    fn mode(self) -> BigIntMode {
+        match self {
+            Self::SplitClean | Self::SplitWithDecimal => BigIntMode::Split,
+            Self::UnifiedHex => BigIntMode::UnifiedHex,
+        }
+    }
+
+    fn observe(&mut self, kind: BigIntKind) -> Result<(), KeyError> {
+        match (*self, kind) {
+            (Self::SplitClean, BigIntKind::Decimal) => *self = Self::SplitWithDecimal,
+            (Self::SplitClean, BigIntKind::Radix) => *self = Self::UnifiedHex,
+            (Self::SplitWithDecimal, BigIntKind::Radix) => return Err(KeyError::NeedsUnifiedHex),
+            (Self::SplitWithDecimal, BigIntKind::Decimal)
+            | (Self::UnifiedHex, BigIntKind::Decimal | BigIntKind::Radix) => (),
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 struct Document {
     stack: Vec<Frame>,
@@ -60,29 +94,40 @@ struct Document {
     nodes: HashMap<Node, Id>,
     anchors: HashMap<usize, Id>,
     next_id: Id,
+    base_state: BigIntState,
+    big_ints: BigIntState,
 }
 
 enum KeyError {
     Duplicate(Span),
     Invalid(String),
+    NeedsUnifiedHex,
 }
 
 pub(super) fn validate(input: &str) -> Result<(), String> {
-    let mut doc = Document::default();
+    if validate_pass(input, BigIntState::SplitClean)?.is_some() {
+        return Ok(());
+    }
+    validate_pass(input, BigIntState::UnifiedHex).map(|_| ())
+}
+
+fn validate_pass(input: &str, state: BigIntState) -> Result<Option<()>, String> {
+    let mut doc = Document::new(state);
     for event in Parser::new_from_str(input) {
         let (event, span) = event.map_err(|e| e.to_string())?;
         if let Err(error) = doc.event(event, span) {
-            return Err(match error {
-                KeyError::Duplicate(mark) => duplicate(input, mark),
-                KeyError::Invalid(problem) => format!(
+            return match error {
+                KeyError::NeedsUnifiedHex => Ok(None),
+                KeyError::Duplicate(mark) => Err(duplicate(input, mark)),
+                KeyError::Invalid(problem) => Err(format!(
                     "{problem} at line {} column {}",
                     span.start.line(),
                     span.start.col() + 1
-                ),
-            });
+                )),
+            };
         }
     }
-    Ok(())
+    Ok(Some(()))
 }
 
 fn duplicate(input: &str, span: Span) -> String {
@@ -99,7 +144,34 @@ fn duplicate(input: &str, span: Span) -> String {
     )
 }
 
+fn push_interned(children: &mut InternedChildren, id: Id, span: Span) -> Result<(), KeyError> {
+    match children {
+        InternedChildren::Sequence(items) => items.push(id),
+        InternedChildren::Mapping { entries, next } => match *next {
+            InternedSlot::Key => {
+                if entries.contains_key(&id) {
+                    return Err(KeyError::Duplicate(span));
+                }
+                *next = InternedSlot::ValueFor(id);
+            }
+            InternedSlot::ValueFor(key) => {
+                entries.insert(key, id);
+                *next = InternedSlot::Key;
+            }
+        },
+    }
+    Ok(())
+}
+
 impl Document {
+    fn new(base_state: BigIntState) -> Self {
+        Self {
+            base_state,
+            big_ints: base_state,
+            ..Self::default()
+        }
+    }
+
     fn scalar_id(&mut self, tag: TagKey, value: &str) -> Id {
         let bucket = self.scalars.entry(tag).or_default();
         if let Some(&id) = bucket.get(value) {
@@ -141,79 +213,63 @@ impl Document {
     fn event(&mut self, event: Event<'_>, span: Span) -> Result<(), KeyError> {
         let mark = span.start;
         match event {
-            Event::MappingStart(anchor, tag) => self.open_mapping(anchor, tag.as_deref(), mark),
-            Event::SequenceStart(anchor, tag) => self.open_sequence(anchor, tag.as_deref(), mark),
+            Event::MappingStart(a, t) => self.open(a, t.as_deref(), mark, Collection::Mapping),
+            Event::SequenceStart(a, t) => self.open(a, t.as_deref(), mark, Collection::Sequence),
             Event::MappingEnd | Event::SequenceEnd => return self.close(span.end),
             Event::Scalar(value, style, anchor, tag) => {
                 if self.needs_id(anchor) {
-                    let (tag, value) = scalar::resolve(&value, style, tag.as_deref())
-                        .map_err(KeyError::Invalid)?;
+                    let (tag, value, big_int) =
+                        scalar::resolve(&value, style, tag.as_deref(), self.big_ints.mode())
+                            .map_err(KeyError::Invalid)?;
+                    if let Some(kind) = big_int {
+                        self.big_ints.observe(kind)?;
+                    }
                     let id = self.scalar_id(tag, value.as_ref());
                     self.anchor(anchor, id);
-                    return self.child_interned(id, span);
+                    return self.child(Some(id), span);
                 }
                 if let Some(tag) = tag.as_deref() {
                     scalar::validate_tagged(&value, tag).map_err(KeyError::Invalid)?;
                 }
-                return self.child_uninterned();
+                return self.child(None, span);
             }
             Event::Alias(anchor) => {
                 let id = *self
                     .anchors
                     .get(&anchor)
                     .ok_or_else(|| KeyError::Invalid("unknown anchor".into()))?;
-                if self.needs_id(0) {
-                    return self.child_interned(id, span);
-                }
-                return self.child_uninterned();
+                return self.child(self.needs_id(0).then_some(id), span);
             }
-            Event::DocumentEnd => *self = Self::default(),
+            Event::DocumentEnd => *self = Self::new(self.base_state),
             Event::Nothing | Event::StreamStart | Event::StreamEnd | Event::DocumentStart(_) => (),
         }
         Ok(())
     }
 
-    fn open_mapping(&mut self, anchor: usize, tag: Option<&Tag>, start: Marker) {
-        if self.needs_id(anchor) {
-            self.open_interned(
-                anchor,
-                tag,
-                start,
-                InternedChildren::Mapping {
-                    entries: BTreeMap::new(),
-                    next: InternedSlot::Key,
+    fn open(&mut self, anchor: usize, tag: Option<&Tag>, start: Marker, kind: Collection) {
+        if !self.needs_id(anchor) {
+            self.stack.push(match kind {
+                Collection::Sequence => Frame::UninternedSeq,
+                Collection::Mapping => Frame::UninternedMap {
+                    keys: HashSet::new(),
+                    next: UninternedSlot::Key,
                 },
-            );
-        } else {
-            self.stack.push(Frame::UninternedMap {
-                keys: HashSet::new(),
-                next: UninternedSlot::Key,
             });
+            return;
         }
-    }
-
-    fn open_sequence(&mut self, anchor: usize, tag: Option<&Tag>, start: Marker) {
-        if self.needs_id(anchor) {
-            self.open_interned(anchor, tag, start, InternedChildren::Sequence(Vec::new()));
-        } else {
-            self.stack.push(Frame::UninternedSeq);
-        }
-    }
-
-    fn open_interned(
-        &mut self,
-        anchor: usize,
-        tag: Option<&Tag>,
-        start: Marker,
-        children: InternedChildren,
-    ) {
         if anchor != 0 {
             let id = self.node_id(Node::OpenAnchor(anchor));
             self.anchor(anchor, id);
         }
-        let default = match children {
-            InternedChildren::Sequence(_) => TagKey::Seq,
-            InternedChildren::Mapping { .. } => TagKey::Map,
+        let (default, children) = match kind {
+            Collection::Sequence => (TagKey::Seq, InternedChildren::Sequence(Vec::new())),
+            Collection::Mapping => (
+                TagKey::Map,
+                InternedChildren::Mapping {
+                    entries: BTreeMap::new(),
+                    next: InternedSlot::Key,
+                },
+            ),
         };
         let tag = tag.and_then(TagKey::from_tag).unwrap_or(default);
         self.stack.push(Frame::Interned(InternedFrame {
@@ -244,13 +300,13 @@ impl Document {
                 };
                 let id = self.node_id(node);
                 self.anchor(frame.anchor, id);
-                self.child_interned(id, Span::new(frame.start, end))
+                self.child(Some(id), Span::new(frame.start, end))
             }
             Frame::UninternedSeq
             | Frame::UninternedMap {
                 next: UninternedSlot::Key,
                 ..
-            } => self.child_uninterned(),
+            } => self.child(None, Span::new(end, end)),
             Frame::UninternedMap {
                 next: UninternedSlot::Value,
                 ..
@@ -258,58 +314,32 @@ impl Document {
         }
     }
 
-    fn child_interned(&mut self, id: Id, span: Span) -> Result<(), KeyError> {
+    fn child(&mut self, id: Option<Id>, span: Span) -> Result<(), KeyError> {
         let Some(parent) = self.stack.last_mut() else {
             return Ok(());
         };
-        match parent {
-            Frame::Interned(frame) => match &mut frame.children {
-                InternedChildren::Sequence(items) => items.push(id),
-                InternedChildren::Mapping { entries, next } => match *next {
-                    InternedSlot::Key => {
-                        if entries.contains_key(&id) {
-                            return Err(KeyError::Duplicate(span));
-                        }
-                        *next = InternedSlot::ValueFor(id);
-                    }
-                    InternedSlot::ValueFor(key) => {
-                        entries.insert(key, id);
-                        *next = InternedSlot::Key;
-                    }
-                },
-            },
-            Frame::UninternedSeq => (),
-            Frame::UninternedMap { keys, next } => match next {
-                UninternedSlot::Key => {
+        match (parent, id) {
+            (Frame::Interned(frame), Some(id)) => push_interned(&mut frame.children, id, span),
+            (Frame::UninternedSeq, Some(_) | None) => Ok(()),
+            (Frame::UninternedMap { keys, next }, id) => match (*next, id) {
+                (UninternedSlot::Key, Some(id)) => {
                     if !keys.insert(id) {
                         return Err(KeyError::Duplicate(span));
                     }
                     *next = UninternedSlot::Value;
+                    Ok(())
                 }
-                UninternedSlot::Value => *next = UninternedSlot::Key,
+                (UninternedSlot::Value, Some(_) | None) => {
+                    *next = UninternedSlot::Key;
+                    Ok(())
+                }
+                (UninternedSlot::Key, None) => {
+                    Err(KeyError::Invalid("unexpected uninterned child".into()))
+                }
             },
-        }
-        Ok(())
-    }
-
-    fn child_uninterned(&mut self) -> Result<(), KeyError> {
-        let Some(parent) = self.stack.last_mut() else {
-            return Ok(());
-        };
-        match parent {
-            Frame::UninternedSeq => Ok(()),
-            Frame::UninternedMap {
-                next: next @ UninternedSlot::Value,
-                ..
-            } => {
-                *next = UninternedSlot::Key;
-                Ok(())
+            (Frame::Interned(_), None) => {
+                Err(KeyError::Invalid("unexpected uninterned child".into()))
             }
-            Frame::Interned(_)
-            | Frame::UninternedMap {
-                next: UninternedSlot::Key,
-                ..
-            } => Err(KeyError::Invalid("unexpected uninterned child".into())),
         }
     }
 }
