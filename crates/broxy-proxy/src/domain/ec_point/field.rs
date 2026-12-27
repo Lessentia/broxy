@@ -135,6 +135,9 @@ pub(super) fn to_be_bytes<const N: usize>(a: &[u64; N], out: &mut [u8]) {
 }
 
 impl<const N: usize> MontParams<N> {
+    /// Requires canonical operands `a, b < p`. Each multiply-add fits in `u128`.
+    /// After each limb shift the accumulator, including `hi_limb`, is below
+    /// `a + p < 2p`, so at most one final subtraction is needed.
     fn mont_mul(&self, a: &[u64; N], b: &[u64; N]) -> [u64; N] {
         let mut t = [0u64; N];
         let mut hi_limb: u64 = 0;
@@ -205,6 +208,9 @@ impl<const N: usize> PrimeField<N> for MontParams<N> {
     }
 }
 
+/// Requires canonical operands `a, b < p` for `p = 2^521 - 1`. The product
+/// is below `p²`, so splitting at bit 521 gives `lo <= p` and `hi < p`.
+/// Their sum is below `2p`, within the single-subtraction bound of `add_mod`.
 fn mul_mod_p521(a: &[u64; 9], b: &[u64; 9]) -> [u64; 9] {
     let mut prod = [0u64; 18];
     for (i, &ai) in a.iter().enumerate() {

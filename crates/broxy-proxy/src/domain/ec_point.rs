@@ -19,6 +19,23 @@ const P256_OID: &[u8] = &[42, 134, 72, 206, 61, 3, 1, 7];
 const P384_OID: &[u8] = &[43, 129, 4, 0, 34];
 const P521_OID: &[u8] = &[43, 129, 4, 0, 35];
 
+enum PointEncoding {
+    Uncompressed,
+    CompressedEven,
+    CompressedOdd,
+}
+
+impl PointEncoding {
+    fn parse(prefix: u8) -> Result<Self, ProxyError> {
+        match prefix {
+            0x04 => Ok(Self::Uncompressed),
+            0x02 => Ok(Self::CompressedEven),
+            0x03 => Ok(Self::CompressedOdd),
+            0x00..=0x01 | 0x05..=0xff => Err(crypto_error()),
+        }
+    }
+}
+
 fn validate_uncompressed_point<const N: usize, F: PrimeField<N>>(
     curve: &Curve<N, F>,
     coords: &[u8],
@@ -43,25 +60,24 @@ fn validate_curve_point<const N: usize, F: PrimeField<N>>(
     key_bytes: &[u8],
 ) -> Result<(), ProxyError> {
     let (&prefix, coords) = key_bytes.split_first().ok_or_else(crypto_error)?;
-    match prefix {
-        0x04 => validate_uncompressed_point(curve, coords),
-        0x02 | 0x03 => {
+    match PointEncoding::parse(prefix)? {
+        PointEncoding::Uncompressed => validate_uncompressed_point(curve, coords),
+        PointEncoding::CompressedEven | PointEncoding::CompressedOdd => {
             let _ = resolve_compressed_y(curve, prefix, coords).ok_or_else(crypto_error)?;
             Ok(())
         }
-        _ => Err(crypto_error()),
     }
 }
 
 /// Validate and normalize a NIST P-256 point (`0x04`, `0x02`, or `0x03`) into its canonical 65-byte uncompressed form.
 pub(crate) fn decompress_p256_point(key_bytes: &[u8]) -> Result<[u8; 65], ProxyError> {
     let (&prefix, coords) = key_bytes.split_first().ok_or_else(crypto_error)?;
-    match prefix {
-        0x04 => {
+    match PointEncoding::parse(prefix)? {
+        PointEncoding::Uncompressed => {
             validate_uncompressed_point(&P256, coords)?;
             <[u8; 65]>::try_from(key_bytes).map_err(|_| crypto_error())
         }
-        0x02 | 0x03 => {
+        PointEncoding::CompressedEven | PointEncoding::CompressedOdd => {
             let y = resolve_compressed_y(&P256, prefix, coords).ok_or_else(crypto_error)?;
             let mut out = [0u8; 65];
             if let Some(first) = out.first_mut() {
@@ -75,7 +91,6 @@ pub(crate) fn decompress_p256_point(key_bytes: &[u8]) -> Result<[u8; 65], ProxyE
             }
             Ok(out)
         }
-        _ => Err(crypto_error()),
     }
 }
 
@@ -89,11 +104,11 @@ pub(crate) fn validate_ec_public_key(curve_oid: &[u8], key_bytes: &[u8]) -> Resu
         validate_curve_point(&P521, key_bytes)
     } else {
         let (&prefix, coords) = key_bytes.split_first().ok_or_else(crypto_error)?;
-        match prefix {
-            0x04 if coords.len() >= 32 && coords.len().is_multiple_of(2) => Ok(()),
-            0x02 | 0x03 if coords.len() >= 16 => Ok(()),
-            _ => Err(crypto_error()),
-        }
+        let valid_len = match PointEncoding::parse(prefix)? {
+            PointEncoding::Uncompressed => coords.len() >= 32 && coords.len().is_multiple_of(2),
+            PointEncoding::CompressedEven | PointEncoding::CompressedOdd => coords.len() >= 16,
+        };
+        valid_len.then_some(()).ok_or_else(crypto_error)
     }
 }
 

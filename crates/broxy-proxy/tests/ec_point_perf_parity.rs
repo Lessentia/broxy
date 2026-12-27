@@ -277,18 +277,32 @@ fn check_out_of_range_and_off_curve(curve: &CurveFixture) -> TestResult {
     Ok(())
 }
 
+#[test]
+fn p521_rejects_each_unused_high_bit_of_both_coordinates() -> TestResult {
+    let curve = &P521_FIXTURE;
+    let gx = decode_hex(curve.gx_hex)?;
+    let gy = decode_hex(curve.gy_hex)?;
+    for (coordinate, offset) in [("x", 1), ("y", 1 + curve.coord_len)] {
+        for mask in [0x02u8, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80] {
+            let mut point = uncompressed(&gx, &gy);
+            *point.get_mut(offset).ok_or("missing P-521 coordinate")? |= mask;
+            let label = format!("G.{coordinate} with forbidden bit {mask:#04x}");
+            assert_point_rejected(curve, &label, &point)?;
+        }
+    }
+    Ok(())
+}
+
 fn check_malformed_encodings(curve: &CurveFixture) -> TestResult {
     let gx = decode_hex(curve.gx_hex)?;
     let gy = decode_hex(curve.gy_hex)?;
     assert_point_rejected(curve, "empty", &[])?;
     assert_point_rejected(curve, "infinity 0x00", &[0x00])?;
+    let mut point = uncompressed(&gx, &gy);
     for bad_prefix in [0x00u8, 0x01, 0x05, 0x06, 0x07, 0xff] {
         assert_point_rejected(curve, "bad prefix comp len", &compressed(bad_prefix, &gx))?;
-        assert_point_rejected(
-            curve,
-            "bad prefix uncomp len",
-            &[vec![bad_prefix], gx.clone(), gx.clone()].concat(),
-        )?;
+        *point.first_mut().ok_or("missing SEC 1 prefix")? = bad_prefix;
+        assert_point_rejected(curve, "bad prefix uncomp len", &point)?;
     }
     let mut short_comp = compressed(0x02, &gx);
     short_comp.pop();
