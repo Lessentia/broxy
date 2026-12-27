@@ -1,15 +1,16 @@
 //! Contextual credentials. Only source byte offsets leave this scanner.
+mod fold;
+mod labels;
 mod nearby;
 mod prefilter;
 
 use crate::domain::homoglyph::strip_invisibles;
 use broxy_vault::iter_handles;
-use nearby::{StackBuf, high_entropy, uuid};
+use labels::{context, label};
+use nearby::{high_entropy, uuid};
 use std::collections::HashSet;
 use std::ops::Range;
 use zeroize::Zeroize;
-
-const MAX_LABEL_BYTES: usize = 48;
 
 enum Label {
     Verification,
@@ -18,19 +19,13 @@ enum Label {
     Authentication,
 }
 
-enum LabelCheck {
-    Matched(Label),
-    NoMatch,
-    ImpossiblePrefix,
-}
-
 /// Ordered, non-overlapping byte ranges for irreversible Gate 1 masking.
 #[must_use]
 pub fn ranges(text: &str) -> Vec<Range<usize>> {
     if text.len() < 7 {
         return Vec::new();
     }
-    if !prefilter::contains_invisible(text) {
+    if !fold::contains_invisible(text) {
         return scan(text);
     }
     let mut view = strip_invisibles(text);
@@ -82,80 +77,6 @@ fn scan(text: &str) -> Vec<Range<usize>> {
     hits
 }
 
-fn normalize_label_key<'a>(raw: &str, out: &'a mut StackBuf<MAX_LABEL_BYTES>) -> Option<&'a str> {
-    for ch in raw.chars() {
-        if matches!(ch, '_' | '-' | ' ' | '.' | '/' | '\\') {
-            continue;
-        }
-        if ch.is_ascii() {
-            let low = ch.to_ascii_lowercase();
-            if !matches!(low, 'a'..='z' | '2') {
-                return None;
-            }
-            out.push_char(low)?;
-        } else if matches!(ch, 'а'..='я') {
-            out.push_char(ch)?;
-        } else {
-            for lower in ch.to_lowercase() {
-                let mapped = if lower == 'ё' { 'е' } else { lower };
-                if !matches!(mapped, 'а'..='я' | 'a'..='z' | '2') {
-                    return None;
-                }
-                out.push_char(mapped)?;
-            }
-        }
-    }
-    out.as_str()
-}
-
-fn label_check(raw: &str) -> LabelCheck {
-    if raw.len() > 96 {
-        return LabelCheck::ImpossiblePrefix;
-    }
-    if raw.is_empty() {
-        return LabelCheck::NoMatch;
-    }
-    let mut key = StackBuf::<MAX_LABEL_BYTES>::new();
-    let Some(name) = normalize_label_key(raw, &mut key) else {
-        return LabelCheck::ImpossiblePrefix;
-    };
-    match match_label_name(name) {
-        Some(kind) => LabelCheck::Matched(kind),
-        None => LabelCheck::NoMatch,
-    }
-}
-
-fn label(raw: &str) -> Option<Label> {
-    match label_check(raw) {
-        LabelCheck::Matched(kind) => Some(kind),
-        LabelCheck::NoMatch | LabelCheck::ImpossiblePrefix => None,
-    }
-}
-
-fn match_label_name(name: &str) -> Option<Label> {
-    match name {
-        "cvv" | "cvc" | "cvv2" | "cvc2" | "cvvcvc" | "cvccvv" | "cvv2cvc2" | "cvc2cvv2"
-        | "кодcvv" | "кодcvc" | "cvcкодкарты" | "cvvкодкарты" | "картойкодбезопасности"
-        | "оплатыкодбезопасности" | "картакодбезопасности" | "cvvкод" | "cvcкод"
-        | "cvvкарты" | "cvcкарты" | "cvv2карты" | "cvc2карты" | "кодбезопасностикарты"
-        | "кодпроверкикарты" | "коднаоборотекарты" | "кодсобратнойстороныкарты"
-        | "cardsecuritycode" | "cardcvv" | "cardcvc" => Some(Label::Verification),
-        "pin" | "pincode" | "пин" | "пинкод" | "pinкод" | "pinкарты" | "cardpin"
-        | "пинкарты" | "пинкодкарты" | "pinкодкарты" => Some(Label::CardDigits4To6),
-        "token" | "accesstoken" | "refreshtoken" | "authtoken" | "apitoken" | "bearertoken"
-        | "bottoken" | "apikey" | "xapikey" | "bearer" | "secret" | "secretkey"
-        | "clientsecret" | "apisecret" | "ключ" | "ключapi" | "apiключ" | "секрет"
-        | "секретныйключ" | "ключдоступа" | "токен" | "токендоступа" | "токенавторизации"
-        | "токенapi" | "apiтокен" | "токенсессии" | "токенинтеграции" | "ключинтеграции"
-        | "коддоступа" | "кодавторизации" | "кодподтверждения" | "кодактивации"
-        | "кодинтеграции" | "кодверификации" | "секретныйкод" => Some(Label::Credential),
-        "authorization" | "авторизация" | "auth" | "key" | "авторизации" => {
-            Some(Label::Authentication)
-        }
-        _ => None,
-    }
-}
-
 fn could_accept_any(value: &str) -> bool {
     let len = value.len();
     if len < 8 {
@@ -189,42 +110,21 @@ fn accepts(kind: Label, value: &str) -> bool {
     }
 }
 
-fn context(prefix: &str) -> Option<Label> {
-    let window = prefix.get(prefix.ceil_char_boundary(prefix.len().saturating_sub(128))..)?;
-    let trim = |c: char| {
-        c.is_whitespace() || matches!(c, '"' | '\'' | '«' | '»' | '\x60' | '—' | '–' | '№')
-    };
-    let head = window.trim_end_matches(trim);
-    let before = match head.strip_suffix(['=', ':']) {
-        Some(s) => s.trim_end_matches(trim),
-        None => head,
-    };
-    if before.len() == window.len() || before.ends_with(['=', ':', '.']) {
-        return None;
-    }
-    let before = before.rsplit([',', ';', '{', '(', '[']).next()?;
-    let mut start = before.len();
-    let mut found = None;
-    for word in before.split_whitespace().rev().take(5) {
-        let clean = word.trim_start_matches(['[', '(', '{', '\'', '"', '«', '\x60']);
-        start = before.get(..start)?.trim_end().len().checked_sub(clean.len())?;
-        match label_check(before.get(start..)?) {
-            LabelCheck::Matched(kind) => found = Some(kind),
-            LabelCheck::NoMatch => {}
-            LabelCheck::ImpossiblePrefix => break,
-        }
-        if clean.len() != word.len() {
-            break;
-        }
-    }
-    found
-}
-
 const fn is_candidate_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric()
         || matches!(
             b,
-            b'_' | b'-' | b'.' | b'+' | b'/' | b'~' | b'%' | b'!' | b'@' | b'$' | b'*' | b'^'
+            b'_' | b'-'
+                | b'.'
+                | b'+'
+                | b'/'
+                | b'~'
+                | b'%'
+                | b'!'
+                | b'@'
+                | b'$'
+                | b'*'
+                | b'^'
                 | b'#'
         )
 }
@@ -293,11 +193,20 @@ fn words(text: &str) -> impl Iterator<Item = (Range<usize>, &str)> {
 fn finish_word(text: &str, start: usize, end: usize) -> Option<(Range<usize>, &str)> {
     let body = text.get(start..end)?.trim_end_matches('.');
     let bare = body.trim_end_matches('!');
-    let body = if bare.bytes().all(|b| b.is_ascii_digit()) { bare } else { body };
+    let body = if bare.bytes().all(|b| b.is_ascii_digit()) {
+        bare
+    } else {
+        body
+    };
     let mut last = start + body.len();
     // Keep Base64 padding, without absorbing the next assignment.
     if last == end {
-        last += text.get(end..)?.bytes().take(2).take_while(|b| *b == b'=').count();
+        last += text
+            .get(end..)?
+            .bytes()
+            .take(2)
+            .take_while(|b| *b == b'=')
+            .count();
     }
     let value = text.get(start..last)?;
     (value.len() >= 3).then_some((start..last, value))
@@ -320,7 +229,11 @@ fn quoted(text: &str, start: usize) -> Option<&str> {
         return None;
     }
     let raw = find_opaque_quoted(text.get(start..)?, quote)?;
-    matches!(context(prefix), Some(Label::Credential | Label::Authentication)).then_some(raw)
+    matches!(
+        context(prefix),
+        Some(Label::Credential | Label::Authentication)
+    )
+    .then_some(raw)
 }
 
 fn find_opaque_quoted(rest: &str, quote: u8) -> Option<&str> {

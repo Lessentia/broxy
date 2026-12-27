@@ -1,49 +1,48 @@
-use super::Label;
-use zeroize::Zeroize;
+use super::{Label, fold::StackBuf};
 
 const LOWER_CAP: usize = 256;
+pub(super) const WINDOW_BYTES: usize = 144;
+pub(super) const DIRECT_PREFIXES: [&str; 6] =
+    ["sk-", "ghp_", "github_pat_", "xoxb-", "xoxp-", "glpat-"];
 
 const STOPWORDS: &[&str] = &[
-    "год", "года", "году", "порта", "порт", "артикул", "товара", "версии", "кодировка", "uuid",
-    "хэш", "хеш", "sha", "sha256", "md5", "checksum", "digest", "commit", "коммит",
-    "контрольная", "контрольной", "url", "id", "const", "let", "var", "отпечаток",
+    "год",
+    "года",
+    "году",
+    "порта",
+    "порт",
+    "артикул",
+    "товара",
+    "версии",
+    "кодировка",
+    "uuid",
+    "хэш",
+    "хеш",
+    "sha",
+    "sha256",
+    "md5",
+    "checksum",
+    "digest",
+    "commit",
+    "коммит",
+    "контрольная",
+    "контрольной",
+    "url",
+    "id",
+    "const",
+    "let",
+    "var",
+    "отпечаток",
 ];
-
-pub(super) struct StackBuf<const N: usize> {
-    buf: [u8; N],
-    len: usize,
-}
-
-impl<const N: usize> StackBuf<N> {
-    pub(super) const fn new() -> Self {
-        Self { buf: [0_u8; N], len: 0 }
-    }
-
-    pub(super) fn push_char(&mut self, ch: char) -> Option<()> {
-        let need = ch.len_utf8();
-        let dst = self.buf.get_mut(self.len..self.len + need)?;
-        ch.encode_utf8(dst);
-        self.len += need;
-        Some(())
-    }
-
-    pub(super) fn as_str(&self) -> Option<&str> {
-        std::str::from_utf8(self.buf.get(..self.len)?).ok()
-    }
-}
-
-impl<const N: usize> Drop for StackBuf<N> {
-    fn drop(&mut self) {
-        if let Some(used) = self.buf.get_mut(..self.len) {
-            used.zeroize();
-        }
-    }
-}
 
 pub(super) fn uuid(value: &str) -> bool {
     value.len() == 36
         && value.bytes().enumerate().all(|(i, b)| {
-            if matches!(i, 8 | 13 | 18 | 23) { b == b'-' } else { b.is_ascii_hexdigit() }
+            if matches!(i, 8 | 13 | 18 | 23) {
+                b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
         })
 }
 
@@ -98,11 +97,7 @@ pub(super) fn label(prefix: &str, value: &str) -> Option<Label> {
     }
     let entropy_ok = !numeric && high_entropy(value);
     if !numeric {
-        if ["sk-", "ghp_", "github_pat_", "xoxb-", "xoxp-", "glpat-"]
-            .iter()
-            .any(|mark| value.starts_with(mark))
-            && entropy_ok
-        {
+        if DIRECT_PREFIXES.iter().any(|mark| value.starts_with(mark)) && entropy_ok {
             return Some(Label::Credential);
         }
         let long_alpha = value.len() >= 24 && value.bytes().any(|b| b.is_ascii_alphabetic());
@@ -110,7 +105,7 @@ pub(super) fn label(prefix: &str, value: &str) -> Option<Label> {
             return None;
         }
     }
-    let start = prefix.ceil_char_boundary(prefix.len().saturating_sub(144));
+    let start = prefix.ceil_char_boundary(prefix.len().saturating_sub(WINDOW_BYTES));
     let window = prefix.get(start..)?;
     let tail = window.rsplit(['.', ';', '!', '?', '\n']).next()?;
     if tail.contains("://") || tail.contains(['{', '}', '<', '>']) || tail.trim_end().ends_with('(')
@@ -152,9 +147,14 @@ fn classify(words: &[&str], numeric: bool, value: &str) -> Option<Label> {
         if words.iter().any(|s| s.chars().any(char::is_numeric)) {
             return None;
         }
-        if words.iter().any(|w| matches!(*w, "cvc" | "cvv" | "cvc2" | "cvv2"))
+        if words
+            .iter()
+            .any(|w| matches!(*w, "cvc" | "cvv" | "cvc2" | "cvv2"))
             || (words.iter().any(|w| {
-                matches!(*w, "карты" | "картой" | "карте" | "карта" | "оплаты" | "платежа")
+                matches!(
+                    *w,
+                    "карты" | "картой" | "карте" | "карта" | "оплаты" | "платежа"
+                )
             }) && words.iter().any(|w| {
                 matches!(
                     *w,
@@ -183,13 +183,33 @@ fn classify(words: &[&str], numeric: bool, value: &str) -> Option<Label> {
 fn is_credential_word(word: &str, len: usize) -> bool {
     matches!(
         word,
-        "ключ" | "ключа" | "ключом" | "ключи" | "токену" | "доступа" | "авторизации" | "secret"
-            | "token" | "токен" | "токена" | "токеном" | "bearer" | "api" | "секрет" | "токены"
+        "ключ"
+            | "ключа"
+            | "ключом"
+            | "ключи"
+            | "токену"
+            | "доступа"
+            | "авторизации"
+            | "secret"
+            | "token"
+            | "токен"
+            | "токена"
+            | "токеном"
+            | "bearer"
+            | "api"
+            | "секрет"
+            | "токены"
     ) || (len >= 24
         && matches!(
             word,
-            "код" | "кода" | "кодом" | "подтверждения" | "активации" | "интеграции"
-                | "верификации" | "сессии"
+            "код"
+                | "кода"
+                | "кодом"
+                | "подтверждения"
+                | "активации"
+                | "интеграции"
+                | "верификации"
+                | "сессии"
         ))
 }
 
