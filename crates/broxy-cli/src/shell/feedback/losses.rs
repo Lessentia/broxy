@@ -1,9 +1,10 @@
 //! Independent evidence of rejected writes. Never replay an observation.
 use super::{
-    health::{FallbackLock, HealthHistory, StorageSchema},
+    health::{HealthHistory, StorageSchema},
+    lease::acquire_loss_lock,
     locks::{
-        DropReason, ErrorText, LockBudget, StorageError, check_clock, parse_unique_map,
-        read_private_bytes, replace, utc_day_now,
+        DropReason, ErrorText, StorageError, check_clock, parse_unique_map, read_private_bytes,
+        replace, utc_day_now,
     },
     store::{WINDOW_DAYS, encode_json},
 };
@@ -46,7 +47,7 @@ fn increment(counts: &mut Counts, reason: DropReason, delta: u64) {
 /// This lock only protects rejected attempts and is independent of both data locks.
 /// Its holder never calls a data writer. Losing this race cannot change a command's result.
 pub(in crate::shell) fn note(dir: &Path, miss: Miss) -> Result<(), StorageError> {
-    let _guard = FallbackLock::exclusive_file(&dir.join(LOCK), LockBudget::FallbackFast)?;
+    let _guard = acquire_loss_lock(&dir.join(LOCK), &dir.join(FILE))?;
     let now = utc_day_now(ErrorText::StorageClock)?;
     let raw = snapshot(dir)?;
     let mut days = parse_unique_map::<Day>(raw.as_deref(), ErrorText::InvalidStorage)?;

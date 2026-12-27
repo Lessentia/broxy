@@ -1,6 +1,7 @@
 //! Private, local daily counters. Automatic collection is opt-in and best effort.
 pub(super) mod fallback;
 pub(super) mod health;
+pub(super) mod lease;
 pub(super) mod locks;
 pub(super) mod losses;
 pub(super) mod recovery_store;
@@ -12,12 +13,15 @@ use crate::domain::{
     feedback::{Day, Feature, Feedback, History, ObserveStatus, Sample},
     impact::Impact,
 };
-use fallback::{IMPACT_FALLBACK_STORE, read_impact_snapshot, record_fallback_impact};
+use fallback::{
+    IMPACT_FALLBACK_STORE, note_missed_impact, read_impact_snapshot, record_fallback_impact,
+};
 use health::{
     ImpactStorageReport, StorageSchema, build_impact_report, parse_health_window,
     record_primary_drops,
 };
-use locks::{DirLock, DropReason, ErrorText, LockBudget, StorageError, WriteMode, utc_day_now};
+use lease::{AutoLease, AutoLeaseError, acquire_auto_lease, tracked_auto_paths};
+use locks::{DirLock, ErrorText, LockBudget, StorageError, WriteMode, utc_day_now};
 use std::{
     collections::BTreeMap,
     env, fs, io,
@@ -194,8 +198,9 @@ pub(super) fn observe(
         return Ok(());
     }
     let dir = directory(Access::Record)?;
-    match DirLock::exclusive(&dir, LockBudget::AutoFast) {
-        Ok(lock) => {
+    let tracked = tracked_auto_paths(&dir);
+    match acquire_auto_lease(&dir, &tracked) {
+        Ok(AutoLease::Primary(lock)) => {
             let now = utc_day_now(ErrorText::FeedbackClock)?;
             let res = update_impact_locked(&dir, now, WriteMode::Automatic, |day| {
                 day.observe(sample);
@@ -206,10 +211,14 @@ pub(super) fn observe(
             }
             Ok(())
         }
-        Err(err) if err.reason == DropReason::LockTimeout => {
-            record_fallback_impact(&dir, sample);
+        Ok(AutoLease::Fallback(lock)) => {
+            record_fallback_impact(&dir, lock, sample);
             Ok(())
         }
-        Err(err) => Err(err.into()),
+        Err(AutoLeaseError::Exhausted(reason)) => {
+            note_missed_impact(&dir, reason);
+            Ok(())
+        }
+        Err(AutoLeaseError::Primary(err)) => Err(err.into()),
     }
 }
