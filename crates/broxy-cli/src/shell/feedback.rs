@@ -20,7 +20,7 @@ use health::{
     ImpactStorageReport, StorageSchema, build_impact_report, parse_health_window,
     record_primary_drops,
 };
-use lease::{AutoLease, AutoLeaseError, acquire_auto_lease, tracked_impact_paths};
+use lease::{AutoLease, AutoLeaseError, acquire_auto_lease, tracked_auto_paths};
 use locks::{DirLock, ErrorText, LockBudget, StorageError, WriteMode, utc_day_now};
 use std::{
     collections::BTreeMap,
@@ -198,7 +198,7 @@ pub(super) fn observe(
         return Ok(());
     }
     let dir = directory(Access::Record)?;
-    let tracked = tracked_impact_paths(&dir, IMPACT_STORE);
+    let tracked = tracked_auto_paths(&dir);
     match acquire_auto_lease(&dir, &tracked) {
         Ok(AutoLease::Primary(lock)) => {
             let now = utc_day_now(ErrorText::FeedbackClock)?;

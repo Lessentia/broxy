@@ -6,7 +6,7 @@
 use super::{
     Outcome,
     feedback::{
-        Access, IMPACT_STORE, directory,
+        Access, directory,
         fallback::{
             EFFICIENCY_FALLBACK_STORE, FACTS_FALLBACK_STORE, REASONS_FALLBACK_STORE, needs_reason,
             note_missed_efficiency, read_efficiency_snapshot, record_fallback_efficiency,
@@ -15,7 +15,7 @@ use super::{
             EfficiencyHealthWindow, EfficiencyStorageReport, StorageSchema,
             build_efficiency_report, parse_health_window, record_primary_drops,
         },
-        lease::{AutoLease, AutoLeaseError, acquire_auto_lease, tracked_efficiency_paths},
+        lease::{AutoLease, AutoLeaseError, acquire_auto_lease, tracked_auto_paths},
         locks::{DropReason, ErrorText, WriteMode, utc_day_now},
         losses::{self, Counts, Rejections},
         recovery_store::{
@@ -51,7 +51,7 @@ const ACTIVE_REASONS_LIMIT: usize = 4 * 1024;
 const FACTS_LIMIT: usize = 96 * 1024;
 const ACTIVE_FACTS_LIMIT: usize = 4 * 1024;
 
-const LEGACY_STORE: StoreLayout = StoreLayout {
+pub(super) const LEGACY_STORE: StoreLayout = StoreLayout {
     prefix: BUILD,
     archive_limit: LIMIT,
     active_limit: ACTIVE_LIMIT,
@@ -60,7 +60,7 @@ const LEGACY_STORE: StoreLayout = StoreLayout {
     clock_text: ErrorText::EfficiencyClock,
 };
 
-const REASONS_STORE: StoreLayout = StoreLayout {
+pub(super) const REASONS_STORE: StoreLayout = StoreLayout {
     prefix: REASONS_BUILD,
     archive_limit: REASONS_LIMIT,
     active_limit: ACTIVE_REASONS_LIMIT,
@@ -278,7 +278,7 @@ pub(super) fn record(event: Event, sample: Option<Sample>) -> Outcome {
         return record_step(step).map_err(|failure| failure.message().into());
     }
     let dir = directory(Access::Record)?;
-    let tracked = tracked_efficiency_paths(&dir, LEGACY_STORE, IMPACT_STORE);
+    let tracked = tracked_auto_paths(&dir);
     match acquire_auto_lease(&dir, &tracked) {
         Ok(AutoLease::Primary(lock)) => {
             let now = utc_day_now(ErrorText::EfficiencyClock)?;

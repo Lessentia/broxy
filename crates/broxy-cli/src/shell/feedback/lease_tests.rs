@@ -1,10 +1,48 @@
 use super::*;
 use crate::shell::feedback::locks::{LockBudget, replace};
-use std::os::unix::fs::symlink;
+use std::{
+    os::unix::fs::symlink,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    time::SystemTime,
+};
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+fn with_churn<T>(
+    paths: Vec<PathBuf>,
+    interval: Duration,
+    action: impl FnOnce() -> T,
+) -> Result<(T, u128, usize), Box<dyn std::error::Error>> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let count = Arc::new(AtomicUsize::new(0));
+    let (stop_bg, count_bg) = (Arc::clone(&stop), Arc::clone(&count));
+    let bg = thread::spawn(move || {
+        while !stop_bg.load(Ordering::Relaxed) {
+            for path in &paths {
+                let _ok = replace(path, b"synthetic");
+            }
+            count_bg.fetch_add(1, Ordering::Relaxed);
+            thread::sleep(interval);
+        }
+    });
+    while count.load(Ordering::Relaxed) == 0 {
+        thread::yield_now();
+    }
+    let before = count.load(Ordering::Relaxed);
+    let started = Instant::now();
+    let outcome = action();
+    let elapsed_ms = started.elapsed().as_millis();
+    let updates = count.load(Ordering::Relaxed).saturating_sub(before);
+    stop.store(true, Ordering::Relaxed);
+    bg.join().map_err(|_| "churn panicked")?;
+    Ok((outcome, elapsed_ms, updates))
+}
 
 #[test]
-fn uncontended_auto_lease_takes_primary_without_creating_fallback_lock()
--> Result<(), Box<dyn std::error::Error>> {
+fn uncontended_auto_lease_takes_primary_without_creating_fallback_lock() -> TestResult {
     let tmp = tempfile::tempdir()?;
     let lease = acquire_auto_lease(tmp.path(), &[]).map_err(|_| "lease failed")?;
     assert!(matches!(lease, AutoLease::Primary(_)));
@@ -13,8 +51,7 @@ fn uncontended_auto_lease_takes_primary_without_creating_fallback_lock()
 }
 
 #[test]
-fn auto_lease_returns_to_primary_when_fallback_stays_busy_and_primary_frees()
--> Result<(), Box<dyn std::error::Error>> {
+fn auto_lease_returns_to_primary_when_fallback_stays_busy_and_primary_frees() -> TestResult {
     let tmp = tempfile::tempdir()?;
     let dir = tmp.path().to_path_buf();
     let primary = DirLock::exclusive(&dir, LockBudget::Wait)?;
@@ -30,8 +67,7 @@ fn auto_lease_returns_to_primary_when_fallback_stays_busy_and_primary_frees()
 }
 
 #[test]
-fn stuck_dual_locks_bail_fast_while_commit_progress_extends_wait()
--> Result<(), Box<dyn std::error::Error>> {
+fn stuck_dual_locks_bail_fast_while_commit_progress_extends_wait() -> TestResult {
     let tmp = tempfile::tempdir()?;
     let dir = tmp.path().to_path_buf();
     let tracked = [dir.join("active.json")];
@@ -51,8 +87,7 @@ fn stuck_dual_locks_bail_fast_while_commit_progress_extends_wait()
         "stuck dual locks waited too long: {stuck_ms}ms"
     );
 
-    let dir_clone = dir.clone();
-    let tracked_file = tracked[0].clone();
+    let (dir_clone, tracked_file) = (dir.clone(), tracked[0].clone());
     let mover = thread::spawn(move || -> Result<(), StorageError> {
         for step in 1u8..=5 {
             thread::sleep(Duration::from_millis(8));
@@ -69,8 +104,7 @@ fn stuck_dual_locks_bail_fast_while_commit_progress_extends_wait()
 }
 
 #[test]
-fn shared_readers_on_both_locks_do_not_starve_writer_past_stall_window()
--> Result<(), Box<dyn std::error::Error>> {
+fn shared_readers_on_both_locks_do_not_starve_writer_past_stall_window() -> TestResult {
     let tmp = tempfile::tempdir()?;
     let dir = tmp.path().to_path_buf();
     drop(FallbackLock::exclusive(&dir, LockBudget::Wait)?);
@@ -91,8 +125,7 @@ fn shared_readers_on_both_locks_do_not_starve_writer_past_stall_window()
 }
 
 #[test]
-fn invalid_fallback_lock_preserves_store_invalid_reason_and_still_allows_primary()
--> Result<(), Box<dyn std::error::Error>> {
+fn invalid_fallback_lock_preserves_store_invalid_reason_and_still_allows_primary() -> TestResult {
     let tmp = tempfile::tempdir()?;
     let dir = tmp.path().to_path_buf();
     let decoy = dir.join("decoy");
@@ -100,15 +133,11 @@ fn invalid_fallback_lock_preserves_store_invalid_reason_and_still_allows_primary
     let bad_lock = dir.join(concat!(env!("CARGO_PKG_VERSION"), "-storage1.lock"));
     symlink(&decoy, &bad_lock)?;
 
-    // Held primary + symlink fallback lock must report StoreInvalid, never LockTimeout.
     let primary = DirLock::exclusive(&dir, LockBudget::Wait)?;
-    let err = acquire_auto_lease(&dir, &[]);
     assert!(matches!(
-        err,
+        acquire_auto_lease(&dir, &[]),
         Err(AutoLeaseError::Exhausted(DropReason::StoreInvalid))
     ));
-
-    // Briefly held primary + symlink fallback still succeeds once primary frees.
     let releaser = thread::spawn(move || {
         thread::sleep(Duration::from_millis(6));
         drop(primary);
@@ -121,34 +150,157 @@ fn invalid_fallback_lock_preserves_store_invalid_reason_and_still_allows_primary
 }
 
 #[test]
-fn loss_lock_bails_fast_when_stuck_and_extends_on_progress()
--> Result<(), Box<dyn std::error::Error>> {
+fn loss_lock_bails_fast_when_stuck_and_extends_on_progress() -> TestResult {
     let tmp = tempfile::tempdir()?;
     let dir = tmp.path().to_path_buf();
-    let lock_path = dir.join("losses.lock");
-    let data_path = dir.join("losses.json");
-    replace(&data_path, b"{}")?;
+    let lock_path = dir.join(concat!(env!("CARGO_PKG_VERSION"), "-losses1.lock"));
+    let data_path = dir.join(concat!(env!("CARGO_PKG_VERSION"), "-losses1.json"));
 
     let held = FallbackLock::exclusive_file(&lock_path, LockBudget::Wait)?;
     let started = Instant::now();
-    let stuck = acquire_loss_lock(&dir, &lock_path, &data_path);
-    assert!(matches!(
-        stuck,
-        Err(err) if err.reason == DropReason::LockTimeout
-    ));
+    let stuck = acquire_loss_lock(&lock_path, &data_path);
+    assert!(matches!(stuck, Err(err) if err.reason == DropReason::LockTimeout));
     assert!(started.elapsed().as_millis() < 40);
 
+    // data_path does not exist yet: first creation (None -> Some) + same-size replaces extend wait.
     let data_clone = data_path.clone();
     let mover = thread::spawn(move || -> Result<(), StorageError> {
-        for step in 1u8..=4 {
-            thread::sleep(Duration::from_millis(4));
-            replace(&data_clone, &[b'0' + step])?;
+        for step in 0u8..6 {
+            thread::sleep(Duration::from_millis(2));
+            replace(&data_clone, &[b'0' + step, b'0'])?;
         }
         drop(held);
         Ok(())
     });
-    let acquired = acquire_loss_lock(&dir, &lock_path, &data_path)?;
+    let acquired = acquire_loss_lock(&lock_path, &data_path)?;
     mover.join().map_err(|_| "mover panicked")??;
     drop(acquired);
+    Ok(())
+}
+
+#[test]
+fn progress_stamp_isolates_unrelated_and_loss_churn_under_coarse_mtime() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path();
+    let auto_tracked = tracked_auto_paths(dir);
+    let losses_json = dir.join(concat!(env!("CARGO_PKG_VERSION"), "-losses1.json"));
+    let loss_tracked = [losses_json.clone()];
+
+    let auto_before = capture_progress_stamp(&auto_tracked);
+    let loss_before = capture_progress_stamp(&loss_tracked);
+
+    replace(&dir.join("unrelated.data"), b"noise")?;
+    replace(&losses_json, b"{}")?;
+    assert_eq!(capture_progress_stamp(&auto_tracked), auto_before);
+    let loss_created = capture_progress_stamp(&loss_tracked);
+    assert_ne!(loss_created, loss_before);
+
+    // Same-size atomic replacement under an identical pinned mtime still changes inode stamp.
+    let fixed_mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    File::options()
+        .write(true)
+        .open(&losses_json)?
+        .set_modified(fixed_mtime)?;
+    let loss_pinned = capture_progress_stamp(&loss_tracked);
+    replace(&losses_json, b"[]")?;
+    File::options()
+        .write(true)
+        .open(&losses_json)?
+        .set_modified(fixed_mtime)?;
+    let loss_replaced = capture_progress_stamp(&loss_tracked);
+    assert_ne!(loss_replaced, loss_pinned);
+    assert_eq!(
+        loss_replaced.files[0].map(|s| (s.len, s.mtime)),
+        loss_pinned.files[0].map(|s| (s.len, s.mtime))
+    );
+    assert_ne!(
+        loss_replaced.files[0].map(|s| s.ino),
+        loss_pinned.files[0].map(|s| s.ino)
+    );
+
+    // Data-shard creation/replacement updates AUTO_WRITE stamp without affecting LOSS_WRITE stamp.
+    let eff = &auto_tracked[0];
+    replace(eff, b"000")?;
+    let auto_created = capture_progress_stamp(&auto_tracked);
+    assert_ne!(auto_created, auto_before);
+    assert_eq!(capture_progress_stamp(&loss_tracked), loss_replaced);
+    replace(eff, b"001")?;
+    assert_ne!(capture_progress_stamp(&auto_tracked), auto_created);
+    assert_eq!(capture_progress_stamp(&loss_tracked), loss_replaced);
+    Ok(())
+}
+
+#[test]
+fn stuck_auto_and_loss_locks_ignore_unrelated_same_dir_churn() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path().to_path_buf();
+    let tracked = tracked_auto_paths(&dir);
+    let losses_lock = dir.join(concat!(env!("CARGO_PKG_VERSION"), "-losses1.lock"));
+    let losses_json = dir.join(concat!(env!("CARGO_PKG_VERSION"), "-losses1.json"));
+    replace(&tracked[0], b"seed")?;
+
+    let _primary = DirLock::exclusive(&dir, LockBudget::Wait)?;
+    let _fallback = FallbackLock::exclusive(&dir, LockBudget::Wait)?;
+    let (auto_res, auto_ms, auto_updates) = with_churn(
+        vec![dir.join("unrelated.data"), losses_json.clone()],
+        Duration::from_millis(2),
+        || acquire_auto_lease(&dir, &tracked),
+    )?;
+    assert!(matches!(
+        auto_res,
+        Err(AutoLeaseError::Exhausted(DropReason::LockTimeout))
+    ));
+    assert!(
+        auto_updates >= 1,
+        "expected same-dir churn during AUTO_WRITE"
+    );
+    assert!(
+        auto_ms < 50,
+        "unrelated/loss churn falsely extended stuck AUTO_WRITE to {auto_ms}ms"
+    );
+
+    let _loss_held = FallbackLock::exclusive_file(&losses_lock, LockBudget::Wait)?;
+    let (loss_res, loss_ms, loss_updates) = with_churn(
+        vec![
+            dir.join("unrelated.data"),
+            tracked[0].clone(),
+            tracked[6].clone(),
+        ],
+        Duration::from_millis(1),
+        || acquire_loss_lock(&losses_lock, &losses_json),
+    )?;
+    assert!(matches!(loss_res, Err(err) if err.reason == DropReason::LockTimeout));
+    assert!(
+        loss_updates >= 1,
+        "expected same-dir churn during LOSS_WRITE"
+    );
+    assert!(
+        loss_ms < 25,
+        "unrelated/data churn falsely extended stuck LOSS_WRITE to {loss_ms}ms"
+    );
+    Ok(())
+}
+
+#[test]
+fn first_creation_and_same_size_replaces_extend_auto_wait() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path().to_path_buf();
+    let tracked = tracked_auto_paths(&dir);
+
+    let primary = DirLock::exclusive(&dir, LockBudget::Wait)?;
+    let fallback = FallbackLock::exclusive(&dir, LockBudget::Wait)?;
+    let health_file = tracked[6].clone();
+    let mover = thread::spawn(move || -> Result<(), StorageError> {
+        for step in 0u8..4 {
+            thread::sleep(Duration::from_millis(8));
+            replace(&health_file, &[b'a' + step, b'x', b'y'])?;
+        }
+        drop(fallback);
+        Ok(())
+    });
+    let lease = acquire_auto_lease(&dir, &tracked).map_err(|_| "creation progress should win")?;
+    mover.join().map_err(|_| "mover panicked")??;
+    drop(primary);
+    assert!(matches!(lease, AutoLease::Fallback(_)));
     Ok(())
 }
