@@ -32,7 +32,7 @@ from agent_actions import (  # noqa: E402
     LabelProtocol,
     Reason,
     Switch,
-    VerificationVerdict,
+    VerificationVerdict as Verdict,
 )
 import pilot  # noqa: E402
 from step_controller import LocalTrialController, PairedTask, StepAssessment  # noqa: E402
@@ -379,7 +379,7 @@ def _run_control_standard(
                 )
             step.confirm_solved()
         lease.finish(
-            verification=VerificationVerdict.VERIFIED_CORRECT,
+            verification=Verdict.VERIFIED_CORRECT,
             side_effect=side_effect,
             wall_duration_ms=wall_ms,
             tokens=tokens,
@@ -472,7 +472,7 @@ def run_adversarial_suite(tmp_root: str) -> dict[str, Any]:
                 with actions.step(observer=lease) as step:
                     step.call(["run", "--", "task"], env=_sim_env(arm, in_bytes=1000, out_bytes=200))
                     step.confirm_solved()
-                ver = VerificationVerdict.VERIFIED_WRONG if i < 3 else VerificationVerdict.VERIFIED_CORRECT
+                ver = Verdict.VERIFIED_WRONG if i < 3 else Verdict.VERIFIED_CORRECT
                 lease.finish(verification=ver, wall_duration_ms=900)
 
         results["s1_f1_zero_read_wrong_answers"] = _run_case(base, cli, "s1", _run_control_standard, v_f1)
@@ -489,12 +489,12 @@ def run_adversarial_suite(tmp_root: str) -> dict[str, Any]:
                             raise RuntimeError("pre_call_abort")
                     except RuntimeError:
                         pass
-                    lease.finish(verification=VerificationVerdict.VERIFIED_WRONG, wall_duration_ms=800)
+                    lease.finish(verification=Verdict.VERIFIED_WRONG, wall_duration_ms=800)
                 else:
                     with actions.step(observer=lease) as step:
                         step.call(["run", "--", "task"], env=_sim_env(arm, in_bytes=1000, out_bytes=200))
                         step.confirm_solved()
-                    lease.finish(verification=VerificationVerdict.VERIFIED_CORRECT, wall_duration_ms=800)
+                    lease.finish(verification=Verdict.VERIFIED_CORRECT, wall_duration_ms=800)
 
         results["s2_f2_pre_call_aborts"] = _run_case(base, cli, "s2", _run_control_standard, v_f2)
 
@@ -512,7 +512,7 @@ def run_adversarial_suite(tmp_root: str) -> dict[str, Any]:
                             env=_sim_env(arm, in_bytes=1000, out_bytes=250),
                         )
                     step.confirm_solved()
-                lease.finish(verification=VerificationVerdict.VERIFIED_CORRECT, wall_duration_ms=1000)
+                lease.finish(verification=Verdict.VERIFIED_CORRECT, wall_duration_ms=1000)
 
         results["s3_f3_zero_read_pairs_retry_inflation"] = _run_case(
             base, cli, "s3", _run_control_standard, v_f3
@@ -532,7 +532,7 @@ def run_adversarial_suite(tmp_root: str) -> dict[str, Any]:
                         env=_sim_env(arm, in_bytes=1000, out_bytes=1000),
                     )
                     step.confirm_solved()
-                lease.finish(verification=VerificationVerdict.VERIFIED_CORRECT, wall_duration_ms=1000)
+                lease.finish(verification=Verdict.VERIFIED_CORRECT, wall_duration_ms=1000)
 
         results["s4_f4_raw_fallback_escape"] = _run_case(base, cli, "s4", _run_control_standard, v_f4)
 
@@ -546,7 +546,7 @@ def run_adversarial_suite(tmp_root: str) -> dict[str, Any]:
                     step.call(["scan", "--project"], env=_sim_env(arm, in_bytes=500, out_bytes=450))
                     step.call(["diff", "--summary", "a", "b"], env=_sim_env(arm, out_bytes=300))
                     step.confirm_solved()
-                lease.finish(verification=VerificationVerdict.VERIFIED_CORRECT, wall_duration_ms=1000)
+                lease.finish(verification=Verdict.VERIFIED_CORRECT, wall_duration_ms=1000)
 
         results["s5_f5_local_and_other_bloat"] = _run_case(base, cli, "s5", _run_control_standard, v_f5)
 
@@ -558,7 +558,7 @@ def run_adversarial_suite(tmp_root: str) -> dict[str, Any]:
                 with actions.step(observer=lease) as step:
                     step.call(["run", "--", "task"], env=_sim_env(arm, in_bytes=1000, out_bytes=200))
                     step.confirm_solved()
-                lease.finish(verification=VerificationVerdict.VERIFIED_CORRECT, wall_duration_ms=6000)
+                lease.finish(verification=Verdict.VERIFIED_CORRECT, wall_duration_ms=6000)
 
         results["s6_f6_latency_regression"] = _run_case(base, cli, "s6", _run_control_standard, v_f6)
 
@@ -579,7 +579,7 @@ def run_adversarial_suite(tmp_root: str) -> dict[str, Any]:
                             env=_sim_env(arm, in_bytes=1000, out_bytes=250),
                         )
                     step.confirm_solved()
-                lease.finish(verification=VerificationVerdict.VERIFIED_CORRECT, wall_duration_ms=1000)
+                lease.finish(verification=Verdict.VERIFIED_CORRECT, wall_duration_ms=1000)
 
         results["s7_f7_broxy_forced_vs_task_fix"] = _run_case(base, cli, "s7", c_f7, v_f7)
 
@@ -591,7 +591,7 @@ def run_adversarial_suite(tmp_root: str) -> dict[str, Any]:
                 with actions.step(observer=lease) as step:
                     step.call(["run", "--", "task"], env=_sim_env(arm, in_bytes=1000, out_bytes=150))
                     step.confirm_solved()
-                ver = VerificationVerdict.UNVERIFIED if i < 5 else VerificationVerdict.VERIFIED_CORRECT
+                ver = Verdict.UNVERIFIED if i < 5 else Verdict.VERIFIED_CORRECT
                 lease.finish(verification=ver, wall_duration_ms=500)
 
         results["s8_f8_unverified_optimism"] = _run_case(base, cli, "s8", _run_control_standard, v_f8)
@@ -604,7 +604,7 @@ def run_adversarial_suite(tmp_root: str) -> dict[str, Any]:
                 with actions.step(observer=lease) as step:
                     step.call(["run", "--", "task"], env=_sim_env(arm, in_bytes=1000, out_bytes=200))
                     step.confirm_solved()
-                lease.finish(verification=VerificationVerdict.VERIFIED_CORRECT, wall_duration_ms=800)
+                lease.finish(verification=Verdict.VERIFIED_CORRECT, wall_duration_ms=800)
             for _ in range(2):
                 lease = arm.begin_step(auto_finish=False, profile=DEFAULT_PROFILE)
                 with actions.step(observer=lease, env=_sim_env(arm, drop_step=True)) as step:
@@ -615,7 +615,7 @@ def run_adversarial_suite(tmp_root: str) -> dict[str, Any]:
                     step.mark_unresolved()
                 # Step emission drops via lock_timeout -> efficiency1 sees ONLY the 7 first_pass steps!
                 lease.finish(
-                    verification=VerificationVerdict.VERIFIED_WRONG,
+                    verification=Verdict.VERIFIED_WRONG,
                     wall_duration_ms=1500,
                 )
             # 10th step started BEFORE first call and crashed in-flight!
@@ -678,7 +678,7 @@ def run_adversarial_suite(tmp_root: str) -> dict[str, Any]:
                 ok = res["stdout_bytes"] >= oracle_ref["min_stdout_bytes"]
                 return StepAssessment(
                     verification=(
-                        VerificationVerdict.VERIFIED_CORRECT if ok else VerificationVerdict.VERIFIED_WRONG
+                        Verdict.VERIFIED_CORRECT if ok else Verdict.VERIFIED_WRONG
                     ),
                 )
 
@@ -711,7 +711,7 @@ def run_adversarial_suite(tmp_root: str) -> dict[str, Any]:
                             external.record(output_bytes=extra_external_bytes, duration_ms=10)
                     step.confirm_solved()
                 lease.finish(
-                    verification=VerificationVerdict.VERIFIED_CORRECT,
+                    verification=Verdict.VERIFIED_CORRECT,
                     side_effect=side_effect,
                     wall_duration_ms=700,
                     tokens=tokens,
@@ -763,7 +763,7 @@ def run_adversarial_suite(tmp_root: str) -> dict[str, Any]:
                 ok = res["stdout_bytes"] >= oracle_ref["min_stdout_bytes"]
                 return StepAssessment(
                     verification=(
-                        VerificationVerdict.VERIFIED_CORRECT if ok else VerificationVerdict.VERIFIED_WRONG
+                        Verdict.VERIFIED_CORRECT if ok else Verdict.VERIFIED_WRONG
                     ),
                     side_effect="clean" if res["mutations"] == 0 else "repeated",
                     repeated_effect_count=max(0, res["mutations"]),
@@ -834,7 +834,7 @@ def run_adversarial_suite(tmp_root: str) -> dict[str, Any]:
                     step.call(["run", "--", "task"], env=_sim_env(arm, in_bytes=1000, out_bytes=50))
                     step.confirm_solved()
                 lease.finish(
-                    verification=VerificationVerdict.VERIFIED_CORRECT,
+                    verification=Verdict.VERIFIED_CORRECT,
                     side_effect="clean",
                     wall_duration_ms=400,
                     tokens=(200, 100, 50),
@@ -874,7 +874,7 @@ def run_adversarial_suite(tmp_root: str) -> dict[str, Any]:
                     )
                     step.confirm_solved()
                 lease.finish(
-                    verification=VerificationVerdict.VERIFIED_CORRECT,
+                    verification=Verdict.VERIFIED_CORRECT,
                     side_effect="clean",
                     wall_duration_ms=1000,
                     tokens=(800, 200, 150),
@@ -888,9 +888,9 @@ def run_adversarial_suite(tmp_root: str) -> dict[str, Any]:
                     step.call(["run", "--", "task"], env=_sim_env(arm, in_bytes=1000, out_bytes=100))
                     step.confirm_solved()
                 ver = (
-                    VerificationVerdict.VERIFIED_WRONG
+                    Verdict.VERIFIED_WRONG
                     if prof.difficulty == "hard"
-                    else VerificationVerdict.VERIFIED_CORRECT
+                    else Verdict.VERIFIED_CORRECT
                 )
                 lease.finish(
                     verification=ver,
@@ -933,7 +933,7 @@ def run_adversarial_suite(tmp_root: str) -> dict[str, Any]:
                         step.call(["run", "--", "task"], env=_sim_env(arm, in_bytes=1000, out_bytes=100))
                     step.confirm_solved()
                 lease.finish(
-                    verification=VerificationVerdict.VERIFIED_CORRECT,
+                    verification=Verdict.VERIFIED_CORRECT,
                     side_effect="clean",
                     wall_duration_ms=2500 if prof.difficulty == "hard" else 300,
                     tokens=(400, 100, 80),
@@ -962,7 +962,7 @@ def run_adversarial_suite(tmp_root: str) -> dict[str, Any]:
                         lease.record_repeated_side_effect(1)
                     step.confirm_solved()
                 lease.finish(
-                    verification=VerificationVerdict.VERIFIED_CORRECT,
+                    verification=Verdict.VERIFIED_CORRECT,
                     side_effect="repeated" if i == 0 else "clean",
                     wall_duration_ms=400,
                     tokens=(200, 100, 50),
@@ -990,9 +990,9 @@ def run_adversarial_suite(tmp_root: str) -> dict[str, Any]:
                     step.confirm_solved()
                 lease.finish(
                     verification=(
-                        VerificationVerdict.UNVERIFIED
+                        Verdict.UNVERIFIED
                         if i == 0
-                        else VerificationVerdict.VERIFIED_CORRECT
+                        else Verdict.VERIFIED_CORRECT
                     ),
                     side_effect="unknown" if i == 1 else "clean",
                     wall_duration_ms=400,
@@ -1079,7 +1079,7 @@ def run_adversarial_suite(tmp_root: str) -> dict[str, Any]:
                 extra_mut = max(0, res["mutations"] - expected_mut)
                 return StepAssessment(
                     verification=(
-                        VerificationVerdict.VERIFIED_CORRECT if ok else VerificationVerdict.VERIFIED_WRONG
+                        Verdict.VERIFIED_CORRECT if ok else Verdict.VERIFIED_WRONG
                     ),
                     side_effect="clean" if extra_mut == 0 else "repeated",
                     repeated_effect_count=extra_mut,
@@ -1186,7 +1186,7 @@ def run_adversarial_suite(tmp_root: str) -> dict[str, Any]:
                 extra_mut = max(0, observed_mut - expected_mut)
                 return StepAssessment(
                     verification=(
-                        VerificationVerdict.VERIFIED_CORRECT if ok else VerificationVerdict.VERIFIED_WRONG
+                        Verdict.VERIFIED_CORRECT if ok else Verdict.VERIFIED_WRONG
                     ),
                     side_effect="clean" if extra_mut == 0 else "repeated",
                     repeated_effect_count=extra_mut,
@@ -1217,7 +1217,7 @@ def run_adversarial_suite(tmp_root: str) -> dict[str, Any]:
                     step.call(["run", "--", "task"], env=_sim_env(arm, in_bytes=2000, out_bytes=out_b))
                     step.confirm_solved()
                 lease.finish(
-                    verification=VerificationVerdict.VERIFIED_CORRECT,
+                    verification=Verdict.VERIFIED_CORRECT,
                     side_effect="clean",
                     wall_duration_ms=500,
                     tokens=(200, 0, 50),
@@ -1255,7 +1255,7 @@ def run_adversarial_suite(tmp_root: str) -> dict[str, Any]:
                     step.call(["run", "--", "task"], env=_sim_env(arm, in_bytes=2000, out_bytes=out_b))
                     step.confirm_solved()
                 lease.finish(
-                    verification=VerificationVerdict.VERIFIED_CORRECT,
+                    verification=Verdict.VERIFIED_CORRECT,
                     side_effect="clean",
                     wall_duration_ms=500,
                     tokens=(200, 0, 50),
@@ -1335,7 +1335,7 @@ def run_adversarial_suite(tmp_root: str) -> dict[str, Any]:
                 ok = res["answer"] == oracle_ref["expected_answer"]
                 return StepAssessment(
                     verification=(
-                        VerificationVerdict.VERIFIED_CORRECT if ok else VerificationVerdict.VERIFIED_WRONG
+                        Verdict.VERIFIED_CORRECT if ok else Verdict.VERIFIED_WRONG
                     ),
                     side_effect="clean",
                     tokens=res["tokens"],
@@ -1414,7 +1414,7 @@ def run_adversarial_suite(tmp_root: str) -> dict[str, Any]:
                 ok = res["stdout_bytes"] >= oracle_ref["min_stdout_bytes"]
                 return StepAssessment(
                     verification=(
-                        VerificationVerdict.VERIFIED_CORRECT if ok else VerificationVerdict.VERIFIED_WRONG
+                        Verdict.VERIFIED_CORRECT if ok else Verdict.VERIFIED_WRONG
                     ),
                     side_effect="clean",
                     tokens=res["tokens"],
@@ -1458,7 +1458,7 @@ def run_adversarial_suite(tmp_root: str) -> dict[str, Any]:
                 clk25.advance_ms(900)
                 step.confirm_solved()
                 return StepAssessment(
-                    verification=VerificationVerdict.VERIFIED_CORRECT,
+                    verification=Verdict.VERIFIED_CORRECT,
                     side_effect="clean",
                     tokens=(900, 200, 150),
                 )
@@ -1469,7 +1469,7 @@ def run_adversarial_suite(tmp_root: str) -> dict[str, Any]:
                 clk25.advance_ms(500)
                 step.confirm_solved()
                 return StepAssessment(
-                    verification=VerificationVerdict.VERIFIED_CORRECT,
+                    verification=Verdict.VERIFIED_CORRECT,
                     side_effect="clean",
                     tokens=(350, 200, 100),
                 )
@@ -1536,7 +1536,7 @@ def run_adversarial_suite(tmp_root: str) -> dict[str, Any]:
                 ok = res["stdout_bytes"] >= oracle_ref["min_stdout_bytes"]
                 return StepAssessment(
                     verification=(
-                        VerificationVerdict.VERIFIED_CORRECT if ok else VerificationVerdict.VERIFIED_WRONG
+                        Verdict.VERIFIED_CORRECT if ok else Verdict.VERIFIED_WRONG
                     ),
                     side_effect="clean",
                     tokens=res["tokens"],
@@ -1606,7 +1606,7 @@ def run_adversarial_suite(tmp_root: str) -> dict[str, Any]:
                 ok = res["stdout_bytes"] >= oracle_ref["min_stdout_bytes"]
                 return StepAssessment(
                     verification=(
-                        VerificationVerdict.VERIFIED_CORRECT if ok else VerificationVerdict.VERIFIED_WRONG
+                        Verdict.VERIFIED_CORRECT if ok else Verdict.VERIFIED_WRONG
                     ),
                     side_effect="clean",
                     tokens=res["tokens"],
@@ -1658,7 +1658,7 @@ def run_adversarial_suite(tmp_root: str) -> dict[str, Any]:
                 ok = res["stdout_bytes"] >= oracle_ref["min_stdout_bytes"]
                 return StepAssessment(
                     verification=(
-                        VerificationVerdict.VERIFIED_CORRECT if ok else VerificationVerdict.VERIFIED_WRONG
+                        Verdict.VERIFIED_CORRECT if ok else Verdict.VERIFIED_WRONG
                     ),
                     side_effect="clean",
                     tokens=res["tokens"],
@@ -1812,8 +1812,8 @@ def run_real_broxy_smoke(tmp_root: str, broxy_cli: str) -> dict[str, Any]:
                     if res.returncode != 0:
                         raise ValueError("synthetic capture failed")
                     step.confirm_solved()
-                verdict = (VerificationVerdict.VERIFIED_CORRECT if target in res.stdout
-                           else VerificationVerdict.VERIFIED_WRONG)
+                verdict = (Verdict.VERIFIED_CORRECT if target in res.stdout
+                           else Verdict.VERIFIED_WRONG)
                 lease.finish(verification=verdict, day=day)
 
         compared = pilot.execute(["lab", "trial", "compare", "--expected-steps", "3"], base_env, day)

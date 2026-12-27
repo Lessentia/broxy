@@ -40,7 +40,7 @@ from agent_actions import (  # noqa: E402
     StepOutcome,
     StepSummarySnapshot,
     Switch,
-    VerificationVerdict,
+    VerificationVerdict as Verdict,
     is_collection_enabled,
     parse_recovered_cause,
     parse_verification,
@@ -350,12 +350,12 @@ class StepLease:
         return self._step_snapshot
 
     @property
-    def verification(self) -> VerificationVerdict:
+    def verification(self) -> Verdict:
         if self._verification_invalidated:
-            return VerificationVerdict.UNVERIFIED
+            return Verdict.UNVERIFIED
         if self._step_snapshot is not None:
             return self._step_snapshot.verification
-        return VerificationVerdict.UNVERIFIED
+        return Verdict.UNVERIFIED
 
     def _require_usable(self) -> None:
         if self._state is _LeaseState.SETTLED:
@@ -875,7 +875,7 @@ class StepLease:
         self,
         *,
         outcome: StepOutcome | str | None = None,
-        verification: VerificationVerdict | str | None = None,
+        verification: Verdict | str | None = None,
         ack: StepDelivery | str | None = None,
         recovered_cause: RecoveredCause | str | None = None,
         side_effect: str | None = None,
@@ -936,29 +936,29 @@ class StepLease:
                 if snap is not None:
                     # A recorded verification failure can never be silently replaced by a pass.
                     if (
-                        snap.verification is VerificationVerdict.VERIFIED_WRONG
-                        and parsed_ver is not VerificationVerdict.VERIFIED_WRONG
+                        snap.verification is Verdict.VERIFIED_WRONG
+                        and parsed_ver is not Verdict.VERIFIED_WRONG
                     ):
                         self._verification_conflict = True
                         raise Refusal("conflicting_verification")
                     if (
                         not self._verification_invalidated
-                        and snap.verification is VerificationVerdict.VERIFICATION_ERROR
-                        and parsed_ver is VerificationVerdict.VERIFIED_CORRECT
+                        and snap.verification is Verdict.VERIFICATION_ERROR
+                        and parsed_ver is Verdict.VERIFIED_CORRECT
                     ):
                         self._verification_conflict = True
                         raise Refusal("conflicting_verification")
                     if (
                         not self._verification_invalidated
-                        and snap.verification is VerificationVerdict.VERIFIED_CORRECT
-                        and parsed_ver is not VerificationVerdict.VERIFIED_CORRECT
+                        and snap.verification is Verdict.VERIFIED_CORRECT
+                        and parsed_ver is not Verdict.VERIFIED_CORRECT
                     ):
                         self._verification_conflict = True
                 resolved_ver = parsed_ver.value
             elif snap is not None and not self._verification_invalidated:
                 resolved_ver = snap.verification.value
             else:
-                resolved_ver = VerificationVerdict.UNVERIFIED.value
+                resolved_ver = Verdict.UNVERIFIED.value
 
             if ack is not None:
                 resolved_ack = ack.value if isinstance(ack, StepDelivery) else str(ack)

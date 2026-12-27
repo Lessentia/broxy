@@ -33,7 +33,7 @@ from agent_actions import (  # noqa: E402
     RecoveredCause,
     Step,
     StepOutcome,
-    VerificationVerdict,
+    VerificationVerdict as Verdict,
     parse_recovered_cause,
     parse_verification,
 )
@@ -208,7 +208,7 @@ class _ExecutorStepProxy:
     def __init__(self, step: Step, *, allow_verification: bool) -> None:
         self._step = step
         self._allow_verification = allow_verification
-        self._latched_verification: VerificationVerdict | None = None
+        self._latched_verification: Verdict | None = None
         self._conflict = False
 
     @property
@@ -279,36 +279,36 @@ class _ExecutorStepProxy:
     def mark_lifecycle_incomplete(self) -> None:
         self._step.mark_lifecycle_incomplete()
 
-    def record_verification(self, verdict: VerificationVerdict | str) -> None:
+    def record_verification(self, verdict: Verdict | str) -> None:
         if not self._allow_verification:
             raise Refusal("executor_must_not_self_assess")
         parsed = parse_verification(verdict)
         prev = self._latched_verification
-        if prev is VerificationVerdict.VERIFIED_WRONG and parsed is not VerificationVerdict.VERIFIED_WRONG:
+        if prev is Verdict.VERIFIED_WRONG and parsed is not Verdict.VERIFIED_WRONG:
             self._conflict = True
             raise Refusal("conflicting_verification")
         if (
-            prev is VerificationVerdict.VERIFICATION_ERROR
-            and parsed is VerificationVerdict.VERIFIED_CORRECT
+            prev is Verdict.VERIFICATION_ERROR
+            and parsed is Verdict.VERIFIED_CORRECT
         ):
             self._conflict = True
             raise Refusal("conflicting_verification")
-        if prev is VerificationVerdict.VERIFIED_CORRECT and parsed is not VerificationVerdict.VERIFIED_CORRECT:
+        if prev is Verdict.VERIFIED_CORRECT and parsed is not Verdict.VERIFIED_CORRECT:
             self._conflict = True
         self._latched_verification = parsed
         self._step.record_verification(parsed)
 
     def verify_correct(self) -> None:
-        self.record_verification(VerificationVerdict.VERIFIED_CORRECT)
+        self.record_verification(Verdict.VERIFIED_CORRECT)
 
     def verify_wrong(self) -> None:
-        self.record_verification(VerificationVerdict.VERIFIED_WRONG)
+        self.record_verification(Verdict.VERIFIED_WRONG)
 
     def mark_unverified(self) -> None:
-        self.record_verification(VerificationVerdict.UNVERIFIED)
+        self.record_verification(Verdict.UNVERIFIED)
 
     def mark_verification_error(self) -> None:
-        self.record_verification(VerificationVerdict.VERIFICATION_ERROR)
+        self.record_verification(Verdict.VERIFICATION_ERROR)
 
 
 @dataclass(frozen=True)
@@ -319,7 +319,7 @@ class StepAssessment:
     the controller measures full monotonic elapsed wall time through end of `verify`.
     """
 
-    verification: VerificationVerdict | str = VerificationVerdict.UNVERIFIED
+    verification: Verdict | str = Verdict.UNVERIFIED
     side_effect: str | None = None
     repeated_effect_count: int = 0
     outcome: StepOutcome | str | None = None
@@ -523,7 +523,7 @@ class LocalTrialController:
             require(not isinstance(raw_result, StepAssessment), "executor_must_not_self_assess")
             snap = lease.step_snapshot
             require(
-                snap is None or snap.verification is VerificationVerdict.UNVERIFIED,
+                snap is None or snap.verification is Verdict.UNVERIFIED,
                 "executor_must_not_self_assess",
             )
             # Freeze and validate raw_result to exact built-in immutable values BEFORE

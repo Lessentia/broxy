@@ -71,6 +71,8 @@ class ReservationStatus(str, Enum):
     STANDALONE_IDLE = "standalone_idle"
     STANDALONE_ACTIVE = "standalone_active"
 
+_Status = ReservationStatus
+
 
 @dataclass(frozen=True)
 class ReservationSnapshot:
@@ -174,9 +176,9 @@ def classify_reservation(
 
     if trial_state is None:
         status = (
-            ReservationStatus.STANDALONE_IDLE
+            _Status.STANDALONE_IDLE
             if f_active is None
-            else ReservationStatus.STANDALONE_ACTIVE
+            else _Status.STANDALONE_ACTIVE
         )
         return ReservationSnapshot(
             status=status,
@@ -196,16 +198,16 @@ def classify_reservation(
 
     if t_active is not None:
         status = (
-            ReservationStatus.PAIRED_ACTIVE
+            _Status.PAIRED_ACTIVE
             if f_active is not None
-            else ReservationStatus.FOREIGN_TRIAL_ACTIVE
+            else _Status.FOREIGN_TRIAL_ACTIVE
         )
     elif f_active is None:
-        status = ReservationStatus.IDLE
+        status = _Status.IDLE
     elif is_pending_fact_reservation(trial_state, fact_state):
-        status = ReservationStatus.PENDING_TRIAL_COMMIT
+        status = _Status.PENDING_TRIAL_COMMIT
     else:
-        status = ReservationStatus.FOREIGN_FACT_ACTIVE
+        status = _Status.FOREIGN_FACT_ACTIVE
 
     return ReservationSnapshot(
         status=status,
@@ -262,9 +264,9 @@ def abort_pending_reservation(ledger: FactArmLedger) -> bool:
             _ss.validate_arm_state(trial_state, ledger.sample, ledger.arm)
         _, fact_state = _read_existing_fact_locked(root, ledger.sample, ledger.arm)
         snap = classify_reservation(trial_state, fact_state)
-        if snap.status in (ReservationStatus.IDLE, ReservationStatus.STANDALONE_IDLE):
+        if snap.status in (_Status.IDLE, _Status.STANDALONE_IDLE):
             return False
-        if snap.status is not ReservationStatus.PENDING_TRIAL_COMMIT:
+        if snap.status is not _Status.PENDING_TRIAL_COMMIT:
             raise Refusal("step_already_active")
         assert fact_state is not None
         reverted = copy.deepcopy(fact_state)
@@ -668,13 +670,13 @@ def reserve_step(
 
         snap = classify_reservation(trial_before, fact_before)
         if snap.status in (
-            ReservationStatus.PAIRED_ACTIVE,
-            ReservationStatus.FOREIGN_TRIAL_ACTIVE,
-            ReservationStatus.FOREIGN_FACT_ACTIVE,
+            _Status.PAIRED_ACTIVE,
+            _Status.FOREIGN_TRIAL_ACTIVE,
+            _Status.FOREIGN_FACT_ACTIVE,
         ):
             raise Refusal("step_already_active")
 
-        resuming_pending = snap.status is ReservationStatus.PENDING_TRIAL_COMMIT
+        resuming_pending = snap.status is _Status.PENDING_TRIAL_COMMIT
 
         if resuming_pending:
             assert fact_before is not None

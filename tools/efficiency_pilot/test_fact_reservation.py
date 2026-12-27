@@ -39,7 +39,7 @@ import fact_reservation as fr  # noqa: E402
 from fact_reservation import (  # noqa: E402
     AmbiguousReservation,
     IncompleteReservation,
-    ReservationStatus,
+    ReservationStatus as Status,
     abort_pending_reservation,
     classify_reservation,
     inspect_reservation,
@@ -56,6 +56,7 @@ import scenario  # noqa: E402
 import step_ledger  # noqa: E402
 from step_ledger import ArmLedger, StepLease, TrialStore  # noqa: E402
 import step_schema  # noqa: E402
+from step_schema import LEGACY_ARM_TOP_KEYS  # noqa: E402
 
 
 class _TestCancel(BaseException):
@@ -194,7 +195,7 @@ class FactReservationTests(unittest.TestCase):
         self.assertTrue(_try_nonblocking_flock(arm.root))
         self.assertEqual(lease.step_seq, 1)
         self.assertEqual(lease.trial_step_seq, 1)
-        self.assertEqual(inspect_reservation(arm).status, ReservationStatus.PAIRED_ACTIVE)
+        self.assertEqual(inspect_reservation(arm).status, Status.PAIRED_ACTIVE)
 
         # Profile was durably preserved in pilot-steps-v1.json!
         t_state = trial_arm.load()
@@ -204,7 +205,7 @@ class FactReservationTests(unittest.TestCase):
         self.assertEqual(t_state["active_step"]["task_kind"], "diagnose")
 
         lease.finish(verification=Verdict.VERIFIED_CORRECT, day=1000)
-        self.assertEqual(inspect_reservation(arm).status, ReservationStatus.IDLE)
+        self.assertEqual(inspect_reservation(arm).status, Status.IDLE)
 
         # Second step (with pre-existing FACT_FILE) also acquires arm_root lock EXACTLY ONCE!
         arm_lock_entries.clear()
@@ -252,7 +253,7 @@ class FactReservationTests(unittest.TestCase):
         # Zero bytes changed; pilot-facts-v1.json was never created; retry works cleanly!
         self.assertEqual((arm.root / step_schema.ARM_FILE).read_bytes(), steps_before)
         self.assertFalse((arm.root / FACT_FILE).exists())
-        self.assertEqual(inspect_reservation(arm).status, ReservationStatus.IDLE)
+        self.assertEqual(inspect_reservation(arm).status, Status.IDLE)
 
         lease = arm.begin_step(conditions=[FactCondition.literal("x")], auto_finish=False, day=1000)
         lease.finish(verification=Verdict.VERIFIED_CORRECT, day=1000)
@@ -299,7 +300,7 @@ class FactReservationTests(unittest.TestCase):
                     isinstance(err, Busy) or (isinstance(err, Refusal) and str(err) == "step_already_active"),
                     f"unexpected error: {err!r}",
                 )
-            self.assertEqual(inspect_reservation(arm).status, ReservationStatus.PAIRED_ACTIVE)
+            self.assertEqual(inspect_reservation(arm).status, Status.PAIRED_ACTIVE)
             t_st = trial_arm.load()
             f_st = arm.load(required=True)
             assert f_st is not None
@@ -415,7 +416,7 @@ class FactReservationTests(unittest.TestCase):
         leg_dir = self.base / "legacy-arm"
         leg_dir.mkdir(mode=0o700)
         full = step_schema.fresh_arm_state("lab", "control", 1000)
-        legacy_state = {k: full[k] for k in step_schema.LEGACY_ARM_TOP_KEYS}
+        legacy_state = {k: full[k] for k in LEGACY_ARM_TOP_KEYS}
         with step_ledger._locked_dir(leg_dir) as fd:
             step_ledger._write_private_json(leg_dir, fd, step_schema.ARM_FILE, legacy_state)
         leg_steps_orig = (leg_dir / step_schema.ARM_FILE).read_bytes()
@@ -450,7 +451,7 @@ class FactReservationTests(unittest.TestCase):
 
         # Foreign trial active, standalone fact active, partial finish active -> all refused with 0 writes!
         open_trial = trial_arm.begin_step(auto_finish=False, day=1005)
-        self.assertEqual(inspect_reservation(arm).status, ReservationStatus.FOREIGN_TRIAL_ACTIVE)
+        self.assertEqual(inspect_reservation(arm).status, Status.FOREIGN_TRIAL_ACTIVE)
         with self.assertRaisesRegex(Refusal, "step_already_active"):
             arm.begin_step(day=1005)
         self.assertFalse((arm.root / FACT_FILE).exists())
@@ -460,7 +461,7 @@ class FactReservationTests(unittest.TestCase):
             arm.root, sample="lab", arm="variant", env=base_env, day_provider=lambda: 1005
         )
         orphan_standalone = standalone_same.begin_step(auto_finish=False, day=1005)
-        self.assertEqual(inspect_reservation(arm).status, ReservationStatus.FOREIGN_FACT_ACTIVE)
+        self.assertEqual(inspect_reservation(arm).status, Status.FOREIGN_FACT_ACTIVE)
         steps_before_standalone = (arm.root / step_schema.ARM_FILE).read_bytes()
         with self.assertRaisesRegex(Refusal, "step_already_active"):
             arm.begin_step(day=1005)
@@ -494,7 +495,7 @@ class FactReservationTests(unittest.TestCase):
 
         self.assertFalse((arm.root / FACT_FILE).exists())
         self.assertEqual((arm.root / step_schema.ARM_FILE).read_bytes(), steps_initial)
-        self.assertEqual(inspect_reservation(arm).status, ReservationStatus.IDLE)
+        self.assertEqual(inspect_reservation(arm).status, Status.IDLE)
 
         # Retry succeeds cleanly as step #1 (no orphan, no wasted sequence number)!
         l1 = arm.begin_step(conditions=[FactCondition.literal("a")], auto_finish=False, day=1000)
@@ -512,7 +513,7 @@ class FactReservationTests(unittest.TestCase):
 
         self.assertEqual((arm.root / step_schema.ARM_FILE).read_bytes(), steps_after_1)
         self.assertEqual((arm.root / FACT_FILE).read_bytes(), facts_after_1)
-        self.assertEqual(inspect_reservation(arm).status, ReservationStatus.IDLE)
+        self.assertEqual(inspect_reservation(arm).status, Status.IDLE)
 
         # Retry succeeds cleanly as step #2!
         l2 = arm.begin_step(conditions=[FactCondition.literal("b")], auto_finish=False, day=1000)
@@ -552,7 +553,7 @@ class FactReservationTests(unittest.TestCase):
         self.assertEqual((arm.root / step_schema.ARM_FILE).read_bytes(), steps_before)
         self.assertFalse((arm.root / FACT_FILE).exists())
         self.assertEqual((trial_root / step_schema.TRIAL_FILE).read_bytes(), trial_meta_before)
-        self.assertEqual(inspect_reservation(arm).status, ReservationStatus.IDLE)
+        self.assertEqual(inspect_reservation(arm).status, Status.IDLE)
 
         # Retry succeeds cleanly!
         lease = arm.begin_step(conditions=[FactCondition.literal("ok")], auto_finish=False, day=1001)
@@ -619,7 +620,7 @@ class FactReservationTests(unittest.TestCase):
 
         # Explicit disk state inspection: PENDING_TRIAL_COMMIT, trial is IDLE (in_flight=0).
         snap = inspect_reservation(arm)
-        self.assertEqual(snap.status, ReservationStatus.PENDING_TRIAL_COMMIT)
+        self.assertEqual(snap.status, Status.PENDING_TRIAL_COMMIT)
         self.assertEqual(snap.fact_step_seq, 1)
         self.assertEqual(snap.expected_trial_step_seq, 2)
         self.assertEqual(snap.declared_conditions, 2)
@@ -655,7 +656,7 @@ class FactReservationTests(unittest.TestCase):
         self.assertEqual(resume_writes, [step_schema.ARM_FILE])
         self.assertEqual(lease.step_seq, 1)
         self.assertEqual(lease.trial_step_seq, 2)
-        self.assertEqual(inspect_reservation(arm).status, ReservationStatus.PAIRED_ACTIVE)
+        self.assertEqual(inspect_reservation(arm).status, Status.PAIRED_ACTIVE)
 
         # Complete full lifecycle and verify exact counts & profile!
         lease.observe_source("alpha beta")
@@ -682,7 +683,7 @@ class FactReservationTests(unittest.TestCase):
         apply_fact_begin(pending_fact, 1000, owner="controller", trial_step_seq=1, declared_conditions=1)
         with step_ledger._locked_dir(arm.root) as fd:
             step_ledger._write_private_json(arm.root, fd, FACT_FILE, pending_fact)
-        self.assertEqual(inspect_reservation(arm).status, ReservationStatus.PENDING_TRIAL_COMMIT)
+        self.assertEqual(inspect_reservation(arm).status, Status.PENDING_TRIAL_COMMIT)
 
         barrier = threading.Barrier(6)
         winners: list[FactStepLease] = []
@@ -734,12 +735,12 @@ class FactReservationTests(unittest.TestCase):
         apply_fact_begin(f_state, 1002, owner="controller", trial_step_seq=2, declared_conditions=3)
         with step_ledger._locked_dir(arm.root) as fd:
             step_ledger._write_private_json(arm.root, fd, FACT_FILE, f_state)
-        self.assertEqual(inspect_reservation(arm).status, ReservationStatus.PENDING_TRIAL_COMMIT)
+        self.assertEqual(inspect_reservation(arm).status, Status.PENDING_TRIAL_COMMIT)
 
         # Works even with flags OFF (cleanup records zero measurements) and is idempotent.
         live_flags["BROXY_FEEDBACK"] = "0"
         self.assertTrue(abort_pending_reservation(arm))
-        self.assertEqual(inspect_reservation(arm).status, ReservationStatus.IDLE)
+        self.assertEqual(inspect_reservation(arm).status, Status.IDLE)
         self.assertFalse(abort_pending_reservation(arm))
         reverted = arm.load(required=True)
         assert reverted is not None
@@ -778,7 +779,7 @@ class FactReservationTests(unittest.TestCase):
             if lock_fd is not None:
                 os.close(lock_fd)
 
-        self.assertEqual(inspect_reservation(arm).status, ReservationStatus.FOREIGN_FACT_ACTIVE)
+        self.assertEqual(inspect_reservation(arm).status, Status.FOREIGN_FACT_ACTIVE)
         with self.assertRaisesRegex(Refusal, "step_already_active"):
             abort_pending_reservation(arm)
         with self.assertRaisesRegex(Refusal, "step_already_active"):
@@ -791,7 +792,7 @@ class FactReservationTests(unittest.TestCase):
         st_arm = FactArmLedger(st_dir, sample="lab", arm="standalone", env=base_env, day_provider=lambda: 1000)
         self.assertFalse(abort_pending_reservation(st_arm))
         st_lease = st_arm.begin_step(auto_finish=False, day=1000)
-        self.assertEqual(inspect_reservation(st_arm).status, ReservationStatus.STANDALONE_ACTIVE)
+        self.assertEqual(inspect_reservation(st_arm).status, Status.STANDALONE_ACTIVE)
         with self.assertRaisesRegex(Refusal, "step_already_active"):
             abort_pending_reservation(st_arm)
         st_lease.finish(day=1000)
@@ -805,18 +806,18 @@ class FactReservationTests(unittest.TestCase):
         apply_fact_begin(pending_fact, 1000, owner="controller", trial_step_seq=1, declared_conditions=1)
         with step_ledger._locked_dir(arm.root) as fd:
             step_ledger._write_private_json(arm.root, fd, FACT_FILE, pending_fact)
-        self.assertEqual(inspect_reservation(arm).status, ReservationStatus.PENDING_TRIAL_COMMIT)
+        self.assertEqual(inspect_reservation(arm).status, Status.PENDING_TRIAL_COMMIT)
 
         # External actor runs trial step #1 directly without FactArmLedger!
         ext_lease = trial_arm.begin_step(auto_finish=False, day=1000)
-        self.assertEqual(inspect_reservation(arm).status, ReservationStatus.PAIRED_ACTIVE)
+        self.assertEqual(inspect_reservation(arm).status, Status.PAIRED_ACTIVE)
         with self.assertRaisesRegex(Refusal, "step_already_active"):
             arm.begin_step(conditions=[FactCondition.literal("a")], day=1000)
         ext_lease.finish(outcome=StepOutcome.FIRST_PASS, verification=Verdict.VERIFIED_CORRECT, day=1000)
 
         # Now trial.steps.started == 1 == fact.active_step.trial_step_seq (NOT +1)!
         # Pending reservation is invalidated -> FOREIGN_FACT_ACTIVE -> NEVER mis-pairs onto trial step #2!
-        self.assertEqual(inspect_reservation(arm).status, ReservationStatus.FOREIGN_FACT_ACTIVE)
+        self.assertEqual(inspect_reservation(arm).status, Status.FOREIGN_FACT_ACTIVE)
         steps_before = (arm.root / step_schema.ARM_FILE).read_bytes()
         with self.assertRaisesRegex(Refusal, "step_already_active"):
             arm.begin_step(conditions=[FactCondition.literal("a")], day=1000)
@@ -848,7 +849,7 @@ class FactReservationTests(unittest.TestCase):
 
         self.assertEqual((arm.root / step_schema.ARM_FILE).read_bytes(), steps_orig)
         self.assertFalse((arm.root / FACT_FILE).exists())
-        self.assertEqual(inspect_reservation(arm).status, ReservationStatus.IDLE)
+        self.assertEqual(inspect_reservation(arm).status, Status.IDLE)
 
         # Subcase B: Write 2 (ARM_FILE) replaces file, raises OSError, AND ARM_FILE rollback FAILS:
         # FACT_FILE MUST NOT be rolled back! Both remain aligned PAIRED_ACTIVE and raise AmbiguousReservation!
@@ -878,7 +879,7 @@ class FactReservationTests(unittest.TestCase):
         self.assertIsInstance(ctx_amb.exception.__cause__, OSError)
         self.assertIsInstance(ctx_amb.exception.rollback_error, OSError)
         # Critical alignment invariant: BOTH ledgers are PAIRED_ACTIVE (NEVER desynced into orphan S1)!
-        self.assertEqual(inspect_reservation(arm2).status, ReservationStatus.PAIRED_ACTIVE)
+        self.assertEqual(inspect_reservation(arm2).status, Status.PAIRED_ACTIVE)
         self.assertEqual(trial2.load()["steps"]["in_flight"], 1)
         self.assertEqual(arm2.load(required=True)["steps"]["in_flight"], 1)
         # Subsequent begin_step refuses step_already_active (no double start)!
@@ -903,7 +904,7 @@ class FactReservationTests(unittest.TestCase):
         with patch.object(step_ledger, "_write_private_json", side_effect=_replace_fact_then_fail_all):
             with self.assertRaises(IncompleteReservation):
                 arm3.begin_step(conditions=[FactCondition.literal("ok")], auto_finish=False, day=1000)
-        self.assertEqual(inspect_reservation(arm3).status, ReservationStatus.PENDING_TRIAL_COMMIT)
+        self.assertEqual(inspect_reservation(arm3).status, Status.PENDING_TRIAL_COMMIT)
         resumed = arm3.begin_step(conditions=[FactCondition.literal("ok")], auto_finish=False, day=1000)
         resumed.finish(verification=Verdict.VERIFIED_CORRECT, day=1000)
 
@@ -932,7 +933,7 @@ class FactReservationTests(unittest.TestCase):
             with self.assertRaises(AmbiguousReservation):
                 arm4.begin_step(conditions=[FactCondition.literal("ok")], auto_finish=False, day=1000)
         self.assertFalse((arm4.root / FACT_FILE).exists())
-        self.assertEqual(inspect_reservation(arm4).status, ReservationStatus.IDLE)
+        self.assertEqual(inspect_reservation(arm4).status, Status.IDLE)
 
         # Subcase E: Standalone post-replace fsync failure + rollback failure -> AmbiguousReservation!
         st_dir = self.base / "standalone-ambig"
@@ -1039,7 +1040,7 @@ class FactReservationTests(unittest.TestCase):
                 arm4.begin_step(conditions=[FactCondition.literal("a")], day=1000)
         self.assertEqual(writes_after_off4, [])
         self.assertEqual((arm4.root / step_schema.ARM_FILE).read_bytes(), steps4)
-        self.assertEqual(inspect_reservation(arm4).status, ReservationStatus.PENDING_TRIAL_COMMIT)
+        self.assertEqual(inspect_reservation(arm4).status, Status.PENDING_TRIAL_COMMIT)
         # Re-enabling consent cleanly completes Write 2 without double-starting!
         live4["BROXY_FEEDBACK"] = "1"
         l4 = arm4.begin_step(conditions=[FactCondition.literal("a")], auto_finish=False, day=1000)
@@ -1078,7 +1079,7 @@ class FactReservationTests(unittest.TestCase):
                 arm6.begin_step(conditions=[FactCondition.literal("a")], day=1000)
         self.assertEqual((arm6.root / step_schema.ARM_FILE).read_bytes(), steps6)
         self.assertFalse((arm6.root / FACT_FILE).exists())
-        self.assertEqual(inspect_reservation(arm6).status, ReservationStatus.IDLE)
+        self.assertEqual(inspect_reservation(arm6).status, Status.IDLE)
 
         # Cutpoint 6: observer_factory returns None cleanly on flags_off and propagates Busy!
         live7: dict[str, str] = {}
@@ -1292,17 +1293,17 @@ class FactReservationTests(unittest.TestCase):
                 self.assertEqual(snap, classify_reservation(t_state, f_state))
 
                 if active_fact_lease is not None:
-                    self.assertEqual(snap.status, ReservationStatus.PAIRED_ACTIVE)
+                    self.assertEqual(snap.status, Status.PAIRED_ACTIVE)
                 elif active_ext_trial_lease is not None:
-                    self.assertEqual(snap.status, ReservationStatus.FOREIGN_TRIAL_ACTIVE)
+                    self.assertEqual(snap.status, Status.FOREIGN_TRIAL_ACTIVE)
                 elif active_standalone_lease is not None:
-                    self.assertEqual(snap.status, ReservationStatus.FOREIGN_FACT_ACTIVE)
+                    self.assertEqual(snap.status, Status.FOREIGN_FACT_ACTIVE)
                 elif pending_decl is not None:
-                    self.assertEqual(snap.status, ReservationStatus.PENDING_TRIAL_COMMIT)
+                    self.assertEqual(snap.status, Status.PENDING_TRIAL_COMMIT)
                     self.assertEqual(snap.declared_conditions, pending_decl)
                     self.assertEqual(t_state["steps"]["in_flight"], 0)
                 else:
-                    self.assertEqual(snap.status, ReservationStatus.IDLE)
+                    self.assertEqual(snap.status, Status.IDLE)
                     self.assertEqual(t_state["steps"]["in_flight"], 0)
                     if f_state is not None:
                         self.assertEqual(f_state["steps"]["in_flight"], 0)

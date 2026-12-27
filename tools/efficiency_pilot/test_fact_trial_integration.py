@@ -18,7 +18,7 @@ from agent_actions import (  # noqa: E402
     BroxyActions,
     Reason,
     StepStateError,
-    VerificationVerdict,
+    VerificationVerdict as Verdict,
 )
 import fact_benchmark  # noqa: E402
 import fact_compare  # noqa: E402
@@ -110,7 +110,7 @@ class FactTrialIntegrationTests(unittest.TestCase):
 
         session.observe_final_answer("value=cobalt")
         session.lease.finish(
-            verification=VerificationVerdict.VERIFIED_CORRECT,
+            verification=Verdict.VERIFIED_CORRECT,
             day=1000,
         )
         # Exactly 2 CLI calls executed (initial run + log slice), ZERO re-runs!
@@ -135,7 +135,7 @@ class FactTrialIntegrationTests(unittest.TestCase):
             self.assertIsNone(res2.stdout)
             session2.confirm_solved()
         session2.lease.finish(
-            verification=VerificationVerdict.VERIFIED_CORRECT,
+            verification=Verdict.VERIFIED_CORRECT,
             day=1000,
         )
         self.assertEqual(self.counter.read_bytes(), b"PLP")
@@ -172,7 +172,7 @@ class FactTrialIntegrationTests(unittest.TestCase):
             fact_lease.observe_client_visible(res.stdout)
             step.confirm_solved()
         fact_lease.observe_final_answer("ok_fact")
-        fact_lease.finish(verification=VerificationVerdict.VERIFIED_CORRECT, day=1000)
+        fact_lease.finish(verification=Verdict.VERIFIED_CORRECT, day=1000)
         self.assertEqual(trial_arm.load()["steps"]["finished"], 1)
         self.assertTrue(fact_lease.is_settled)
         self.assertEqual(fact_lease.last_classifications[0].outcome, "success")
@@ -223,7 +223,7 @@ class FactTrialIntegrationTests(unittest.TestCase):
         self.assertEqual((var_arm.root / step_schema.ARM_FILE).read_bytes(), steps_before)
         self.assertEqual((var_arm.root / FACT_FILE).read_bytes(), facts_before)
         with self.assertRaises(Refusal) as ctx_fin:
-            lease.finish(verification=VerificationVerdict.VERIFIED_CORRECT, day=1000)
+            lease.finish(verification=Verdict.VERIFIED_CORRECT, day=1000)
         self.assertEqual(str(ctx_fin.exception), "flags_off")
         self.assertEqual((var_arm.root / FACT_FILE).read_bytes(), facts_before)
 
@@ -238,7 +238,7 @@ class FactTrialIntegrationTests(unittest.TestCase):
                 with self.assertRaises(StepStateError):
                     step_lock.close()
             step_lock.confirm_solved()
-        lock_lease.finish(verification=VerificationVerdict.VERIFIED_CORRECT, day=1000)
+        lock_lease.finish(verification=Verdict.VERIFIED_CORRECT, day=1000)
 
         # 4. Post-window expire works with telemetry flags OFF and settles BOTH ledgers!
         with self.assertRaises(Refusal) as ctx_open:
@@ -260,7 +260,7 @@ class FactTrialIntegrationTests(unittest.TestCase):
             s.observe_client_visible("ok\n")
             s.confirm_solved()
         s.observe_final_answer("ok")
-        s.lease.finish(verification=VerificationVerdict.VERIFIED_CORRECT, day=1000)
+        s.lease.finish(verification=Verdict.VERIFIED_CORRECT, day=1000)
 
         # Uninstrumented trial step with a missing_detail drill!
         raw_lease = var_trial.begin_step(auto_finish=False, day=1000)
@@ -268,7 +268,7 @@ class FactTrialIntegrationTests(unittest.TestCase):
             step.call(["run", "--", "task"])
             step.read(["log", "slice", "ref_u", "1..5"], reason=Reason.MISSING_DETAIL)
             step.confirm_solved()
-        raw_lease.finish(verification=VerificationVerdict.VERIFIED_CORRECT, day=1000)
+        raw_lease.finish(verification=Verdict.VERIFIED_CORRECT, day=1000)
 
         rec = fact_compare.reconcile_fact_arm_with_trial(
             var_fact.load(required=False), var_trial.load(), day=1000
@@ -299,7 +299,7 @@ class FactTrialIntegrationTests(unittest.TestCase):
                 sc.observe_client_visible("value=cobalt\n")
                 sc.confirm_solved()
             sc.observe_final_answer("value=cobalt")
-            sc.lease.finish(verification=VerificationVerdict.VERIFIED_CORRECT, day=1000)
+            sc.lease.finish(verification=Verdict.VERIFIED_CORRECT, day=1000)
 
             # Variant: Broxy ALWAYS preserves value=cobalt, but client truncates it -> 3 missing_detail claims!
             with var_arm.step(var_actions, conditions=[FactCondition.key_value("value", "cobalt")], day=1000) as sv:
@@ -309,7 +309,7 @@ class FactTrialIntegrationTests(unittest.TestCase):
                 sv.read(["log", "slice", "ref_v", "1..2"], reason=Reason.MISSING_DETAIL)
                 sv.confirm_solved()
             sv.observe_final_answer("value=cobalt")
-            sv.lease.finish(verification=VerificationVerdict.VERIFIED_CORRECT, day=1000)
+            sv.lease.finish(verification=Verdict.VERIFIED_CORRECT, day=1000)
 
         arm_states = self.facts.load_arm_states()
         ctrl_sum = fact_compare.reconcile_fact_arm_with_trial(*arm_states["control"], day=1000)
@@ -343,7 +343,7 @@ class FactTrialIntegrationTests(unittest.TestCase):
             sc2.observe_client_visible("value=cobalt\n")
             sc2.confirm_solved()
         sc2.observe_final_answer("value=cobalt")
-        sc2.lease.finish(verification=VerificationVerdict.VERIFIED_CORRECT, day=1000)
+        sc2.lease.finish(verification=Verdict.VERIFIED_CORRECT, day=1000)
 
         with v2.step(a_v2, conditions=[FactCondition.key_value("value", "cobalt")], day=1000) as sv2:
             sv2.observe_source("value=cobalt\n")
@@ -351,7 +351,7 @@ class FactTrialIntegrationTests(unittest.TestCase):
             sv2.observe_client_visible("summary folded\n")
             sv2.confirm_solved()
         sv2.observe_final_answer("guessed wrong")
-        sv2.lease.finish(verification=VerificationVerdict.VERIFIED_WRONG, day=1000)
+        sv2.lease.finish(verification=Verdict.VERIFIED_WRONG, day=1000)
 
         s2 = facts2.load_arm_states()
         cmp2 = fact_compare.compare_fact_arms(
@@ -388,7 +388,7 @@ class FactTrialIntegrationTests(unittest.TestCase):
                 sc.read(["log", "slice", "ref_c", "1..2"], reason=Reason.MISSING_DETAIL, env=self._arm_env(ctrl_arm.root, "value=cobalt\n"))
                 sc.confirm_solved()
             sc.observe_final_answer("value=cobalt")
-            sc.lease.finish(verification=VerificationVerdict.VERIFIED_CORRECT, day=1000)
+            sc.lease.finish(verification=Verdict.VERIFIED_CORRECT, day=1000)
 
             with var_arm.step(var_actions, conditions=[FactCondition.key_value("value", "cobalt")], day=1000) as sv:
                 sv.observe_source("value=cobalt\n")
@@ -396,7 +396,7 @@ class FactTrialIntegrationTests(unittest.TestCase):
                 sv.observe_client_visible("value=cobalt\n")
                 sv.confirm_solved()
             sv.observe_final_answer("value=cobalt")
-            sv.lease.finish(verification=VerificationVerdict.VERIFIED_CORRECT, day=1000)
+            sv.lease.finish(verification=Verdict.VERIFIED_CORRECT, day=1000)
 
         # Read-only status() and compare() work even with telemetry flags OFF.
         off_store = TrialStore(
@@ -435,7 +435,7 @@ class FactTrialIntegrationTests(unittest.TestCase):
             ss.observe_client_visible("")
             ss.mark_unresolved()
         ss.observe_final_answer("none")
-        ss.lease.finish(verification=VerificationVerdict.VERIFIED_WRONG, day=1000)
+        ss.lease.finish(verification=Verdict.VERIFIED_WRONG, day=1000)
         # Stderr contained "synthetic", but stdout was empty -> cleanly localized as lost_in_filter (failed delivery)!
         self.assertEqual(ss.lease.last_classifications[0].outcome, "lost_in_filter")
         self.assertEqual(ss.lease.last_classifications[0].broxy_delivery, "failed")

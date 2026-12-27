@@ -42,6 +42,7 @@ from step_controller import (  # noqa: E402
 )
 from step_ledger import TrialStore  # noqa: E402
 import step_schema as schema  # noqa: E402
+from step_schema import LEGACY_ARM_TOP_KEYS  # noqa: E402
 import test_pilot  # noqa: E402
 
 
@@ -758,7 +759,7 @@ class TenfoldComparabilityTests(unittest.TestCase):
 
         for arm in schema.ARMS:
             full = schema.fresh_arm_state("lab", arm, 1000)
-            legacy_arm = {k: full[k] for k in schema.LEGACY_ARM_TOP_KEYS}
+            legacy_arm = {k: full[k] for k in LEGACY_ARM_TOP_KEYS}
             schema.apply_begin_step(legacy_arm, 1000)
             schema.apply_finish_step(
                 legacy_arm,
@@ -769,7 +770,7 @@ class TenfoldComparabilityTests(unittest.TestCase):
                 expected_step_seq=1,
                 day=1000,
             )
-            self.assertEqual(set(legacy_arm.keys()), schema.LEGACY_ARM_TOP_KEYS)
+            self.assertEqual(set(legacy_arm.keys()), LEGACY_ARM_TOP_KEYS)
             arm_path = legacy_dir / arm / schema.ARM_FILE
             arm_path.write_text(json.dumps(legacy_arm, sort_keys=True), encoding="ascii")
             arm_path.chmod(0o600)
@@ -1640,7 +1641,7 @@ class TenfoldComparabilityTests(unittest.TestCase):
         self.assertEqual(self.cli_call("begin", "control", env=v1_env)[0], 0)
         arm_v1 = json.loads((v1_dir / "control" / schema.ARM_FILE).read_text(encoding="ascii"))
         self.assertEqual(arm_v1["version"], 1)
-        self.assertEqual(set(arm_v1.keys()), schema.LEGACY_ARM_TOP_KEYS)
+        self.assertEqual(set(arm_v1.keys()), LEGACY_ARM_TOP_KEYS)
         self.assertEqual(set(arm_v1["active_step"].keys()), schema.LEGACY_ACTIVE_STEP_KEYS)
         # Tampering v1 file to carry v2 keys is refused!
         bad_mix = {**meta_v1, "side_effect_observability": "unobserved"}

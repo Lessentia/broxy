@@ -22,7 +22,7 @@ for _p in (str(_THIS_DIR), str(_TOOLS_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from agent_actions import BroxyActions, Reason, VerificationVerdict  # noqa: E402
+from agent_actions import BroxyActions, Reason, VerificationVerdict as Verdict  # noqa: E402
 import fact_compare  # noqa: E402
 from fact_ledger import DetailClaim, FactTrialAdapter  # noqa: E402
 from fact_predicates import FactCondition  # noqa: E402
@@ -181,7 +181,7 @@ def run_attribution_benchmark(tmp_root: str) -> dict[str, Any]:
             s.mark_claim(nq, DetailClaim.MISSING_DETAIL)
             s.confirm_solved()
         s.observe_final_answer("status=ok and extra=99")
-        s.lease.finish(verification=VerificationVerdict.VERIFIED_CORRECT, day=1000)
+        s.lease.finish(verification=Verdict.VERIFIED_CORRECT, day=1000)
 
         check_step(s, "new_question", "unknown", "slice", 9)
         # 2. absent_in_source: fact not in raw source at all.
@@ -192,7 +192,7 @@ def run_attribution_benchmark(tmp_root: str) -> dict[str, Any]:
             s.read(["log", "grep", "ref_2", "cobalt"], reason=Reason.MISSING_DETAIL, env=arm_env("no matches\n"))
             s.mark_unresolved()
         s.observe_final_answer("value not present")
-        s.lease.finish(verification=VerificationVerdict.VERIFIED_CORRECT, day=1000)
+        s.lease.finish(verification=Verdict.VERIFIED_CORRECT, day=1000)
 
         check_step(s, "absent_in_source", "absent", "grep", 11)
         # 3. lost_in_client: Broxy delivered fact, client truncated tail.
@@ -203,7 +203,7 @@ def run_attribution_benchmark(tmp_root: str) -> dict[str, Any]:
             s.read(["log", "slice", "ref_3", "1..2"], reason=Reason.MISSING_DETAIL, env=arm_env("proof value=cobalt\n"))
             s.confirm_solved()
         s.observe_final_answer("value=cobalt")
-        s.lease.finish(verification=VerificationVerdict.VERIFIED_CORRECT, day=1000)
+        s.lease.finish(verification=Verdict.VERIFIED_CORRECT, day=1000)
 
         check_step(s, "lost_in_client", "present", "slice", 19)
         # 4. delivered_not_used: Broxy + client delivered fact, final answer missed it.
@@ -214,7 +214,7 @@ def run_attribution_benchmark(tmp_root: str) -> dict[str, Any]:
             s.read(["log", "slice", "ref_4", "1..2"], reason=Reason.MISSING_DETAIL, env=arm_env("proof value=cobalt\n"))
             s.confirm_solved()
         s.observe_final_answer("value=crimson")
-        s.lease.finish(verification=VerificationVerdict.VERIFIED_WRONG, day=1000)
+        s.lease.finish(verification=Verdict.VERIFIED_WRONG, day=1000)
 
         check_step(s, "delivered_not_used", "absent", "slice", 19)
         # 5. success with redundant missing_detail drill.
@@ -225,7 +225,7 @@ def run_attribution_benchmark(tmp_root: str) -> dict[str, Any]:
             s.read(["log", "slice", "ref_5", "1..2"], reason=Reason.MISSING_DETAIL, env=arm_env("proof value=cobalt\n"))
             s.confirm_solved()
         s.observe_final_answer("value=cobalt")
-        s.lease.finish(verification=VerificationVerdict.VERIFIED_CORRECT, day=1000)
+        s.lease.finish(verification=Verdict.VERIFIED_CORRECT, day=1000)
 
         check_step(s, "success", "present", "slice", 19)
         # 6. TRUE lost_in_filter (digest compression drop), recovered via drill.
@@ -236,7 +236,7 @@ def run_attribution_benchmark(tmp_root: str) -> dict[str, Any]:
             s.read(["log", "facts", "ref_6", "proof"], reason=Reason.MISSING_DETAIL, env=arm_env("proof value=cobalt\n"))
             s.confirm_solved()
         s.observe_final_answer("value=cobalt")
-        s.lease.finish(verification=VerificationVerdict.VERIFIED_CORRECT, day=1000)
+        s.lease.finish(verification=Verdict.VERIFIED_CORRECT, day=1000)
 
         check_step(s, "lost_in_filter", "present", "grep_view", 19)
         # 7. TRUE lost_in_filter (protection refusal on complete source), unrecovered.
@@ -247,7 +247,7 @@ def run_attribution_benchmark(tmp_root: str) -> dict[str, Any]:
             s.read(["log", "slice", "ref_7", "1..2"], reason=Reason.MISSING_DETAIL, env=arm_env("", refuse=True))
             s.mark_unresolved()
         s.observe_final_answer("unable to read")
-        s.lease.finish(verification=VerificationVerdict.VERIFIED_WRONG, day=1000)
+        s.lease.finish(verification=Verdict.VERIFIED_WRONG, day=1000)
 
         check_step(s, "lost_in_filter", "absent", "slice", 0)
         # 8. HONEST UNKNOWN (zero-rerun wall): source unobserved, Broxy first absent.
@@ -257,7 +257,7 @@ def run_attribution_benchmark(tmp_root: str) -> dict[str, Any]:
             s.read(["log", "slice", "ref_8", "1..2"], reason=Reason.MISSING_DETAIL, env=arm_env("no field\n"))
             s.mark_unresolved()
         s.observe_final_answer("missing")
-        s.lease.finish(verification=VerificationVerdict.VERIFIED_CORRECT, day=1000)
+        s.lease.finish(verification=Verdict.VERIFIED_CORRECT, day=1000)
 
         check_step(s, "unknown", "absent", "slice", 9, "source_unobserved")
         # 9. HONEST UNKNOWN (unverifiable / undeclared missing_detail).
@@ -265,7 +265,7 @@ def run_attribution_benchmark(tmp_root: str) -> dict[str, Any]:
             s.call(["run", "--", "task"], env=arm_env("prose output\n"))
             s.read(["log", "slice", "ref_9", "1..5"], reason=Reason.MISSING_DETAIL, env=arm_env("more prose\n"))
             s.confirm_solved()
-        s.lease.finish(verification=VerificationVerdict.UNVERIFIED, day=1000)
+        s.lease.finish(verification=Verdict.UNVERIFIED, day=1000)
 
         check_step(s, "unknown", "unknown", "slice", 11, "unverifiable_question")
         # 10. HONEST UNKNOWN with filter exoneration: Broxy delivered fact, client unobserved.
@@ -276,7 +276,7 @@ def run_attribution_benchmark(tmp_root: str) -> dict[str, Any]:
             s.read(["log", "slice", "ref_10", "1..2"], reason=Reason.MISSING_DETAIL, env=arm_env("proof value=cobalt\n"))
             s.confirm_solved()
         s.observe_final_answer("value=cobalt")
-        s.lease.finish(verification=VerificationVerdict.VERIFIED_CORRECT, day=1000)
+        s.lease.finish(verification=Verdict.VERIFIED_CORRECT, day=1000)
 
         check_step(s, "unknown", "present", "slice", 19, "client_visible_unobserved")
         observed_calls = counter_file.read_bytes()
