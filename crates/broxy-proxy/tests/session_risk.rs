@@ -6,6 +6,7 @@ mod contract;
 mod http;
 #[path = "session_risk/representations.rs"]
 mod representations;
+mod support;
 #[path = "session_risk/visual.rs"]
 mod visual;
 

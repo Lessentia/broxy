@@ -136,9 +136,27 @@ fn staged_git_check_blocks_leaks_preserves_zero_trace_and_supports_privacy_mode(
     assert!(p_kinds.contains(&"privacy_host"));
 }
 
+fn short_ram_tempdir(tag: &str) -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix(tag)
+        .rand_bytes(3)
+        .tempdir_in(std::env::temp_dir())
+        .expect("short ram tempdir")
+}
+
+fn short_sock(dir: &Path, name: &str) -> std::path::PathBuf {
+    let sock = dir.join(name);
+    assert!(
+        sock.as_os_str().as_encoded_bytes().len() < 108,
+        "socket path exceeds SUN_LEN (108 B with NUL): {}",
+        sock.display()
+    );
+    sock
+}
+
 #[test]
 fn staged_check_catches_custom_live_vault_secret_and_resists_prefix_probe() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = short_ram_tempdir("c");
     let repo = tmp.path().join("repo");
     fs::create_dir_all(&repo).expect("mkdir repo");
     init_repo(&repo);
@@ -157,7 +175,7 @@ fn staged_check_catches_custom_live_vault_secret_and_resists_prefix_probe() {
     let handle = client
         .vault_put(RefKind::Secret, custom_secret.as_bytes())
         .expect("vault put");
-    let sock = tmp.path().join("broxy.sock");
+    let sock = short_sock(tmp.path(), "b.s");
     let _ipc = IpcServer::bind(sock.clone(), client).expect("ipc server");
 
     // Prefix probe must remain clean (anti-oracle).
@@ -254,7 +272,7 @@ fn real_git_pre_commit_hook_blocks_secret_and_allows_clean_commit() {
 fn scoped_broxy_run_closes_hook_gap_for_both_direct_and_compound_git_commit() {
     use std::os::unix::fs::PermissionsExt;
 
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = short_ram_tempdir("s");
     let repo = tmp.path().join("repo");
     fs::create_dir_all(&repo).expect("mkdir repo");
     init_repo(&repo);
@@ -273,7 +291,7 @@ fn scoped_broxy_run_closes_hook_gap_for_both_direct_and_compound_git_commit() {
     let scoped = daemon.client().with_scope(SessionScope::Scoped(sid));
     let secret = "MyCorp-ScopedOnly-Pass-9918!";
     let _ = scoped.vault_put(RefKind::Secret, secret.as_bytes()).expect("put");
-    let sock = tmp.path().join("broxy.sock");
+    let sock = short_sock(tmp.path(), "b.s");
     let _ipc = IpcServer::bind(sock.clone(), daemon.client()).expect("bind");
 
     // 1. Direct `broxy run -- git commit` WITHOUT any pre-commit hook installed must block unquoted .env vault secret!
@@ -390,7 +408,7 @@ fn gitattributes_binary_disguised_text_is_caught_while_real_binary_is_skipped() 
 
 #[test]
 fn review_regressions_oversized_vault_sibling_env_explicit_auth_and_space_and_path() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = short_ram_tempdir("r");
     let repo = tmp.path().join("repo");
     fs::create_dir_all(&repo).expect("mkdir");
     init_repo(&repo);
@@ -410,7 +428,7 @@ fn review_regressions_oversized_vault_sibling_env_explicit_auth_and_space_and_pa
     let scoped = daemon.client().with_scope(SessionScope::Scoped(sid));
     let fixture_val = concat!("Oversized-Line-Vault-", "Token-9918!");
     let _ = scoped.vault_put(RefKind::Secret, fixture_val.as_bytes()).expect("put");
-    let sock = tmp.path().join("broxy.sock");
+    let sock = short_sock(tmp.path(), "b.s");
     let _ipc = IpcServer::bind(sock.clone(), daemon.client()).expect("bind");
 
     // 1. Oversized single line (> 1.5 MiB) with vaulted value (no static keyword) must NOT bypass.
