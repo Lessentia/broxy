@@ -8,8 +8,10 @@ use crate::shell::wal_store::{FaultyJournalStore, FsJournalStore, WalIoFault};
 use broxy_gate2d::domain::vault::{LocalBrowserAutofill, Pending};
 use broxy_ru_pii::{LocalSink, TypedScopedCap};
 use broxy_vault::{MlockPolicy, RefKind, SinkPolicy, Vault, VaultConfig};
-use std::fs;
-use std::path::Path;
+use ring::rand::{SecureRandom, SystemRandom};
+use std::fs::DirBuilder;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
 
 pub const WAL_ORIGIN: &str = "https://portal.synth-wal.test";
@@ -56,15 +58,22 @@ pub(crate) fn make_spec(op: &str, crash: CrashPoint) -> Result<RotationSpec, Str
     })
 }
 
+pub(crate) fn fresh_run(base: &Path) -> Result<PathBuf, String> {
+    DirBuilder::new().recursive(true).mode(0o700).create(base).map_err(|e| e.to_string())?;
+    let mut nonce = [0; 8];
+    SystemRandom::new().fill(&mut nonce).map_err(|_| "WAL run id unavailable")?;
+    let dir = base.join(format!("run-{:016x}", u64::from_ne_bytes(nonce)));
+    DirBuilder::new().mode(0o700).create(&dir).map_err(|e| e.to_string())?;
+    Ok(dir)
+}
+
 pub(crate) fn open_faulty(
     base: &Path,
     sub: &str,
     fault: WalIoFault,
 ) -> Result<FaultyJournalStore<FsJournalStore>, String> {
     let dir = base.join(sub);
-    if dir.exists() {
-        fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
-    }
+    DirBuilder::new().mode(0o700).create(&dir).map_err(|e| e.to_string())?;
     let fs_store = FsJournalStore::open(dir).map_err(|e| e.to_string())?;
     Ok(FaultyJournalStore::new(fs_store, fault))
 }

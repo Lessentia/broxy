@@ -36,11 +36,11 @@ pub(super) fn parse_facts(input: &[u8]) -> Result<Vec<Fact>, &'static str> {
     if trimmed.is_empty() { return Err(INVALID); }
     let mut facts = Vec::new();
     if let Ok(tree) = serde_json::from_str::<Tree>(trimmed) {
-        collect(&tree, 0, &mut facts)?;
-    } else if trimmed.starts_with('{') {
+        collect(&tree, 0, &mut facts, None)?;
+    } else if trimmed.starts_with(['{', '[']) {
         for line in trimmed.lines().map(str::trim).filter(|l| !l.is_empty()) {
             let before = facts.len();
-            collect(&serde_json::from_str::<Tree>(line).map_err(|_| INVALID)?, 0, &mut facts)?;
+            collect(&serde_json::from_str::<Tree>(line).map_err(|_| INVALID)?, 0, &mut facts, None)?;
             if facts.len() == before { return Err(INVALID); }
         }
     } else { return Err(INVALID); }
@@ -48,17 +48,17 @@ pub(super) fn parse_facts(input: &[u8]) -> Result<Vec<Fact>, &'static str> {
     Ok(facts)
 }
 
-fn collect(node: &Tree, depth: usize, out: &mut Vec<Fact>) -> Result<(), &'static str> {
+fn collect(node: &Tree, depth: usize, out: &mut Vec<Fact>, field: Option<&str>) -> Result<(), &'static str> {
     if depth > MAX_DEPTH { return Err(INVALID); }
     match node {
         Tree::Seq(items) => {
             let (start, mut skipped) = (out.len(), 0usize);
             for item in items {
                 let before = out.len();
-                collect(item, depth + 1, out)?;
+                collect(item, depth + 1, out, None)?;
                 if out.len() == before { skipped += 1; }
             }
-            if out.len() > start {
+            if out.len() > start || matches!(field, Some("nodes" | "services")) {
                 for _ in 0..skipped {
                     if out.len() >= MAX_RECORDS { return Err(INVALID); }
                     out.push(Fact {
@@ -73,8 +73,8 @@ fn collect(node: &Tree, depth: usize, out: &mut Vec<Fact>) -> Result<(), &'stati
                 if out.len() >= MAX_RECORDS { return Err(INVALID); }
                 out.push(fact);
             }
-            for child in map.values() {
-                if matches!(child, Tree::Seq(_) | Tree::Map(_)) { collect(child, depth + 1, out)?; }
+            for (name, child) in map {
+                if matches!(child, Tree::Seq(_) | Tree::Map(_)) { collect(child, depth + 1, out, Some(name))?; }
             }
         }
         Tree::Null | Tree::Bool(_) | Tree::Int(_) | Tree::Float(_) | Tree::Str(_) => {}

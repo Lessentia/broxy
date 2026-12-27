@@ -65,6 +65,44 @@ fn scan_and_raw_seal_jsonl_and_mixed_info_with_ansi_and_long_labels() {
 }
 
 #[test]
+fn comparison_only_credits_proven_health() {
+    let dir = TempDir::new().expect("tmp");
+    let before = br#"[{"node":"a","status":"down"},{"node":"b"},{"node":"c","status":"ok"}]"#;
+    std::fs::write(dir.path().join("before"), before).expect("write");
+    for (extra, verdict) in [
+        (r#",{"status":"down"}"#, "UNCERTAIN"),
+        (r#",{"node":"d","status":"down"}"#, "REGRESSED"),
+        ("", "HEALTHY"),
+    ] {
+        let after = format!(r#"[{{"node":"a","status":"ok"}},{{"node":"b","status":"ok"}},{{"node":"c","status":"ok"}}{extra}]"#);
+        let out = run_stdin(&dir, &["scan", "--project", "--compare", "before"], after.as_bytes());
+        assert!(out.status.success());
+        let doc: serde_json::Value = serde_json::from_slice(&out.stdout).expect("compare");
+        assert_eq!(doc["verdict"], verdict);
+        assert_eq!(doc["still_healthy_nodes"], 1);
+        assert_eq!(doc["resolved_nodes"], 1);
+    }
+}
+
+#[test]
+fn diagnostic_json_lines_accept_arrays_in_either_position() {
+    let dir = TempDir::new().expect("tmp");
+    let a = r#"[{"status":"ok","sequence":18446744073709551615}]"#;
+    let b = r#"{"status":"down"}"#;
+    for batch in [format!("{a}\n{b}"), format!("{b}\n{a}")] {
+        let out = run_stdin(&dir, &["scan", "--project"], batch.as_bytes());
+        assert!(out.status.success());
+        let doc: serde_json::Value = serde_json::from_slice(&out.stdout).expect("summary");
+        assert_eq!(doc["total"], 2);
+        assert_eq!(doc["verdict"], "FAILING");
+    }
+    for bad in ["[]", "null", "{", r#"{"status":"ok","status":"down"}"#] {
+        let out = run_stdin(&dir, &["scan", "--project"], format!("{a}\n{bad}").as_bytes());
+        assert!(!out.status.success());
+    }
+}
+
+#[test]
 fn project_and_compare_enforce_positive_proof_and_multi_group_completeness() {
     let dir = TempDir::new().expect("tmp");
     let before_path = dir.path().join("before.json");
@@ -129,6 +167,11 @@ fn project_and_compare_enforce_positive_proof_and_multi_group_completeness() {
     assert_eq!(s["healthy"], 1);
     assert_eq!(s["failing"], 1);
     assert_eq!(c["verdict"], "REGRESSED");
+
+    let (s, c) = check(r#"{"nodes":[{"node":"host-a","status":"ok"}],"services":[null],"tags":["a","b"]}"#);
+    assert_eq!(s["total"], 2);
+    assert_eq!(s["unknown"], 1);
+    assert_eq!(c["verdict"], "UNCERTAIN");
 
     // 6. Duplicate contradictory records on same node -> failing & conflicting, never resolved
     let (s, c) = check(r#"[{"node":"host-a","status":"healthy"},{"node":"host-a","status":"failed"}]"#);

@@ -123,7 +123,8 @@ pub fn compare(before_input: &[u8], after_input: &[u8]) -> Result<String, &'stat
                 match (b.health(), a.health()) {
                     (Health::Failing, Health::Healthy) => r.resolved_nodes += 1,
                     (Health::Failing, Health::Failing) => r.unchanged_failing_nodes += 1,
-                    (Health::Healthy | Health::Unknown, Health::Healthy) => r.still_healthy_nodes += 1,
+                    (Health::Healthy, Health::Healthy) => r.still_healthy_nodes += 1,
+                    (Health::Unknown, Health::Healthy) => {}
                     (Health::Healthy | Health::Unknown, Health::Failing) => r.regressed_nodes += 1,
                     (Health::Failing | Health::Healthy | Health::Unknown, Health::Unknown) => r.uncertain_nodes += 1,
                 }
@@ -140,7 +141,7 @@ pub fn compare(before_input: &[u8], after_input: &[u8]) -> Result<String, &'stat
     // A named recovery cannot account for an unrelated, anonymous failure.
     let verdict = r.compute_verdict(after_healthy);
     r.verdict = if matches!(verdict, Verdict::Healthy | Verdict::Improved)
-        && before.iter().any(|f| f.node.is_none() && f.diag.health == Health::Failing)
+        && before.iter().chain(&after).any(|f| f.node.is_none() && f.diag.health == Health::Failing)
     { Verdict::Uncertain } else { verdict };
     serde_json::to_string(&r).map_err(|_| INVALID)
 }

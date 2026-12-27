@@ -152,8 +152,9 @@ def summarize(accepted, usage):
 
 
 def main():
+    decode_only = flash_r6.parse_decode_only()
     batch = Batch(TOPUP2_DIR, flash_r6.system_prompt(), "topup2_id", "t", flash_r6.render_pair)
-    run_batch(batch, build_jobs(), flash_r6.TRANSPORT, "--decode-only" in sys.argv, summarize=summarize)
+    run_batch(batch, build_jobs(), flash_r6.TRANSPORT, decode_only, summarize=summarize)
 
 
 if __name__ == "__main__":

@@ -3,6 +3,8 @@
 //! Keeps untyped `serde_json::Value` strictly outside `domain/`, translating external JSON
 //! into typed domain scrubbing stats and [`LabObservation`] values.
 
+mod bundle;
+
 use serde_json::{Map, Value};
 
 use crate::domain::clinical_scrub::{
@@ -154,23 +156,10 @@ fn scrub_json_object(map: &mut Map<String, Value>, ctx: &mut JsonScrubCtx) -> Re
         if is_bundle && norm == "entry"
             && let Some(Value::Array(entries)) = map.get_mut(&key)
         {
-            let patient_count = entries
-                .iter()
-                .filter(|e| entry_resource_type(e) == Some("Patient"))
-                .count();
-            let multi_patient = patient_count > 1;
-            let mut cohort_idx: u64 = 0;
-            for entry in entries.iter_mut() {
-                if multi_patient && entry_resource_type(entry) == Some("Patient") {
-                    cohort_idx += 1;
-                }
+            let anchors = bundle::entry_anchors(entries, ctx.anchor)?;
+            for (entry, entry_anchor) in entries.iter_mut().zip(anchors) {
                 let raw_entry = serde_json::to_string(entry)
                     .map_err(|e| MedicalError::InvalidJson(e.to_string()))?;
-                let entry_anchor = if multi_patient {
-                    ctx.anchor.derive_sub_episode(cohort_idx.max(1))
-                } else {
-                    ctx.anchor
-                };
                 let mut child_ctx = JsonScrubCtx::new(entry_anchor);
                 scrub_json_value(entry, &mut child_ctx)?;
                 let scrubbed_entry = serde_json::to_string(entry)
@@ -215,10 +204,6 @@ fn scrub_json_object(map: &mut Map<String, Value>, ctx: &mut JsonScrubCtx) -> Re
         }
     }
     Ok(())
-}
-
-fn entry_resource_type(entry: &Value) -> Option<&str> {
-    entry.get("resource").unwrap_or(entry).get("resourceType").and_then(Value::as_str)
 }
 
 fn is_identifying_fhir_resource(rt: &str) -> bool {

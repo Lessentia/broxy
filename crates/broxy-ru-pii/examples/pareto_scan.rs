@@ -65,7 +65,7 @@ fn cmd_scan_tsv(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         let payload = unescape_tsv(parts.next().unwrap_or_default());
         let bytes = match mode {
             "bin" => fs::read(&payload)?,
-            "cp1251" => encode_cp1251(&payload),
+            "cp1251" => encode_cp1251(&payload)?,
             _ => payload.into_bytes(),
         };
         rows.push((id, bytes));
@@ -136,6 +136,8 @@ fn scan_one(bytes: &[u8], dict: &SessionDictionary) -> ScanReport {
                         "kind": format!("{:?}", s.kind),
                         "detail": format!("{:?}", s.basis),
                         "matched": matched,
+                        "start_byte": s.start,
+                        "end_byte": s.end,
                     }))
                 })
                 .collect();
@@ -285,18 +287,22 @@ fn unescape_tsv(s: &str) -> String {
     out
 }
 
-fn encode_cp1251(s: &str) -> Vec<u8> {
+fn encode_cp1251(s: &str) -> Result<Vec<u8>, &'static str> {
     let mut out = Vec::with_capacity(s.len());
     for ch in s.chars() {
         if ch.is_ascii() {
-            out.push(u8::try_from(u32::from(ch)).unwrap_or(b'?'));
+            out.push(u8::try_from(u32::from(ch)).map_err(|_| "invalid ASCII character")?);
         } else if let Some(b) = cyrillic_to_cp1251(ch) {
             out.push(b);
         } else {
-            out.push(b'?');
+            return Err("unsupported character in CP1251 fixture");
         }
     }
-    out
+    // The scanner tries UTF-8 first. Ambiguous bytes would change the reference text.
+    if !s.is_ascii() && std::str::from_utf8(&out).is_ok() {
+        return Err("CP1251 fixture also decodes as UTF-8");
+    }
+    Ok(out)
 }
 
 fn cyrillic_to_cp1251(ch: char) -> Option<u8> {
@@ -347,4 +353,12 @@ fn read_proc_mem() -> (u64, u64) {
             .unwrap_or(0)
     };
     (parse("VmRSS:"), parse("VmHWM:"))
+}
+
+#[test]
+fn cp1251_fixtures_keep_their_decoded_text() {
+    assert_eq!(encode_cp1251("Я1"), Ok(vec![0xdf, b'1']));
+    assert_eq!(encode_cp1251("abc"), Ok(b"abc".to_vec()));
+    assert!(encode_cp1251("Р№").is_err());
+    assert!(encode_cp1251("🙂").is_err());
 }
