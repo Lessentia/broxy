@@ -56,8 +56,17 @@ const COMPARE_CHUNK_LEN: usize = 64;
 /// Compares `a` and `b` byte-for-byte, identifying the exact first differing byte and bit.
 #[must_use]
 pub fn compare_bytes(a: &[u8], b: &[u8]) -> EqVerdict {
-    if a == b {
-        return EqVerdict::Equal { len: a.len() };
+    if let (Some(&left), Some(&right)) = (a.first(), b.first())
+        && left != right
+    {
+        return EqVerdict::Different {
+            len_a: a.len(),
+            len_b: b.len(),
+            first_diff_byte: 0,
+            first_diff_bit: (left ^ right).leading_zeros(),
+            byte_a: Some(left),
+            byte_b: Some(right),
+        };
     }
     if let Some((offset, left, right)) = first_diff_in_prefix(a, b) {
         return EqVerdict::Different {
@@ -68,6 +77,9 @@ pub fn compare_bytes(a: &[u8], b: &[u8]) -> EqVerdict {
             byte_a: Some(left),
             byte_b: Some(right),
         };
+    }
+    if a.len() == b.len() {
+        return EqVerdict::Equal { len: a.len() };
     }
     let min_len = a.len().min(b.len());
     EqVerdict::Different {

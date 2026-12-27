@@ -49,13 +49,55 @@ fn assert_parity(a: &[u8], b: &[u8]) -> EqVerdict {
     let expected = ref_compare_bytes(a, b);
     assert_eq!(actual, expected, "verdict mismatch");
     assert_eq!(actual.is_equal(), expected.is_equal(), "is_equal mismatch");
-    assert_eq!(actual.diff_kind(), expected.diff_kind(), "diff_kind mismatch");
+    assert_eq!(
+        actual.diff_kind(),
+        expected.diff_kind(),
+        "diff_kind mismatch"
+    );
     actual
 }
 
 fn flip_at(buf: &mut [u8], pos: usize, mask: u8) {
     if let Some(slot) = buf.get_mut(pos) {
         *slot ^= mask;
+    }
+}
+
+#[test]
+fn first_byte_diff_parity() {
+    let lengths = [1usize, 2, 64, 1024, 65_536];
+    for len_left in lengths {
+        let left = pattern(len_left);
+        for len_right in lengths {
+            let mut right = pattern(len_right);
+            for bit in 0u8..8 {
+                let mask = 0x80u8 >> bit;
+                flip_at(&mut right, 0, mask);
+
+                let verdict = assert_parity(&left, &right);
+                assert_eq!(
+                    verdict,
+                    EqVerdict::Different {
+                        len_a: len_left,
+                        len_b: len_right,
+                        first_diff_byte: 0,
+                        first_diff_bit: u32::from(bit),
+                        byte_a: left.first().copied(),
+                        byte_b: right.first().copied(),
+                    }
+                );
+                assert_eq!(
+                    verdict.diff_kind(),
+                    Some(DiffKind::Byte {
+                        byte_index: 0,
+                        bit_in_byte: bit,
+                        global_bit: usize::from(bit),
+                    })
+                );
+
+                flip_at(&mut right, 0, mask);
+            }
+        }
     }
 }
 
