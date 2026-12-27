@@ -585,3 +585,26 @@ fn document_control_1024_and_4096_rows_zero_false_positives_and_tail_pii_detecte
     assert_eq!(spans.len(), expected.len());
     Ok(())
 }
+
+#[test]
+fn detect_all_spans_preserves_two_stage_dictionary_and_normalized_masking() -> TestResult {
+    let mut session = sample_session()?;
+    let day = AuditDay::from_ymd(2026, 12, 26)?;
+    let mixed = concat!(
+        "Сотрудник Ивaнoв Иван Иванович (ООО «Вeктoр-Сeрвис»), ",
+        "СНИЛС 112\u{200B}-233-445 95, ",
+        "Паспорт РФ 45 09 123456, ",
+        "ИНН 7707083893."
+    );
+    let out = session.pseudonymize_for_cloud(mixed, 100, day)?;
+    assert!(out.replacements >= 5, "expected >=5 replacements, got {out:?}");
+    for forbidden in ["Иванович", "Вeктoр", "112", "445 95", "123456", "7707083893"] {
+        assert!(
+            !out.text.contains(forbidden),
+            "leaked {forbidden:?} in {:?}",
+            out.text
+        );
+    }
+    assert!(!session.has_residual_pii(&out.text, 100)?);
+    Ok(())
+}

@@ -2,15 +2,14 @@ use super::{
     AuditDay, DetectedRuSpan, FieldClassification, PseudonymizeOutput, RuPiiError, RuPiiSession,
     Value, classify_field_name, scan_ru_pii, secrets,
 };
-use crate::domain::detectors::{resolve_non_overlapping, scan_ru_pii_candidates};
+use crate::domain::detectors::resolve_non_overlapping;
 use crate::shell::wire_bytes::collect_normalized_spans;
 use broxy_vault::RefKind;
 use zeroize::Zeroizing;
 
 impl RuPiiSession {
     pub(super) fn detect_all_spans(&self, text: &str) -> Vec<DetectedRuSpan> {
-        let mut candidates = Vec::new();
-        scan_ru_pii_candidates(text, &mut candidates);
+        let mut candidates = scan_ru_pii(text);
         if self.dictionary.pattern_count() > 0 {
             candidates.extend(self.dictionary.find_matches(text));
         }

@@ -20,17 +20,12 @@ use crate::domain::types::DetectedRuSpan;
 #[must_use]
 pub fn scan_ru_pii(text: &str) -> Vec<DetectedRuSpan> {
     let mut candidates = Vec::new();
-    scan_ru_pii_candidates(text, &mut candidates);
+    anchored::scan(text, &mut candidates);
+    email::scan(text, &mut candidates);
+    spoken::scan(text, &mut candidates);
+    context::scan_context_detectors(text, &mut candidates);
+    numeric::scan_numeric_detectors(text, &mut candidates);
     resolve_non_overlapping(text, candidates)
-}
-
-/// Appends raw deterministic RF detector candidates to `out` without resolving overlaps.
-pub(crate) fn scan_ru_pii_candidates(text: &str, out: &mut Vec<DetectedRuSpan>) {
-    anchored::scan(text, out);
-    email::scan(text, out);
-    spoken::scan(text, out);
-    context::scan_context_detectors(text, out);
-    numeric::scan_numeric_detectors(text, out);
 }
 
 /// Resolves arbitrary overlapping detections deterministically by priority, length, and start,
