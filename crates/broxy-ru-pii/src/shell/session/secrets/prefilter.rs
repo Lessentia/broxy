@@ -104,7 +104,7 @@ pub(super) fn may_contain_secret(text: &str) -> bool {
     };
     let mut scratch = FoldScratch::new();
     let mut cards = CardState::default();
-    let mut start = 0;
+    let mut start = 0usize;
     loop {
         let end = text.floor_char_boundary(start.saturating_add(CHUNK_BYTES).min(text.len()));
         let Some(chunk) = text.get(start..end) else {

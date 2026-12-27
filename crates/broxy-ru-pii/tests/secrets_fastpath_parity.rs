@@ -79,21 +79,78 @@ mod baseline {
         }
         let name = Zeroizing::new(normalize_field_key(raw));
         match name.as_str() {
-            "cvv" | "cvc" | "cvv2" | "cvc2" | "cvvcvc" | "cvccvv" | "cvv2cvc2" | "cvc2cvv2"
-            | "кодcvv" | "кодcvc" | "cvcкодкарты" | "cvvкодкарты" | "картойкодбезопасности"
-            | "оплатыкодбезопасности" | "картакодбезопасности" | "cvvкод" | "cvcкод"
-            | "cvvкарты" | "cvcкарты" | "cvv2карты" | "cvc2карты" | "кодбезопасностикарты"
-            | "кодпроверкикарты" | "коднаоборотекарты" | "кодсобратнойстороныкарты"
-            | "cardsecuritycode" | "cardcvv" | "cardcvc" => Some(Label::Verification),
-            "pin" | "pincode" | "пин" | "пинкод" | "pinкод" | "pinкарты" | "cardpin"
-            | "пинкарты" | "пинкодкарты" | "pinкодкарты" => Some(Label::CardDigits4To6),
-            "token" | "accesstoken" | "refreshtoken" | "authtoken" | "apitoken"
-            | "bearertoken" | "bottoken" | "apikey" | "xapikey" | "bearer" | "secret"
-            | "secretkey" | "clientsecret" | "apisecret" | "ключ" | "ключapi" | "apiключ"
-            | "секрет" | "секретныйключ" | "ключдоступа" | "токен" | "токендоступа"
-            | "токенавторизации" | "токенapi" | "apiтокен" | "токенсессии"
-            | "токенинтеграции" | "ключинтеграции" | "коддоступа" | "кодавторизации"
-            | "кодподтверждения" | "кодактивации" | "кодинтеграции" | "кодверификации"
+            "cvv"
+            | "cvc"
+            | "cvv2"
+            | "cvc2"
+            | "cvvcvc"
+            | "cvccvv"
+            | "cvv2cvc2"
+            | "cvc2cvv2"
+            | "кодcvv"
+            | "кодcvc"
+            | "cvcкодкарты"
+            | "cvvкодкарты"
+            | "картойкодбезопасности"
+            | "оплатыкодбезопасности"
+            | "картакодбезопасности"
+            | "cvvкод"
+            | "cvcкод"
+            | "cvvкарты"
+            | "cvcкарты"
+            | "cvv2карты"
+            | "cvc2карты"
+            | "кодбезопасностикарты"
+            | "кодпроверкикарты"
+            | "коднаоборотекарты"
+            | "кодсобратнойстороныкарты"
+            | "cardsecuritycode"
+            | "cardcvv"
+            | "cardcvc" => Some(Label::Verification),
+            "pin"
+            | "pincode"
+            | "пин"
+            | "пинкод"
+            | "pinкод"
+            | "pinкарты"
+            | "cardpin"
+            | "пинкарты"
+            | "пинкодкарты"
+            | "pinкодкарты" => Some(Label::CardDigits4To6),
+            "token"
+            | "accesstoken"
+            | "refreshtoken"
+            | "authtoken"
+            | "apitoken"
+            | "bearertoken"
+            | "bottoken"
+            | "apikey"
+            | "xapikey"
+            | "bearer"
+            | "secret"
+            | "secretkey"
+            | "clientsecret"
+            | "apisecret"
+            | "ключ"
+            | "ключapi"
+            | "apiключ"
+            | "секрет"
+            | "секретныйключ"
+            | "ключдоступа"
+            | "токен"
+            | "токендоступа"
+            | "токенавторизации"
+            | "токенapi"
+            | "apiтокен"
+            | "токенсессии"
+            | "токенинтеграции"
+            | "ключинтеграции"
+            | "коддоступа"
+            | "кодавторизации"
+            | "кодподтверждения"
+            | "кодактивации"
+            | "кодинтеграции"
+            | "кодверификации"
             | "секретныйкод" => Some(Label::Credential),
             "authorization" | "авторизация" | "auth" | "key" | "авторизации" => {
                 Some(Label::Authentication)
@@ -274,9 +331,33 @@ mod baseline {
     }
 
     const STOPWORDS: &[&str] = &[
-        "год", "года", "году", "порта", "порт", "артикул", "товара", "версии", "кодировка", "uuid",
-        "хэш", "хеш", "sha", "sha256", "md5", "checksum", "digest", "commit", "коммит",
-        "контрольная", "контрольной", "url", "id", "const", "let", "var", "отпечаток",
+        "год",
+        "года",
+        "году",
+        "порта",
+        "порт",
+        "артикул",
+        "товара",
+        "версии",
+        "кодировка",
+        "uuid",
+        "хэш",
+        "хеш",
+        "sha",
+        "sha256",
+        "md5",
+        "checksum",
+        "digest",
+        "commit",
+        "коммит",
+        "контрольная",
+        "контрольной",
+        "url",
+        "id",
+        "const",
+        "let",
+        "var",
+        "отпечаток",
     ];
 
     fn nearby_label(prefix: &str, value: &str) -> Option<Label> {
@@ -328,9 +409,14 @@ mod baseline {
             if words.iter().any(|s| s.chars().any(char::is_numeric)) {
                 return None;
             }
-            if words.iter().any(|w| matches!(*w, "cvc" | "cvv" | "cvc2" | "cvv2"))
+            if words
+                .iter()
+                .any(|w| matches!(*w, "cvc" | "cvv" | "cvc2" | "cvv2"))
                 || (words.iter().any(|w| {
-                    matches!(*w, "карты" | "картой" | "карте" | "карта" | "оплаты" | "платежа")
+                    matches!(
+                        *w,
+                        "карты" | "картой" | "карте" | "карта" | "оплаты" | "платежа"
+                    )
                 }) && words.iter().any(|w| {
                     matches!(
                         *w,
@@ -362,14 +448,33 @@ mod baseline {
     fn nearby_cred_word(word: &str, len: usize) -> bool {
         matches!(
             word,
-            "ключ" | "ключа" | "ключом" | "ключи" | "токену" | "доступа" | "авторизации"
-                | "secret" | "token" | "токен" | "токена" | "токеном" | "bearer" | "api"
-                | "секрет" | "токены"
+            "ключ"
+                | "ключа"
+                | "ключом"
+                | "ключи"
+                | "токену"
+                | "доступа"
+                | "авторизации"
+                | "secret"
+                | "token"
+                | "токен"
+                | "токена"
+                | "токеном"
+                | "bearer"
+                | "api"
+                | "секрет"
+                | "токены"
         ) || (len >= 24
             && matches!(
                 word,
-                "код" | "кода" | "кодом" | "подтверждения" | "активации" | "интеграции"
-                    | "верификации" | "сессии"
+                "код"
+                    | "кода"
+                    | "кодом"
+                    | "подтверждения"
+                    | "активации"
+                    | "интеграции"
+                    | "верификации"
+                    | "сессии"
             ))
     }
 
@@ -409,11 +514,7 @@ mod baseline {
             && high_entropy(value)
             && value.bytes().any(|b| b.is_ascii_uppercase())
             && value.bytes().any(|b| b.is_ascii_lowercase());
-        if mixed_high_entropy
-            && prev_words
-                .iter()
-                .any(|w| nearby_cred_word(w, value.len()))
-        {
+        if mixed_high_entropy && prev_words.iter().any(|w| nearby_cred_word(w, value.len())) {
             return Some(Label::Credential);
         }
         None
@@ -598,7 +699,9 @@ fn clean_1c_document_corpus_matches_baseline_with_zero_hits() -> Result<(), std:
     assert!(secrets::ranges(&short_doc).is_empty());
     assert_parity("clean_1c_8_rows_short", &short_doc);
 
-    let with_oplaty = doc.replace("Оплата", "Дата оплаты").replace("проверки", "контроля");
+    let with_oplaty = doc
+        .replace("Оплата", "Дата оплаты")
+        .replace("проверки", "контроля");
     assert!(secrets::ranges(&with_oplaty).is_empty());
     assert_parity("clean_1c_oplaty_only", &with_oplaty);
 
@@ -616,31 +719,89 @@ fn all_78_labels_variants_separators_and_chunk_boundaries_match_baseline() {
     let groups: &[(&[&str], &str)] = &[
         (
             &[
-                "cvv", "cvc", "cvv2", "cvc2", "cvvcvc", "cvccvv", "cvv2cvc2", "cvc2cvv2",
-                "кодcvv", "кодcvc", "cvcкодкарты", "cvvкодкарты", "картойкодбезопасности",
-                "оплатыкодбезопасности", "картакодбезопасности", "cvvкод", "cvcкод",
-                "cvvкарты", "cvcкарты", "cvv2карты", "cvc2карты", "кодбезопасностикарты",
-                "кодпроверкикарты", "коднаоборотекарты", "кодсобратнойстороныкарты",
-                "cardsecuritycode", "cardcvv", "cardcvc",
+                "cvv",
+                "cvc",
+                "cvv2",
+                "cvc2",
+                "cvvcvc",
+                "cvccvv",
+                "cvv2cvc2",
+                "cvc2cvv2",
+                "кодcvv",
+                "кодcvc",
+                "cvcкодкарты",
+                "cvvкодкарты",
+                "картойкодбезопасности",
+                "оплатыкодбезопасности",
+                "картакодбезопасности",
+                "cvvкод",
+                "cvcкод",
+                "cvvкарты",
+                "cvcкарты",
+                "cvv2карты",
+                "cvc2карты",
+                "кодбезопасностикарты",
+                "кодпроверкикарты",
+                "коднаоборотекарты",
+                "кодсобратнойстороныкарты",
+                "cardsecuritycode",
+                "cardcvv",
+                "cardcvc",
             ],
             "047",
         ),
         (
             &[
-                "pin", "pincode", "пин", "пинкод", "pinкод", "pinкарты", "cardpin", "пинкарты",
-                "пинкодкарты", "pinкодкарты",
+                "pin",
+                "pincode",
+                "пин",
+                "пинкод",
+                "pinкод",
+                "pinкарты",
+                "cardpin",
+                "пинкарты",
+                "пинкодкарты",
+                "pinкодкарты",
             ],
             "135790",
         ),
         (
             &[
-                "token", "accesstoken", "refreshtoken", "authtoken", "apitoken", "bearertoken",
-                "bottoken", "apikey", "xapikey", "bearer", "secret", "secretkey", "clientsecret",
-                "apisecret", "ключ", "ключapi", "apiключ", "секрет", "секретныйключ",
-                "ключдоступа", "токен", "токендоступа", "токенавторизации", "токенapi",
-                "apiтокен", "токенсессии", "токенинтеграции", "ключинтеграции", "коддоступа",
-                "кодавторизации", "кодподтверждения", "кодактивации", "кодинтеграции",
-                "кодверификации", "секретныйкод",
+                "token",
+                "accesstoken",
+                "refreshtoken",
+                "authtoken",
+                "apitoken",
+                "bearertoken",
+                "bottoken",
+                "apikey",
+                "xapikey",
+                "bearer",
+                "secret",
+                "secretkey",
+                "clientsecret",
+                "apisecret",
+                "ключ",
+                "ключapi",
+                "apiключ",
+                "секрет",
+                "секретныйключ",
+                "ключдоступа",
+                "токен",
+                "токендоступа",
+                "токенавторизации",
+                "токенapi",
+                "apiтокен",
+                "токенсессии",
+                "токенинтеграции",
+                "ключинтеграции",
+                "коддоступа",
+                "кодавторизации",
+                "кодподтверждения",
+                "кодактивации",
+                "кодинтеграции",
+                "кодверификации",
+                "секретныйкод",
             ],
             "aB3dE5fG7hI9jK1l",
         ),
@@ -670,7 +831,14 @@ fn all_78_labels_variants_separators_and_chunk_boundaries_match_baseline() {
                 interleave(lbl, "\\"),
             ];
             for form in &forms {
-                for (delim, close) in [(": ", ""), ("=", ""), (" ", ""), ("\t", ""), ("\n", ""), (": \"", "\"")] {
+                for (delim, close) in [
+                    (": ", ""),
+                    ("=", ""),
+                    (" ", ""),
+                    ("\t", ""),
+                    ("\n", ""),
+                    (": \"", "\""),
+                ] {
                     let line = format!("{form}{delim}{sample_val}{close}");
                     assert_parity(lbl, &line);
                     let overlap_trap = format!("ma {form}{delim}{sample_val}{close}");
@@ -711,26 +879,46 @@ fn nearby_patterns_and_bidirectional_repeats_match_baseline() {
         assert_parity("direct_prefix_long", &long_in);
         assert_eq!(secrets::ranges(&short_in).len(), 2);
         assert_eq!(secrets::ranges(&long_in).len(), 2);
-        assert_parity("direct_prefix_low_ent", &format!("пример {prefix}aaaaaaaaaaaaaaa"));
+        assert_parity(
+            "direct_prefix_low_ent",
+            &format!("пример {prefix}aaaaaaaaaaaaaaa"),
+        );
     }
 
     for word in ["cvc", "cvv", "cvc2", "cvv2"] {
         for variant in [word.to_owned(), word.to_uppercase(), mixed_case(word)] {
-            assert_parity("nearby_cvx", &format!("Укажите {variant} вашей банковской 047"));
-            assert_parity("nearby_cvx_q", &format!("Какой у карты {variant}?\nКод 047"));
+            assert_parity(
+                "nearby_cvx",
+                &format!("Укажите {variant} вашей банковской 047"),
+            );
+            assert_parity(
+                "nearby_cvx_q",
+                &format!("Какой у карты {variant}?\nКод 047"),
+            );
             assert_parity("nearby_cvx_stop", &format!("Год 2026 {variant} 047"));
         }
     }
 
     let card_a = ["карты", "картой", "карте", "карта", "оплаты", "платежа"];
     let card_b = [
-        "проверки", "безопасности", "обороте", "обратной", "защитный", "кодом", "стороны",
-        "проверочный", "верификации",
+        "проверки",
+        "безопасности",
+        "обороте",
+        "обратной",
+        "защитный",
+        "кодом",
+        "стороны",
+        "проверочный",
+        "верификации",
     ];
     for a in card_a {
         for b in card_b {
             let fwd = format!("Для {a} нужен {b} номер 047");
-            let rev = format!("На {} у {} указано 0478", b.to_uppercase(), a.to_uppercase());
+            let rev = format!(
+                "На {} у {} указано 0478",
+                b.to_uppercase(),
+                a.to_uppercase()
+            );
             assert_parity("card_pair_fwd", &fwd);
             assert_parity("card_pair_rev", &rev);
             assert_eq!(secrets::ranges(&fwd).len(), 1);
@@ -739,13 +927,30 @@ fn nearby_patterns_and_bidirectional_repeats_match_baseline() {
     }
 
     let cred_16 = [
-        "ключ", "ключа", "ключом", "ключи", "токену", "доступа", "авторизации", "secret", "token",
-        "токен", "токена", "токеном", "bearer", "api", "секрет", "токены",
+        "ключ",
+        "ключа",
+        "ключом",
+        "ключи",
+        "токену",
+        "доступа",
+        "авторизации",
+        "secret",
+        "token",
+        "токен",
+        "токена",
+        "токеном",
+        "bearer",
+        "api",
+        "секрет",
+        "токены",
     ];
     let val_16 = "8Zd7XmS14LvN6G2pWs5K";
     let val_32 = "aB3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW";
     for w in cred_16 {
-        assert_parity("cred16", &format!("Новый {} для сервиса: {val_16}", w.to_uppercase()));
+        assert_parity(
+            "cred16",
+            &format!("Новый {} для сервиса: {val_16}", w.to_uppercase()),
+        );
         assert_parity(
             "cred16_cross",
             &format!("Обновили {}. Значение: {val_32}", mixed_case(w)),
@@ -753,7 +958,13 @@ fn nearby_patterns_and_bidirectional_repeats_match_baseline() {
     }
 
     let cred_24 = [
-        "код", "кода", "кодом", "подтверждения", "активации", "интеграции", "верификации",
+        "код",
+        "кода",
+        "кодом",
+        "подтверждения",
+        "активации",
+        "интеграции",
+        "верификации",
         "сессии",
     ];
     let val_24 = "aB3dE5fG7hI9jK1lM3nO5pQ7";
@@ -779,7 +990,9 @@ fn nearby_patterns_and_bidirectional_repeats_match_baseline() {
 
 #[test]
 fn invisible_unicode_and_special_casefolding_match_baseline() {
-    for inv in ["\u{00AD}", "\u{200B}", "\u{200C}", "\u{200D}", "\u{2060}", "\u{FEFF}"] {
+    for inv in [
+        "\u{00AD}", "\u{200B}", "\u{200C}", "\u{200D}", "\u{2060}", "\u{FEFF}",
+    ] {
         let in_label = format!("К оплате C{inv}VV: 047");
         let in_value = format!("ПИН-код: 12{inv}34");
         let both = format!("ТО{inv}КЕН: aB3d{inv}E5fG7hI9jK1l");
@@ -794,8 +1007,13 @@ fn invisible_unicode_and_special_casefolding_match_baseline() {
         assert!(secrets::ranges(&clean).is_empty());
     }
 
-    for mark in ["\u{200E}", "\u{200F}", "\u{202A}", "\u{202E}", "\u{00A0}", "\u{202F}"] {
-        assert_parity("dir_or_space", &format!("cvv:{mark}047 и токен:{mark}aB3dE5fG7hI9jK1l"));
+    for mark in [
+        "\u{200E}", "\u{200F}", "\u{202A}", "\u{202E}", "\u{00A0}", "\u{202F}",
+    ] {
+        assert_parity(
+            "dir_or_space",
+            &format!("cvv:{mark}047 и токен:{mark}aB3dE5fG7hI9jK1l"),
+        );
     }
 
     let long_pad = "Ж".repeat(4100);
@@ -908,15 +1126,69 @@ fn build_e2e_fixture(clean_prefix: &str) -> (String, Vec<Range<usize>>) {
 
     // Positive: Credential (>= 8 bytes), Verification (3..=4 digits), CardDigits4To6 (4..=6 digits),
     // Authentication (>= 16 bytes high entropy), and direct token prefixes.
-    push_labeled_secret(&mut text, &mut expected, &format!("{api_lbl}: \""), "aB3dE5fG7hI9jK1l", &format!("\"{sep}"));
-    push_labeled_secret(&mut text, &mut expected, &format!("{tok_lbl}: "), "zQ9wX8cV7bN6", sep);
-    push_labeled_secret(&mut text, &mut expected, &format!("{confirm_lbl}: "), "98765432", sep);
-    push_labeled_secret(&mut text, &mut expected, &format!("{cvv_lbl}: "), "047", sep);
-    push_labeled_secret(&mut text, &mut expected, &format!("{cvc2_lbl}: "), "0478", sep);
-    push_labeled_secret(&mut text, &mut expected, &format!("{card_sec_lbl}: "), "109", sep);
-    push_labeled_secret(&mut text, &mut expected, &format!("{pin_lbl}: "), "1357", sep);
-    push_labeled_secret(&mut text, &mut expected, &format!("{ru_pin_lbl}: "), "135790", sep);
-    push_labeled_secret(&mut text, &mut expected, &format!("{auth_lbl}: "), "8Zd7XmS14LvN6G2pWs5K", sep);
+    push_labeled_secret(
+        &mut text,
+        &mut expected,
+        &format!("{api_lbl}: \""),
+        "aB3dE5fG7hI9jK1l",
+        &format!("\"{sep}"),
+    );
+    push_labeled_secret(
+        &mut text,
+        &mut expected,
+        &format!("{tok_lbl}: "),
+        "zQ9wX8cV7bN6",
+        sep,
+    );
+    push_labeled_secret(
+        &mut text,
+        &mut expected,
+        &format!("{confirm_lbl}: "),
+        "98765432",
+        sep,
+    );
+    push_labeled_secret(
+        &mut text,
+        &mut expected,
+        &format!("{cvv_lbl}: "),
+        "047",
+        sep,
+    );
+    push_labeled_secret(
+        &mut text,
+        &mut expected,
+        &format!("{cvc2_lbl}: "),
+        "0478",
+        sep,
+    );
+    push_labeled_secret(
+        &mut text,
+        &mut expected,
+        &format!("{card_sec_lbl}: "),
+        "109",
+        sep,
+    );
+    push_labeled_secret(
+        &mut text,
+        &mut expected,
+        &format!("{pin_lbl}: "),
+        "1357",
+        sep,
+    );
+    push_labeled_secret(
+        &mut text,
+        &mut expected,
+        &format!("{ru_pin_lbl}: "),
+        "135790",
+        sep,
+    );
+    push_labeled_secret(
+        &mut text,
+        &mut expected,
+        &format!("{auth_lbl}: "),
+        "8Zd7XmS14LvN6G2pWs5K",
+        sep,
+    );
     push_labeled_secret(&mut text, &mut expected, "Передаю ", &sk_tok, sep);
     push_labeled_secret(&mut text, &mut expected, "Маркер CI ", &ghp_tok, sep);
 
@@ -946,14 +1218,29 @@ fn verify_session_masking(
     assert_eq!(fast, oracle, "oracle mismatch ({tag})");
     assert_eq!(fast, expected, "expected spans mismatch ({tag})");
 
-    let mut session = RuPiiSession::new(Vault::new(VaultConfig::default())?, SessionDictionary::empty());
+    let mut session = RuPiiSession::new(
+        Vault::new(VaultConfig::default())?,
+        SessionDictionary::empty(),
+    );
     let day = AuditDay::from_ymd(2026, 12, 27)?;
     let out = session.pseudonymize_for_cloud(input, 10, day)?;
-    assert_eq!(out.replacements, expected.len(), "replacement count mismatch ({tag})");
-    assert_eq!(iter_semantic_tokens(&out.text).count(), 0, "unexpected PII semantic token ({tag})");
+    assert_eq!(
+        out.replacements,
+        expected.len(),
+        "replacement count mismatch ({tag})"
+    );
+    assert_eq!(
+        iter_semantic_tokens(&out.text).count(),
+        0,
+        "unexpected PII semantic token ({tag})"
+    );
 
     let handles: Vec<_> = iter_handles(&out.text).collect();
-    assert_eq!(handles.len(), expected.len(), "handle count mismatch ({tag})");
+    assert_eq!(
+        handles.len(),
+        expected.len(),
+        "handle count mismatch ({tag})"
+    );
     let mut rebuilt = String::with_capacity(out.text.len());
     let mut cursor = 0;
     for (span, hit) in expected.iter().zip(&handles) {
@@ -966,9 +1253,19 @@ fn verify_session_masking(
         rebuilt.push_str(hit.handle.as_str());
         cursor = span.end;
     }
-    rebuilt.push_str(input.get(cursor..).ok_or(RuPiiError::InvalidSemanticToken)?);
-    assert!(out.text == rebuilt, "masked text drifted from expected spans ({tag})");
-    assert!(!session.has_residual_pii(&out.text, 11)?, "residual secret detected ({tag})");
+    rebuilt.push_str(
+        input
+            .get(cursor..)
+            .ok_or(RuPiiError::InvalidSemanticToken)?,
+    );
+    assert!(
+        out.text == rebuilt,
+        "masked text drifted from expected spans ({tag})"
+    );
+    assert!(
+        !session.has_residual_pii(&out.text, 11)?,
+        "residual secret detected ({tag})"
+    );
     Ok(())
 }
 
