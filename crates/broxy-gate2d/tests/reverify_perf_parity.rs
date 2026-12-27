@@ -35,6 +35,10 @@ fn normalize_hits(hits: Vec<Hit>) -> Vec<(String, Kind)> {
     hits.into_iter().map(|h| (h.substring, h.kind)).collect()
 }
 
+fn inverted_range(start: usize, end: usize) -> Range<usize> {
+    start..end
+}
+
 // ---------------------------------------------------------------------------
 // Exact 40d33fc reference oracle (pre-optimization linear algorithms).
 // ---------------------------------------------------------------------------
@@ -486,9 +490,9 @@ fn widen_parity_across_adjacent_nested_partial_and_error_locks() -> Result<(), &
     let cyr = "Кириллица @P1 текст";
     check(cyr, 1..cyr.len(), Kind::Person);
     check(cyr, 0..cyr.len() - 1, Kind::Person);
-    check(cyr, 12..4, Kind::Person);
+    check(cyr, inverted_range(12, 4), Kind::Person);
     let inside_lock = concat!("а {{", "ref:0123456789abcdef}} б");
-    check(inside_lock, 16..10, Kind::Person);
+    check(inside_lock, inverted_range(16, 10), Kind::Person);
 
     // Clause containing only locks and whitespace emits zero spans.
     let only_locks = concat!("  @P1   {{", "ref:sec_0123abcd}}  ");
@@ -602,9 +606,9 @@ fn review_parity_on_64kib_lock_free_document_and_empty_hits() -> Result<(), &'st
     let mut i = 0usize;
     while text.len() + 300 < 65_536 {
         let fam = format!("Фамилия{i:04}");
-        let _ = write!(
+        let _ = writeln!(
             &mut text,
-            "Пункт {i:04}: условие <section-{i:04}> [заметка] по ставке {i:04} руб. при 52 шт. Далее сотрудник {fam} в г. Тула, ул. Леса.\n"
+            "Пункт {i:04}: условие <section-{i:04}> [заметка] по ставке {i:04} руб. при 52 шт. Далее сотрудник {fam} в г. Тула, ул. Леса."
         );
         if i.is_multiple_of(2) {
             hits.push(hit(&fam, Kind::Employee));
