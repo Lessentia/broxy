@@ -4,6 +4,8 @@ use crate::{AstGuard, CommitIndexScope, ViolationKind, inspect_git_script};
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
+mod denied;
+
 const SYNTHETIC_SECRET_REF: &str = concat!("{{", "ref:sec_a1b2c3d4}}");
 
 fn reference_join(left: &TaintEnv, right: &TaintEnv) -> HashMap<String, Binding> {
