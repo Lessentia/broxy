@@ -36,7 +36,6 @@ fn dial(host: &str, port: u16, ctx: &SharedProxyCtx) -> Result<TcpStream, ProxyE
         }
     }
     let tcp = socket.ok_or_else(invalid)?;
-    let _nodelay = tcp.set_nodelay(true);
     tcp.set_read_timeout(Some(Duration::from_secs(30)))
         .map_err(io_error)?;
     tcp.set_write_timeout(Some(Duration::from_secs(30)))
