@@ -234,6 +234,7 @@ fn ru_sse_1000_events_byte_identical_across_batch_and_small_chunk_splits() -> Te
             ok.len()
         );
         c.write_all(reply.as_bytes()).map_err(|e| e.to_string())?;
+        drop(c);
 
         // 2. Four 1000-event SSE deliveries (whole, 31B, 7B, 1B).
         for mode in chunk_modes {
@@ -324,6 +325,7 @@ fn ru_sse_flushes_first_event_immediately_without_buffering_across_reads() -> Te
             ok.len()
         );
         c.write_all(reply.as_bytes()).map_err(|e| e.to_string())?;
+        drop(c);
 
         // Stream 1: first event with @O1, then hold socket open until client confirms receipt.
         let (mut c1, _) = upstream.accept().map_err(|e| e.to_string())?;
@@ -340,6 +342,7 @@ fn ru_sse_flushes_first_event_immediately_without_buffering_across_reads() -> Te
         let _ = release_rx_1.recv_timeout(Duration::from_secs(5));
         c1.write_all(b"data: [DONE]\n\n").map_err(|e| e.to_string())?;
         c1.flush().map_err(|e| e.to_string())?;
+        drop(c1);
 
         // Stream 2: first event WITHOUT @ (zero-RPC fast path), still must flush immediately.
         let (mut c2, _) = upstream.accept().map_err(|e| e.to_string())?;
@@ -356,6 +359,7 @@ fn ru_sse_flushes_first_event_immediately_without_buffering_across_reads() -> Te
         let _ = release_rx_2.recv_timeout(Duration::from_secs(5));
         c2.write_all(b"data: [DONE]\n\n").map_err(|e| e.to_string())?;
         c2.flush().map_err(|e| e.to_string())?;
+        drop(c2);
         Ok(())
     });
 
@@ -425,6 +429,7 @@ fn ru_sse_mid_stream_burn_fails_closed_for_subsequent_aliases_and_handles() -> T
             ok.len()
         );
         c.write_all(reply.as_bytes()).map_err(|e| e.to_string())?;
+        drop(c);
 
         let (mut sse, _) = upstream.accept().map_err(|e| e.to_string())?;
         let _ = read_http_request(&mut sse).map_err(|e| e.to_string())?;
