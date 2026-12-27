@@ -656,7 +656,7 @@ fn visual_proto_stress_256_aliases_100kib_text() {
         .iter()
         .map(|a| (a.placeholder.as_str(), a.original.as_str()))
         .collect();
-    let ctx = VisualReplyContext::from_aliases(aliases);
+    let ctx = VisualReplyContext::from_aliases(aliases.clone());
 
     let mut input = String::with_capacity(112 * 1024);
     let mut expected = String::with_capacity(128 * 1024);
