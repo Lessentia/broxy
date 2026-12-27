@@ -116,6 +116,7 @@ pub(in crate::shell) enum LockBudget {
     AutoFast,
     Wait,
     FallbackFast,
+    OverflowWrite,
     Until(Instant),
     Probe(Instant),
 }
@@ -124,6 +125,9 @@ impl LockBudget {
     pub(in crate::shell) fn deadline(self) -> Instant {
         match self {
             Self::AutoFast | Self::FallbackFast => Instant::now() + Duration::from_millis(2),
+            // Writers that exhaust the primary grace period arrive at overflow together.
+            // Bound this queue separately from the fast health and loss counters.
+            Self::OverflowWrite => Instant::now() + Duration::from_millis(16),
             Self::Wait => Instant::now() + Duration::from_millis(250),
             Self::Until(deadline) | Self::Probe(deadline) => deadline,
         }
@@ -160,6 +164,12 @@ pub(in crate::shell) fn acquire_lock(
 ) -> Result<(), StorageError> {
     let deadline = budget.deadline();
     let mut backoff = Backoff::YieldFirst;
+    // Keep the queue moving when many short writes share one overflow lock.
+    let max_sleep = if budget == LockBudget::OverflowWrite {
+        Duration::from_micros(250)
+    } else {
+        Duration::from_millis(2)
+    };
     loop {
         if matches!(budget, LockBudget::Until(_) | LockBudget::Probe(_))
             && Instant::now() >= deadline
@@ -180,7 +190,7 @@ pub(in crate::shell) fn acquire_lock(
             }
             Backoff::Sleep(step) => {
                 thread::sleep(step.min(remaining));
-                let next = step.saturating_mul(2).min(Duration::from_millis(2));
+                let next = step.saturating_mul(2).min(max_sleep);
                 Backoff::Sleep(next)
             }
         };

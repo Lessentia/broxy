@@ -211,12 +211,17 @@ fn exchange<T: DeserializeOwned>(
 }
 
 fn static_ipc_connect_error(err: &io::Error) -> &'static str {
-    match err.kind() {
-        io::ErrorKind::NotFound => "IPC socket not found",
-        io::ErrorKind::ConnectionRefused => "IPC connection refused",
-        io::ErrorKind::PermissionDenied => "IPC permission denied",
-        io::ErrorKind::TimedOut => "IPC connection timed out",
-        _ => "IPC connection failed",
+    let kind = err.kind();
+    if kind == io::ErrorKind::NotFound {
+        "IPC socket not found"
+    } else if kind == io::ErrorKind::ConnectionRefused {
+        "IPC connection refused"
+    } else if kind == io::ErrorKind::PermissionDenied {
+        "IPC permission denied"
+    } else if kind == io::ErrorKind::TimedOut {
+        "IPC connection timed out"
+    } else {
+        "IPC connection failed"
     }
 }
 

@@ -376,11 +376,18 @@ fn standalone_static_only_covers_three_manifests_and_stamps_git() -> TestResult 
 
 #[test]
 fn standalone_static_only_fails_closed_on_loc_and_allow_violations() -> TestResult {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)?
-        .as_nanos();
-    let repo = std::env::temp_dir().join(format!("broxy-standalone-fixture-{}-{nanos}", std::process::id()));
+    let fixture = tempfile::tempdir()?;
+    check_standalone_violations(fixture.path())
+}
+
+fn gate_command(repo: &Path) -> Command {
     let bin = env!("CARGO_BIN_EXE_broxy-gate");
+    let mut command = Command::new(bin);
+    command.current_dir(repo);
+    command
+}
+
+fn check_standalone_violations(repo: &Path) -> TestResult {
     let run_fixture = || -> TestResult {
         let allow_literal = concat!("fn main() { let _ = \"#[", "allow(dead_code)]\"; }\n");
         let allow_comment = concat!(
@@ -399,23 +406,23 @@ fn standalone_static_only_fails_closed_on_loc_and_allow_violations() -> TestResu
             fs::write(full.join("Cargo.toml"), "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\n")?;
             fs::write(full.join(src_rel), code)?;
         }
-        let _ = git_stdout(&repo, &["init", "-q"])?;
-        let _ = git_stdout(&repo, &["add", "."])?;
+        let _ = git_stdout(repo, &["init", "-q"])?;
+        let _ = git_stdout(repo, &["add", "."])?;
         let _ = git_stdout(
-            &repo,
+            repo,
             &["-c", "user.name=test", "-c", "user.email=test@localhost", "commit", "-qm", "init"],
         )?;
 
-        let clean = Command::new(bin).args(["standalone", "--static-only", "--json"]).current_dir(&repo).output()?;
+        let clean = gate_command(repo).args(["standalone", "--static-only", "--json"]).output()?;
         let clean_json: Value = serde_json::from_slice(&clean.stdout)?;
         assert!(clean.status.success(), "clean fixture failed: {clean_json}");
         assert_eq!(clean_json["verdict"].as_str(), Some("PASS"));
         assert_eq!(clean_json["git_dirty"].as_bool(), Some(false));
-        assert_git_stamp(&repo, &clean_json)?;
+        assert_git_stamp(repo, &clean_json)?;
 
         let bench_main = repo.join("tools/bench_v2/engine/src/main.rs");
         fs::write(&bench_main, "fn main() {}\n".repeat(351))?;
-        let over_loc = Command::new(bin).args(["standalone", "--static-only", "--json"]).current_dir(&repo).output()?;
+        let over_loc = gate_command(repo).args(["standalone", "--static-only", "--json"]).output()?;
         let over_json: Value = serde_json::from_slice(&over_loc.stdout)?;
         assert!(!over_loc.status.success());
         assert_eq!(over_json["verdict"].as_str(), Some("FAIL"));
@@ -441,7 +448,7 @@ fn standalone_static_only_fails_closed_on_loc_and_allow_violations() -> TestResu
                 "pub fn bad() {}\n",
             ),
         )?;
-        let allow_out = Command::new(bin).args(["standalone", "--static-only", "--json"]).current_dir(&repo).output()?;
+        let allow_out = gate_command(repo).args(["standalone", "--static-only", "--json"]).output()?;
         let allow_json: Value = serde_json::from_slice(&allow_out.stdout)?;
         assert!(!allow_out.status.success());
         assert_eq!(allow_json["verdict"].as_str(), Some("FAIL"));
@@ -451,7 +458,7 @@ fn standalone_static_only_fails_closed_on_loc_and_allow_violations() -> TestResu
 
         let bw_src = repo.join("tools/bitwarden-lab/src/domain/lib.rs");
         fs::write(&bw_src, concat!("// fplint:", " allow(p1): test\npub fn bad() { unsafe {} }\n"))?;
-        let pragma_out = Command::new(bin).args(["standalone", "--static-only", "--json"]).current_dir(&repo).output()?;
+        let pragma_out = gate_command(repo).args(["standalone", "--static-only", "--json"]).output()?;
         let pragma_json: Value = serde_json::from_slice(&pragma_out.stdout)?;
         assert!(!pragma_out.status.success());
         assert_eq!(pragma_json["tools"]["bitwarden-lab"]["fplint_allow_count"].as_i64(), Some(1));
@@ -459,15 +466,13 @@ fn standalone_static_only_fails_closed_on_loc_and_allow_violations() -> TestResu
         fs::write(&bw_src, "pub fn ok() {}\n")?;
 
         fs::remove_file(repo.join("tools/bitwarden-lab/Cargo.toml"))?;
-        let missing = Command::new(bin).args(["standalone", "--static-only", "--json"]).current_dir(&repo).output()?;
+        let missing = gate_command(repo).args(["standalone", "--static-only", "--json"]).output()?;
         let missing_json: Value = serde_json::from_slice(&missing.stdout)?;
         assert!(!missing.status.success());
         assert_eq!(missing_json["tools"]["bitwarden-lab"]["manifest_present"].as_bool(), Some(false));
         Ok(())
     };
-    let result = run_fixture();
-    let _ = fs::remove_dir_all(&repo);
-    result
+    run_fixture()
 }
 
 #[test]
@@ -896,8 +901,10 @@ fn non_frozen_tools_cargo_scripts_source_build_slot_guard() -> TestResult {
     // Exercise individual unleased build branches to ensure none reach Cargo without a pool lease.
     if Path::new("/mnt/vint-build-arena").exists() {
         use std::os::unix::fs::PermissionsExt;
-        let spy_dir = std::env::temp_dir().join(format!("broxy-cargo-spy-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&spy_dir);
+        let spy = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()?;
+        let spy_dir = spy.path();
         let fake_home = spy_dir.join("home");
         let home_cargo_bin = fake_home.join(".cargo/bin");
         fs::create_dir_all(&home_cargo_bin)?;
@@ -932,8 +939,214 @@ fn non_frozen_tools_cargo_scripts_source_build_slot_guard() -> TestResult {
             );
         }
         let hit = spy_hit.exists();
-        let _ = fs::remove_dir_all(&spy_dir);
+        spy.close()?;
         assert!(!hit, "unleased gate2_lab build branch invoked Cargo");
     }
     Ok(())
+}
+
+#[test]
+fn layer_g_rejects_unwrap_in_each_feature_configuration() -> TestResult {
+    let fixture = tempfile::tempdir()?;
+    let repo = fixture.path();
+    let probe = repo.join("crates/probe");
+    fs::create_dir_all(probe.join("src"))?;
+    fs::write(
+        repo.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/probe\"]\nresolver = \"3\"\n",
+    )?;
+    fs::write(
+        probe.join("Cargo.toml"),
+        "[package]\nname = \"probe\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\
+         [features]\nexp-voice = []\n",
+    )?;
+    fs::write(
+        repo.join("Cargo.lock"),
+        "version = 4\n\n[[package]]\nname = \"probe\"\nversion = \"0.1.0\"\n",
+    )?;
+    git_stdout(repo, &["init", "-q"])?;
+    git_stdout(repo, &["add", "."])?;
+    git_stdout(
+        repo,
+        &["-c", "user.name=probe", "-c", "user.email=probe", "commit", "-qm", "probe"],
+    )?;
+
+    for (cfg, rejected, accepted) in [
+        ("not(feature = \"exp-voice\")", "default_features", "all_features"),
+        ("feature = \"exp-voice\"", "all_features", "default_features"),
+    ] {
+        fs::write(
+            probe.join("src/lib.rs"),
+            format!("#[cfg({cfg})]\npub fn value(v: Option<u32>) -> u32 {{ v.unwrap() }}\n"),
+        )?;
+        let out = gate_command(repo)
+            .args(["run", "--skip-mutants", "--changed-since", "HEAD", "--json"])
+            .env_remove("BROXY_GATE_CACHE")
+            .output()?;
+        let report: Value = serde_json::from_slice(&out.stdout)?;
+        let layer = &report["layers"]["G"];
+        let clippy = &layer["details"]["clippy"];
+        assert!(!out.status.success(), "{cfg}: {report}");
+        assert_eq!(layer["status"], "fail", "{cfg}: {layer}");
+        assert_eq!(clippy["status"], "fail", "{cfg}: {layer}");
+        assert_eq!(clippy[accepted]["status"], "pass", "{cfg}: {clippy}");
+        assert_eq!(clippy[rejected]["status"], "fail", "{cfg}: {clippy}");
+        assert!(
+            clippy[rejected]["error"].as_str().is_some_and(|s| s.contains("unwrap_used")),
+            "{cfg}: {clippy}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn layer_g_handles_bin_only_package_with_selective_scope() -> TestResult {
+    let fixture = tempfile::tempdir()?;
+    let repo = fixture.path();
+    let cli_pkg = repo.join("crates/cli_only");
+    fs::create_dir_all(cli_pkg.join("src"))?;
+    fs::write(
+        repo.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/cli_only\"]\nresolver = \"3\"\n",
+    )?;
+    fs::write(
+        cli_pkg.join("Cargo.toml"),
+        "[package]\nname = \"cli_only\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\
+         [features]\nexp-voice = []\n",
+    )?;
+    fs::write(cli_pkg.join("src/main.rs"), "fn main() {}\n")?;
+    fs::write(
+        repo.join("Cargo.lock"),
+        "version = 4\n\n[[package]]\nname = \"cli_only\"\nversion = \"0.1.0\"\n",
+    )?;
+    git_stdout(repo, &["init", "-q"])?;
+    git_stdout(repo, &["add", "."])?;
+    git_stdout(
+        repo,
+        &["-c", "user.name=probe", "-c", "user.email=probe", "commit", "-qm", "init"],
+    )?;
+
+    // 1. Clean edit to a bin-only crate passes selective Layer G clippy on both feature sets.
+    fs::write(
+        cli_pkg.join("src/main.rs"),
+        "fn main() {\n    let _v = std::hint::black_box(1_u32);\n}\n",
+    )?;
+    let pass_out = gate_command(repo)
+        .args(["run", "--skip-mutants", "--changed-since", "HEAD", "--json"])
+        .env_remove("BROXY_GATE_CACHE")
+        .output()?;
+    let pass_report: Value = serde_json::from_slice(&pass_out.stdout)?;
+    let pass_clippy = &pass_report["layers"]["G"]["details"]["clippy"];
+    assert_eq!(pass_clippy["status"], "pass", "{pass_report}");
+    assert_eq!(pass_clippy["default_features"]["status"], "pass", "{pass_clippy}");
+    assert_eq!(pass_clippy["all_features"]["status"], "pass", "{pass_clippy}");
+    assert_eq!(pass_report["affected_packages"], serde_json::json!(["cli_only"]));
+
+    // 2. Violation gated under cfg(not(feature = "exp-voice")) still fails default_features.
+    fs::write(
+        cli_pkg.join("src/main.rs"),
+        "#[cfg(not(feature = \"exp-voice\"))]\n\
+         fn bad(v: Option<u32>) -> u32 { v.unwrap() }\n\
+         fn main() {\n\
+             #[cfg(not(feature = \"exp-voice\"))]\n\
+             let _ = bad(std::hint::black_box(Some(1)));\n\
+         }\n",
+    )?;
+    let fail_out = gate_command(repo)
+        .args(["run", "--skip-mutants", "--changed-since", "HEAD", "--json"])
+        .env_remove("BROXY_GATE_CACHE")
+        .output()?;
+    let fail_report: Value = serde_json::from_slice(&fail_out.stdout)?;
+    let fail_clippy = &fail_report["layers"]["G"]["details"]["clippy"];
+    assert!(!fail_out.status.success(), "{fail_report}");
+    assert_eq!(fail_clippy["status"], "fail", "{fail_clippy}");
+    assert_eq!(fail_clippy["default_features"]["status"], "fail", "{fail_clippy}");
+    assert_eq!(fail_clippy["all_features"]["status"], "pass", "{fail_clippy}");
+    assert!(
+        fail_clippy["default_features"]["error"]
+            .as_str()
+            .is_some_and(|s| s.contains("unwrap_used")),
+        "{fail_clippy}"
+    );
+    Ok(())
+}
+
+#[test]
+fn clippy_wrapper_rejects_warnings_and_fplint_violations_equally_strictly() -> TestResult {
+    let fixture = tempfile::tempdir()?;
+    let base = fixture.path();
+    let target = base.join("target");
+    fs::create_dir_all(base.join("src"))?;
+    fs::create_dir_all(base.join("tests"))?;
+    let sysroot_out = Command::new("rustc").args(["--print", "sysroot"]).output()?;
+    assert!(sysroot_out.status.success(), "rustc --print sysroot failed");
+    let driver = Path::new(String::from_utf8(sysroot_out.stdout)?.trim()).join("bin/clippy-driver");
+    assert!(driver.is_file(), "missing clippy-driver at {}", driver.display());
+
+    let run_check = |lib_rs: &str, test_rs: &str| -> Result<std::process::Output, Box<dyn std::error::Error>> {
+        fs::write(base.join("src/lib.rs"), lib_rs)?;
+        fs::write(base.join("tests/smoke.rs"), test_rs)?;
+        let out = Command::new(env!("CARGO"))
+            .current_dir(base)
+            .args(["check", "--offline", "--locked", "--all-targets"])
+            .env("CARGO_TARGET_DIR", &target)
+            .env("CARGO_NET_OFFLINE", "true")
+            .env("RUSTC_WRAPPER", "")
+            .env("RUSTC_WORKSPACE_WRAPPER", env!("CARGO_BIN_EXE_broxy-gate"))
+            .env("BROXY_GATE_CLIPPY_DRIVER", &driver)
+            .output()?;
+        Ok(out)
+    };
+
+    fs::write(
+        base.join("Cargo.lock"),
+        "version = 4\n\n[[package]]\nname = \"bx_1pass_probe\"\nversion = \"0.1.0\"\n",
+    )?;
+    let outcome = (|| -> TestResult {
+        fs::write(
+            base.join("Cargo.toml"),
+            "[package]\nname = \"bx_1pass_probe\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )?;
+        let clean_lib = "pub fn inc(x: u32) -> u32 {\n    x.saturating_add(1)\n}\n";
+        let clean_test = "#[test]\nfn ok() {\n    let v = std::hint::black_box(Some(1_u32)).expect(\"allowed in tests\");\n    assert_eq!(bx_1pass_probe::inc(v), 2);\n}\n";
+
+        // 1. Clean production + expect() in tests -> PASS.
+        let clean = run_check(clean_lib, clean_test)?;
+        assert!(
+            clean.status.success(),
+            "clean crate failed Clippy wrapper: {}",
+            String::from_utf8_lossy(&clean.stderr)
+        );
+
+        // 2. Artificial rustc warning in production -> FAIL.
+        let rustc_warn = run_check(
+            "pub fn inc(x: u32) -> u32 {\n    let unused = 7_u32;\n    x.saturating_add(1)\n}\n",
+            clean_test,
+        )?;
+        assert!(!rustc_warn.status.success(), "rustc warning in src must fail");
+
+        // 3. Artificial standard clippy warning in production -> FAIL.
+        let clippy_warn = run_check(
+            "pub fn inc(x: u32) -> u32 {\n    return x.saturating_add(1);\n}\n",
+            clean_test,
+        )?;
+        assert!(!clippy_warn.status.success(), "clippy warning in src must fail");
+
+        // 4. Artificial fplint P2 violation (unwrap_used) in production -> FAIL.
+        let fplint_p2 = run_check(
+            "pub fn inc(x: u32) -> u32 {\n    std::hint::black_box(Some(x)).unwrap().saturating_add(1)\n}\n",
+            clean_test,
+        )?;
+        assert!(!fplint_p2.status.success(), "fplint unwrap_used in src must fail");
+
+        // 5. Artificial rustc warning in integration test -> FAIL (-D warnings on --all-targets).
+        let test_warn = run_check(
+            clean_lib,
+            "#[test]\nfn ok() {\n    let unused = 9_u32;\n    assert_eq!(bx_1pass_probe::inc(1), 2);\n}\n",
+        )?;
+        assert!(!test_warn.status.success(), "rustc warning in tests must fail");
+        Ok(())
+    })();
+    fixture.close()?;
+    outcome
 }

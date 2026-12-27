@@ -107,10 +107,14 @@ fn p0_run_passes_clean_ref_as_literal_env_data_never_shell_code() {
         AntiSpinConfig::default(),
     )
     .expect("daemon");
-    let pid = std::process::id();
-    let sock = std::env::temp_dir().join(format!("broxy_cli_p0_{pid}.sock"));
-    let pwn_marker = std::env::temp_dir().join(format!("broxy_cli_pwn_{pid}"));
-    let _ = fs::remove_file(&pwn_marker);
+    let sock_dir = tempfile::Builder::new()
+        .prefix("c")
+        .rand_bytes(3)
+        .tempdir_in(std::env::temp_dir())
+        .expect("sock dir");
+    let sock = sock_dir.path().join("i.s");
+    assert!(sock.as_os_str().as_encoded_bytes().len() < 108); // SUN_LEN incl. NUL
+    let pwn_marker = sock_dir.path().join("pwn");
     let ipc = IpcServer::bind(sock.clone(), daemon.client()).expect("ipc");
 
     // Store a clean `env` ref containing hostile shell metacharacters + newline!
@@ -148,7 +152,7 @@ fn p0_run_passes_clean_ref_as_literal_env_data_never_shell_code() {
         .client()
         .vault_put(RefKind::Env, tricky_val.as_bytes())
         .expect("put tricky");
-    let capture_file = std::env::temp_dir().join(format!("broxy_cli_argv_{pid}.txt"));
+    let capture_file = sock_dir.path().join("argv.txt");
 
     let script_after_comment = format!(
         "# comment with unmatched ' and \" quotes\nset -- {}; printf 'argc=%d|val=%s' \"$#\" \"$1\" > '{}'",
@@ -223,18 +227,18 @@ fn p0_run_passes_clean_ref_as_literal_env_data_never_shell_code() {
         assert_eq!(res.status.code(), Some(2), "unsupported context was allowed: {bad}");
     }
 
-    let _ = fs::remove_file(&capture_file);
-
     ipc.shutdown();
     daemon.shutdown();
 }
 
 #[test]
 fn p1_policy_owner_baseline_cannot_be_downgraded_by_caller_config_and_offline_logzoom_has_no_dead_ref() {
-    let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("broxy_policy_test_{pid}"));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("mkdir");
+    let tmp = tempfile::Builder::new()
+        .prefix("b")
+        .rand_bytes(4)
+        .tempdir_in(std::env::temp_dir())
+        .expect("policy directory");
+    let dir = tmp.path();
 
     let baseline_path = dir.join("owner_policy.toml");
     let weak_path = dir.join("weak_caller.toml");
@@ -256,7 +260,8 @@ fn p1_policy_owner_baseline_cannot_be_downgraded_by_caller_config_and_offline_lo
     assert_eq!(out.status.code(), Some(2), "caller weakened policy-owner ast_guard!");
 
     // Offline `broxy run` with >20 lines MUST NOT emit a dead `{{ref:log_...}}` handle
-    let offline_sock = dir.join("nonexistent.sock");
+    let offline_sock = dir.join("off.s");
+    assert!(offline_sock.as_os_str().as_encoded_bytes().len() < 108);
     let big = broxy_cmd()
         .args([
             "run",
@@ -272,7 +277,7 @@ fn p1_policy_owner_baseline_cannot_be_downgraded_by_caller_config_and_offline_lo
     assert!(stdout.contains("[offline log digest"), "missing offline header: {stdout}");
     assert!(!stdout.contains("{{ref:log_"), "emitted dead offline log handle: {stdout}");
 
-    let _ = fs::remove_dir_all(&dir);
+    tmp.close().expect("clean policy directory");
 }
 
 #[test]
@@ -447,8 +452,12 @@ fn dogfooding_run_preserves_multi_arg_quotes_and_avoids_short_output_digest_bloa
         ScanPolicy::default(),
         AntiSpinConfig::default(),
     )?;
-    let tmp = tempfile::tempdir()?;
-    let sock = tmp.path().join("ipc.sock");
+    let tmp = tempfile::Builder::new()
+        .prefix("c")
+        .rand_bytes(3)
+        .tempdir_in(std::env::temp_dir())?;
+    let sock = tmp.path().join("i.s");
+    assert!(sock.as_os_str().as_encoded_bytes().len() < 108); // SUN_LEN incl. NUL
     let ipc = IpcServer::bind(sock.clone(), daemon.client())?;
 
     // Multi-arg `broxy run -- printf '%s\n' "alpha beta"` MUST preserve literal quoting AND

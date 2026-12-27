@@ -77,12 +77,17 @@ pub(in crate::shell) fn load_config(
 }
 
 fn static_config_read_error(err: &std::io::Error) -> &'static str {
-    match err.kind() {
-        std::io::ErrorKind::NotFound => "failed to load config: file not found",
-        std::io::ErrorKind::PermissionDenied => "failed to load config: permission denied",
-        std::io::ErrorKind::IsADirectory => "failed to load config: path is a directory",
-        std::io::ErrorKind::InvalidData => "failed to load config: file is not valid UTF-8",
-        _ => "failed to load config",
+    let kind = err.kind();
+    if kind == std::io::ErrorKind::NotFound {
+        "failed to load config: file not found"
+    } else if kind == std::io::ErrorKind::PermissionDenied {
+        "failed to load config: permission denied"
+    } else if kind == std::io::ErrorKind::IsADirectory {
+        "failed to load config: path is a directory"
+    } else if kind == std::io::ErrorKind::InvalidData {
+        "failed to load config: file is not valid UTF-8"
+    } else {
+        "failed to load config"
     }
 }
 
