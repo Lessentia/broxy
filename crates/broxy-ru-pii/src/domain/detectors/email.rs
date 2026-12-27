@@ -9,6 +9,7 @@ pub(super) fn scan(text: &str, out: &mut Vec<DetectedRuSpan>) {
         return;
     }
     let bytes = text.as_bytes();
+    let mut authority = UrlAuthorityCursor::new();
     for (at, _) in text.match_indices('@') {
         let Some(start) = scan_local_start(bytes, at) else {
             continue;
@@ -19,7 +20,7 @@ pub(super) fn scan(text: &str, out: &mut Vec<DetectedRuSpan>) {
         if !is_left_email_boundary(text, start) || !is_right_boundary(text, end) {
             continue;
         }
-        if inside_url_authority(text, start) {
+        if authority.is_inside_at(text, start) {
             continue;
         }
         let Some(local) = text.get(start..at) else {
@@ -83,18 +84,60 @@ fn is_left_email_boundary(text: &str, pos: usize) -> bool {
             .is_some_and(|ch| !matches!(ch, '/' | '@'))
 }
 
-fn inside_url_authority(text: &str, start: usize) -> bool {
-    let Some(before) = text.get(..start) else {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AuthorityStatus {
+    Outside,
+    Inside,
+}
+
+/// Monotonic left-to-right cursor checking whether a candidate email start sits inside a URL
+/// authority (`scheme://userinfo@host`) in total `O(N)` time across a scan.
+struct UrlAuthorityCursor {
+    pos: usize,
+    status: AuthorityStatus,
+}
+
+impl UrlAuthorityCursor {
+    const fn new() -> Self {
+        Self {
+            pos: 0,
+            status: AuthorityStatus::Outside,
+        }
+    }
+
+    fn is_inside_at(&mut self, text: &str, target: usize) -> bool {
+        if target < self.pos {
+            self.pos = 0;
+            self.status = AuthorityStatus::Outside;
+        }
+        let Some(chunk) = text.get(self.pos..target) else {
+            return false;
+        };
+        if let Some(rel_idx) = chunk.rfind(is_authority_break) {
+            let abs_idx = self.pos + rel_idx;
+            self.status = if ends_scheme_delimiter(text.as_bytes(), abs_idx) {
+                AuthorityStatus::Inside
+            } else {
+                AuthorityStatus::Outside
+            };
+        }
+        self.pos = target;
+        match self.status {
+            AuthorityStatus::Inside => true,
+            AuthorityStatus::Outside => false,
+        }
+    }
+}
+
+fn is_authority_break(ch: char) -> bool {
+    ch.is_whitespace() || matches!(ch, '"' | '\'' | '(' | '<' | '[' | ',' | '/' | '?' | '#')
+}
+
+fn ends_scheme_delimiter(bytes: &[u8], slash_idx: usize) -> bool {
+    let Some(start) = slash_idx.checked_sub(2) else {
         return false;
     };
-    let token_head = before
-        .rsplit(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '(' | '<' | '[' | ','))
-        .next()
-        .unwrap_or("");
-    let Some((_, after_scheme)) = token_head.rsplit_once("://") else {
-        return false;
-    };
-    !after_scheme.contains(['/', '?', '#'])
+    bytes.get(start..=slash_idx) == Some(b"://")
 }
 
 fn valid_local(local: &str) -> bool {
