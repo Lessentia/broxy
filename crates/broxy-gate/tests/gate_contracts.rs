@@ -1000,6 +1000,79 @@ fn layer_g_rejects_unwrap_in_each_feature_configuration() -> TestResult {
 }
 
 #[test]
+fn layer_g_handles_bin_only_package_with_selective_scope() -> TestResult {
+    let fixture = tempfile::tempdir()?;
+    let repo = fixture.path();
+    let cli_pkg = repo.join("crates/cli_only");
+    fs::create_dir_all(cli_pkg.join("src"))?;
+    fs::write(
+        repo.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/cli_only\"]\nresolver = \"3\"\n",
+    )?;
+    fs::write(
+        cli_pkg.join("Cargo.toml"),
+        "[package]\nname = \"cli_only\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\
+         [features]\nexp-voice = []\n",
+    )?;
+    fs::write(cli_pkg.join("src/main.rs"), "fn main() {}\n")?;
+    fs::write(
+        repo.join("Cargo.lock"),
+        "version = 4\n\n[[package]]\nname = \"cli_only\"\nversion = \"0.1.0\"\n",
+    )?;
+    git_stdout(repo, &["init", "-q"])?;
+    git_stdout(repo, &["add", "."])?;
+    git_stdout(
+        repo,
+        &["-c", "user.name=probe", "-c", "user.email=probe", "commit", "-qm", "init"],
+    )?;
+
+    // 1. Clean edit to a bin-only crate passes selective Layer G clippy on both feature sets.
+    fs::write(
+        cli_pkg.join("src/main.rs"),
+        "fn main() {\n    let _v = std::hint::black_box(1_u32);\n}\n",
+    )?;
+    let pass_out = gate_command(repo)
+        .args(["run", "--skip-mutants", "--changed-since", "HEAD", "--json"])
+        .env_remove("BROXY_GATE_CACHE")
+        .output()?;
+    let pass_report: Value = serde_json::from_slice(&pass_out.stdout)?;
+    let pass_clippy = &pass_report["layers"]["G"]["details"]["clippy"];
+    assert_eq!(pass_clippy["status"], "pass", "{pass_report}");
+    assert_eq!(pass_clippy["default_features"]["status"], "pass", "{pass_clippy}");
+    assert_eq!(pass_clippy["all_features"]["status"], "pass", "{pass_clippy}");
+    assert_eq!(pass_report["layers"]["G"]["details"]["fplint"]["status"], "pass", "{pass_report}");
+    assert_eq!(pass_report["affected_packages"], serde_json::json!(["cli_only"]));
+
+    // 2. Violation gated under cfg(not(feature = "exp-voice")) still fails default_features.
+    fs::write(
+        cli_pkg.join("src/main.rs"),
+        "#[cfg(not(feature = \"exp-voice\"))]\n\
+         fn bad(v: Option<u32>) -> u32 { v.unwrap() }\n\
+         fn main() {\n\
+             #[cfg(not(feature = \"exp-voice\"))]\n\
+             let _ = bad(std::hint::black_box(Some(1)));\n\
+         }\n",
+    )?;
+    let fail_out = gate_command(repo)
+        .args(["run", "--skip-mutants", "--changed-since", "HEAD", "--json"])
+        .env_remove("BROXY_GATE_CACHE")
+        .output()?;
+    let fail_report: Value = serde_json::from_slice(&fail_out.stdout)?;
+    let fail_clippy = &fail_report["layers"]["G"]["details"]["clippy"];
+    assert!(!fail_out.status.success(), "{fail_report}");
+    assert_eq!(fail_clippy["status"], "fail", "{fail_clippy}");
+    assert_eq!(fail_clippy["default_features"]["status"], "fail", "{fail_clippy}");
+    assert_eq!(fail_clippy["all_features"]["status"], "pass", "{fail_clippy}");
+    assert!(
+        fail_clippy["default_features"]["error"]
+            .as_str()
+            .is_some_and(|s| s.contains("unwrap_used")),
+        "{fail_clippy}"
+    );
+    Ok(())
+}
+
+#[test]
 fn clippy_wrapper_rejects_warnings_and_fplint_violations_equally_strictly() -> TestResult {
     let fixture = tempfile::tempdir()?;
     let base = fixture.path();

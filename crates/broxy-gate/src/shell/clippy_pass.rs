@@ -121,7 +121,7 @@ pub fn run_unified_clippy(
     target_dir: &Path,
     scope: Option<&BTreeSet<String>>,
     linker_flag: Option<&str>,
-    targets: [&str; 2],
+    targets: &[&str],
 ) -> Result<()> {
     if scope.is_some_and(BTreeSet::is_empty) {
         return Ok(());

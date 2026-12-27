@@ -113,11 +113,12 @@ pub fn run(
         let ast_handle = s.spawn(|| lint_ast_only(root, scope));
         let oracle_handle = reused_cli.then(|| s.spawn(|| run_oracles_batch(root, target_dir)));
         // --all-features excludes code guarded by cfg(not(feature = "...")).
-        let check = |targets| {
+        // Omit explicit --lib/--bins on the default pass so bin-only packages (broxy-cli) work.
+        let check = |targets: &[&str]| {
             clippy_pass::run_unified_clippy(root, target_dir, scope, linker_flag, targets)
         };
-        let defaults = check(["--lib", "--bins"]);
-        let all = check(["--all-targets", "--all-features"]);
+        let defaults = check(&[]);
+        let all = check(&["--all-targets", "--all-features"]);
         let cli_build_res = build_cli_if_needed(root, target_dir, run_oracles, reused_cli, linker_flag);
         let oracles_out = match oracle_handle {
             Some(h) => h.join().unwrap_or_else(|_| Err("oracle thread panic".into())),

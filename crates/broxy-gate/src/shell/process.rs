@@ -50,21 +50,96 @@ pub fn detect_mold(mode: LinkerMode) -> Result<Option<&'static str>> {
         }
     }
 }
+fn fuse_ld_value(token: &str) -> Option<&str> {
+    token
+        .strip_prefix("link-arg=-fuse-ld=")
+        .or_else(|| token.strip_prefix("-Clink-arg=-fuse-ld="))
+        .or_else(|| token.strip_prefix("-fuse-ld="))
+}
+
+fn linker_value(token: &str) -> Option<&str> {
+    token
+        .strip_prefix("linker=")
+        .or_else(|| token.strip_prefix("-Clinker="))
+}
+
+fn strip_fuse_ld_tokens(existing: &str) -> Vec<&str> {
+    let tokens: Vec<&str> = existing.split_whitespace().collect();
+    let mut kept = Vec::with_capacity(tokens.len());
+    let mut idx = 0usize;
+    while let Some(&token) = tokens.get(idx) {
+        if token == "-C"
+            && tokens
+                .get(idx.saturating_add(1))
+                .and_then(|next| next.strip_prefix("link-arg=-fuse-ld="))
+                .is_some()
+        {
+            idx = idx.saturating_add(2);
+            continue;
+        }
+        if fuse_ld_value(token).is_some() {
+            idx = idx.saturating_add(1);
+            continue;
+        }
+        kept.push(token);
+        idx = idx.saturating_add(1);
+    }
+    kept
+}
+
+fn merge_rustflags_value(existing: &str, extra: Option<&str>) -> Option<String> {
+    let Some(flag) = extra else {
+        return (!existing.trim().is_empty()).then(|| existing.to_owned());
+    };
+    let kept = strip_fuse_ld_tokens(existing);
+    if kept.is_empty() {
+        Some(flag.to_owned())
+    } else {
+        Some(format!("{} {flag}", kept.join(" ")))
+    }
+}
+
 pub fn merged_rustflags(extra: Option<&str>) -> Option<String> {
     let existing = env::var_os("RUSTFLAGS")
         .and_then(|val| val.into_string().ok())
         .unwrap_or_default();
-    let Some(flag) = extra else {
-        return (!existing.is_empty()).then_some(existing);
+    merge_rustflags_value(&existing, extra)
+}
+
+fn linker_name_from_flags(flags: Option<&str>) -> &'static str {
+    let Some(raw) = flags else {
+        return "default";
     };
-    if existing.contains("-fuse-ld=") || existing.contains("linker=") {
-        return Some(existing);
+    let tokens: Vec<&str> = raw.split_whitespace().collect();
+    let mut selected: Option<&str> = None;
+    let mut idx = 0usize;
+    while let Some(&token) = tokens.get(idx) {
+        if token == "-C" {
+            if let Some(&next) = tokens.get(idx.saturating_add(1)) {
+                if let Some(val) = fuse_ld_value(next).or_else(|| linker_value(next)) {
+                    selected = Some(val);
+                }
+                idx = idx.saturating_add(2);
+                continue;
+            }
+        } else if let Some(val) = fuse_ld_value(token).or_else(|| linker_value(token)) {
+            selected = Some(val);
+        }
+        idx = idx.saturating_add(1);
     }
-    if existing.trim().is_empty() {
-        Some(flag.to_owned())
-    } else {
-        Some(format!("{existing} {flag}"))
+    let Some(name) = selected.and_then(|val| Path::new(val).file_name()?.to_str()) else {
+        return "default";
+    };
+    match name {
+        "mold" => "mold",
+        "lld" | "ld.lld" => "lld",
+        _ => "default",
     }
+}
+
+pub fn reported_linker(extra: Option<&str>) -> &'static str {
+    let effective = merged_rustflags(extra);
+    linker_name_from_flags(effective.as_deref())
 }
 /// Constructs a `cargo` command honoring PATH (including any arena shim; never forces bypass flags)
 /// and keeping `RUSTC_WRAPPER=""` safe by default.
@@ -179,5 +254,24 @@ mod tests {
             assert!(detect_mold(LinkerMode::Mold).is_err());
         }
         Ok(())
+    }
+
+    #[test]
+    fn explicit_mold_overrides_existing_fuse_ld_and_reports_exact_linker() {
+        let override_lld = merge_rustflags_value("-C link-arg=-fuse-ld=lld", Some(MOLD_FLAG));
+        assert_eq!(override_lld.as_deref(), Some(MOLD_FLAG));
+        assert_eq!(linker_name_from_flags(override_lld.as_deref()), "mold");
+
+        let compact = merge_rustflags_value("-C debuginfo=1 -Clink-arg=-fuse-ld=lld", Some(MOLD_FLAG));
+        assert_eq!(compact.as_deref(), Some("-C debuginfo=1 -C link-arg=-fuse-ld=mold"));
+        assert_eq!(linker_name_from_flags(compact.as_deref()), "mold");
+
+        let cache_path = merge_rustflags_value("-L native=/tmp/mold-cache", None);
+        assert_eq!(cache_path.as_deref(), Some("-L native=/tmp/mold-cache"));
+        assert_eq!(linker_name_from_flags(cache_path.as_deref()), "default");
+
+        let inherited = merge_rustflags_value("-C link-arg=-fuse-ld=mold", None);
+        assert_eq!(linker_name_from_flags(inherited.as_deref()), "mold");
+        assert_eq!(linker_name_from_flags(Some("-C link-arg=-fuse-ld=lld")), "lld");
     }
 }

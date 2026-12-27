@@ -192,14 +192,7 @@ fn run(repo: &Path, opts: Options, git_head: String) -> Result<Value> {
     let mut value = serde_json::to_value(report)?;
     if let Some(obj) = value.as_object_mut() {
         obj.insert("inventory_version".into(), json!(inventory::INVENTORY_VERSION));
-        let effective_linker = if process::merged_rustflags(linker_flag)
-            .is_some_and(|flags| flags.contains("mold"))
-        {
-            "mold"
-        } else {
-            "default"
-        };
-        obj.insert("linker".into(), json!(effective_linker));
+        obj.insert("linker".into(), json!(process::reported_linker(linker_flag)));
         obj.insert("workers".into(), json!(jobs.total()));
         obj.insert("incremental".into(), json!(incremental));
         if let Ok(prep) = prepared {
