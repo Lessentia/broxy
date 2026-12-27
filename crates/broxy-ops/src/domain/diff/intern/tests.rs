@@ -181,3 +181,66 @@ fn histogram_precheck_cuts_off_50k_dense_before_hashmap() {
     }
     assert!(!histogram_exceeds_budget(&old_refs, &edges_refs, BUDGET));
 }
+
+#[test]
+fn full_line_histogram_catches_single_byte_edits_at_all_positions() -> Result<(), String> {
+    const BUDGET: usize = 2_048;
+    const LINES: usize = 3_000;
+
+    for len in [16usize, 90, 512, 2_048] {
+        let positions = [0, len / 4, len / 2, (3 * len) / 4, len - 2];
+        for pos in positions {
+            let mut old_lines = Vec::with_capacity(LINES);
+            let mut new_lines = Vec::with_capacity(LINES);
+            for i in 0..LINES {
+                let mut buf = vec![b'x'; len];
+                let tag = format!("{i:06}");
+                let tag_bytes = tag.as_bytes();
+                let tag_start = if pos < 8 { len - 8 } else { 0 };
+                if let Some(dst) = buf.get_mut(tag_start..tag_start + tag_bytes.len()) {
+                    dst.copy_from_slice(tag_bytes);
+                }
+                if let Some(last) = buf.last_mut() {
+                    *last = b'\n';
+                }
+                if let Some(slot) = buf.get_mut(pos) {
+                    *slot = b'A';
+                }
+                let old_s = String::from_utf8(buf.clone()).map_err(|e| e.to_string())?;
+                if let Some(slot) = buf.get_mut(pos) {
+                    *slot = b'B';
+                }
+                let new_s = String::from_utf8(buf).map_err(|e| e.to_string())?;
+                old_lines.push(old_s);
+                new_lines.push(new_s);
+            }
+            let old_refs: Vec<&str> = old_lines.iter().map(String::as_str).collect();
+            let new_refs: Vec<&str> = new_lines.iter().map(String::as_str).collect();
+            assert!(
+                histogram_l1_exceeds_budget(&old_refs, &new_refs, BUDGET),
+                "missed 1-byte columnar change at len={len}, pos={pos}"
+            );
+        }
+    }
+
+    // Exact 50k columnar workload (~90 B lines, middle column `005 status` -> `007 status`).
+    const COL_N: usize = 50_000;
+    let old_cols: Vec<String> = (0..COL_N)
+        .map(|i| {
+            format!(
+                "row={i:06} | col1=alpha_0000000000 | col2=005 status | col3=tail_0000000000000000000000\n"
+            )
+        })
+        .collect();
+    let new_cols: Vec<String> = (0..COL_N)
+        .map(|i| {
+            format!(
+                "row={i:06} | col1=alpha_0000000000 | col2=007 status | col3=tail_0000000000000000000000\n"
+            )
+        })
+        .collect();
+    let oc_refs: Vec<&str> = old_cols.iter().map(String::as_str).collect();
+    let nc_refs: Vec<&str> = new_cols.iter().map(String::as_str).collect();
+    assert!(histogram_l1_exceeds_budget(&oc_refs, &nc_refs, BUDGET));
+    Ok(())
+}

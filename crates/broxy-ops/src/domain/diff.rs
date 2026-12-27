@@ -9,10 +9,14 @@ use intern::InternPlan;
 /// Below this combined line count, skip interning and run Myers directly on `&str`.
 const SMALL_DIRECT_LIMIT: usize = 64;
 
-/// Even edit-distance cap probed directly on `&str` before paying for hash interning.
-/// Keeps small sparse edits (`edges`, `shift`, `repeat`, `lf`) allocation-free while
-/// performing at most ~30 string comparisons on dense mismatches.
+/// Even edit-distance cap probed directly on `&str` before the stack histogram so
+/// trivial sparse edits (`edges`, `shift`, `repeat`, `lf`) skip histogram hashing.
 const FAST_SPARSE_BUDGET: usize = 8;
+
+/// Even edit-distance cap solved directly on `&str` after the stack histogram rejects
+/// dense/columnar mismatches, avoiding `HashMap` interning on moderate sparse edits
+/// (`sparse20`, `sparse30`) while bounding worst-case misses to `<= 1,120`.
+const DIRECT_SPARSE_BUDGET: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DiffOutcome {
@@ -108,6 +112,15 @@ fn compute_edits(old: &[&str], new: &[&str]) -> Vec<Edit> {
     }
     if max_budget > FAST_SPARSE_BUDGET
         && myers::try_fast_sparse(old, new, FAST_SPARSE_BUDGET, &mut edits)
+    {
+        return edits;
+    }
+    if intern::histogram_l1_exceeds_budget(old, new, max_budget) {
+        myers::push_fallback(&mut edits, old.len(), new.len());
+        return edits;
+    }
+    if max_budget > DIRECT_SPARSE_BUDGET
+        && myers::try_fast_sparse(old, new, DIRECT_SPARSE_BUDGET, &mut edits)
     {
         return edits;
     }

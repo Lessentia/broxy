@@ -12,9 +12,10 @@
 //! Simultaneously, Pass 2 tracks `max_lcs = sum_s min(count_old(s), count_new(s))`,
 //! yielding an exact lower bound `D >= (n - max_lcs) + (m - max_lcs)`. Before
 //! allocating the `HashMap`, large inputs also run a zero-allocation stack
-//! histogram L1 pre-check over a deterministic bucket projection (`B = 1024` or
-//! `4096`), proving `D >= sum_b |c_old[b] - c_new[b]| > budget` with `0%` false
-//! positives so dense mismatches skip `HashMap` construction altogether.
+//! histogram L1 pre-check over a full-line deterministic bucket projection
+//! (`B = 1024` or `4096`), proving `D >= sum_b |c_old[b] - c_new[b]| > budget`
+//! with `0%` false positives so dense and columnar mismatches skip `HashMap`
+//! construction altogether.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -77,24 +78,28 @@ struct OldEntry {
 
 type LineTable<'a> = HashMap<&'a str, OldEntry>;
 
-/// Intern `old` and `new` into 4-byte IDs while enforcing the multiset lower bound.
-pub(super) fn intern_lines(old: &[&str], new: &[&str], budget: usize) -> InternPlan {
+/// Zero-allocation stack histogram L1 lower bound (`0%` false positives) for
+/// large inputs (`old.len() + new.len() >= HISTOGRAM_MIN_LINES`).
+///
+/// For any deterministic map `f: &str -> 0..N`, equal lines land in the same
+/// bucket, so `LCS(old, new) <= sum_b min(c_old[b], c_new[b])` and therefore
+/// `D(old, new) = |old| + |new| - 2 * LCS >= sum_b |c_old[b] - c_new[b]|`.
+pub(super) fn histogram_l1_exceeds_budget(old: &[&str], new: &[&str], budget: usize) -> bool {
     let total = old.len().saturating_add(new.len());
-    if total >= HISTOGRAM_MIN_LINES && total > budget && histogram_exceeds_budget(old, new, budget)
-    {
-        return InternPlan::ExceedsBudget;
+    if total < HISTOGRAM_MIN_LINES || total <= budget {
+        return false;
     }
+    histogram_exceeds_budget(old, new, budget)
+}
+
+/// Intern `old` and `new` into 4-byte IDs while enforcing the exact multiset lower bound.
+pub(super) fn intern_lines(old: &[&str], new: &[&str], budget: usize) -> InternPlan {
     let Some((mut table, old_ids)) = index_old(old) else {
         return InternPlan::IdSpaceExhausted;
     };
     map_new(old.len(), new, budget, &mut table, old_ids)
 }
 
-/// Zero-allocation stack histogram L1 lower bound (`0%` false positives).
-///
-/// For any deterministic map `f: &str -> 0..N`, equal lines land in the same
-/// bucket, so `LCS(old, new) <= sum_b min(c_old[b], c_new[b])` and therefore
-/// `D(old, new) = |old| + |new| - 2 * LCS >= sum_b |c_old[b] - c_new[b]|`.
 fn histogram_exceeds_budget(old: &[&str], new: &[&str], budget: usize) -> bool {
     let total = old.len().saturating_add(new.len());
     if total <= budget {
@@ -136,33 +141,27 @@ fn histogram_l1_exceeds<const N: usize>(old: &[&str], new: &[&str], budget: usiz
     false
 }
 
+/// Full-line 2-lane `u64` hash over 100% of `line` bytes (`as_chunks::<8>()` + tail).
 #[inline]
 fn line_bucket(line: &str, mask: usize) -> usize {
     let bytes = line.as_bytes();
-    let mut h = fold_short(&bytes.len().to_le_bytes()).wrapping_add(MIX_K1);
-    if let Some(max_off) = bytes.len().checked_sub(8) {
-        let mid_off = if bytes.len() <= 32 {
-            max_off.min(16)
-        } else {
-            max_off / 2
-        };
-        h = (h ^ load_u64_le(bytes, 0)).wrapping_mul(MIX_K2);
-        h = (h ^ load_u64_le(bytes, max_off.min(8))).wrapping_mul(MIX_K3);
-        h = (h ^ load_u64_le(bytes, mid_off)).wrapping_mul(MIX_K1);
-        h ^= load_u64_le(bytes, max_off);
-    } else {
-        h ^= fold_short(bytes);
+    let (chunks, rem) = bytes.as_chunks::<8>();
+    let (pairs, odd_chunk) = chunks.as_chunks::<2>();
+    let mut h0 = fold_short(&bytes.len().to_le_bytes()).wrapping_add(MIX_K1);
+    let mut h1 = MIX_K3;
+    for [c0, c1] in pairs {
+        h0 = (h0 ^ u64::from_le_bytes(*c0)).wrapping_mul(MIX_K2);
+        h1 = (h1 ^ u64::from_le_bytes(*c1)).wrapping_mul(MIX_K3);
     }
-    let [b0, b1, ..] = mix64(h).to_le_bytes();
+    for chunk in odd_chunk {
+        h0 = (h0 ^ u64::from_le_bytes(*chunk)).wrapping_mul(MIX_K2);
+    }
+    if !rem.is_empty() {
+        h1 = (h1 ^ fold_short(rem)).wrapping_mul(MIX_K1);
+    }
+    let mixed = mix64(h0 ^ h1.rotate_left(29));
+    let [b0, b1, ..] = mixed.to_le_bytes();
     usize::from(u16::from_le_bytes([b0, b1])) & mask
-}
-
-#[inline]
-fn load_u64_le(bytes: &[u8], start: usize) -> u64 {
-    match bytes.get(start..).and_then(|tail| tail.first_chunk::<8>()) {
-        Some(chunk) => u64::from_le_bytes(*chunk),
-        None => 0,
-    }
 }
 
 #[inline]

@@ -824,3 +824,104 @@ fn histogram_precheck_preserves_long_line_and_partial_dense_parity() -> Result<(
     );
     Ok(())
 }
+
+#[test]
+fn sparse20_sparse30_columns_and_long_prefix_preserve_exact_parity() -> Result<(), String> {
+    const N: usize = 50_000;
+
+    // 1. 50000_sparse20 (D = 40) and 50000_sparse30 (D = 60): minimal compact patches
+    // solved directly via Stage 3 without HashMap interning.
+    for edits in [20usize, 30] {
+        let mut old = String::with_capacity(N * 52);
+        let mut new = String::with_capacity(N * 52);
+        let step = (N - 1) / (edits - 1);
+        let mut targets = Vec::with_capacity(edits);
+        for k in 0..edits {
+            targets.push(if k + 1 == edits { N - 1 } else { k * step });
+        }
+        let mut next_target = 0usize;
+        for idx in 0..N {
+            let base = format!("line {idx:06} payload steady state record alpha\n");
+            old.push_str(&base);
+            if targets.get(next_target) == Some(&idx) {
+                new.push_str(&format!("line {idx:06} payload EDITED state record bravo\n"));
+                next_target += 1;
+            } else {
+                new.push_str(&base);
+            }
+        }
+        let patch = unified_diff(&old, &new, "A", "B");
+        assert_eq!((patch.removed_lines, patch.added_lines), (edits, edits));
+        assert!(patch.unified.len() < 8_192);
+        assert_eq!(apply_unified_patch(&old, &patch.unified)?, new);
+    }
+
+    // 2. 50000_columns (~90 B lines, only middle field `005 status` -> `007 status` changed):
+    // full-line histogram rejects before HashMap with exact whole-range fallback round-trip.
+    let mut old_cols = String::with_capacity(N * 92);
+    let mut new_cols = String::with_capacity(N * 92);
+    for idx in 0..N {
+        old_cols.push_str(&format!(
+            "row={idx:06} | col1=alpha_0000000000 | col2=005 status | col3=tail_0000000000000000000000\n"
+        ));
+        new_cols.push_str(&format!(
+            "row={idx:06} | col1=alpha_0000000000 | col2=007 status | col3=tail_0000000000000000000000\n"
+        ));
+    }
+    let col_patch = unified_diff(&old_cols, &new_cols, "A", "B");
+    assert_eq!((col_patch.removed_lines, col_patch.added_lines), (N, N));
+    assert_eq!(apply_unified_patch(&old_cols, &col_patch.unified)?, new_cols);
+
+    // 3. Long 200 B lines sharing a 180 B prefix across DIRECT_SPARSE_BUDGET boundary
+    // (32 edits => D = 64 in Stage 3; 33 edits => D = 66 in Stage 4 interned Myers).
+    let shared_prefix = "x".repeat(180);
+    for edits in [32usize, 33] {
+        const M: usize = 5_000;
+        let mut old = String::with_capacity(M * 202);
+        let mut new = String::with_capacity(M * 202);
+        let step = (M - 1) / (edits - 1);
+        let mut targets = Vec::with_capacity(edits);
+        for k in 0..edits {
+            targets.push(if k + 1 == edits { M - 1 } else { k * step });
+        }
+        let mut next_target = 0usize;
+        for idx in 0..M {
+            let base = format!("{shared_prefix}-{idx:06}-tail-alpha\n");
+            old.push_str(&base);
+            if targets.get(next_target) == Some(&idx) {
+                new.push_str(&format!("{shared_prefix}-{idx:06}-tail-bravo\n"));
+                next_target += 1;
+            } else {
+                new.push_str(&base);
+            }
+        }
+        let patch = unified_diff(&old, &new, "A", "B");
+        assert_eq!((patch.removed_lines, patch.added_lines), (edits, edits));
+        assert_eq!(apply_unified_patch(&old, &patch.unified)?, new);
+    }
+
+    // 4. Stage 4 (D = 101 > DIRECT_SPARSE_BUDGET = 64) surplus-repeat regression guard:
+    // verifies `remaining == 0` still maps later occurrences of `"target\n"` to `Some(id)`.
+    let mut old_s4 = String::new();
+    let mut new_s4 = String::new();
+    for idx in 0..30 {
+        old_s4.push_str(&format!("old-pre-{idx}\n"));
+        new_s4.push_str(&format!("new-pre-{idx}\n"));
+    }
+    new_s4.push_str("target\n");
+    for idx in 0..40 {
+        let mid = format!("mid-{idx}\n");
+        old_s4.push_str(&mid);
+        new_s4.push_str(&mid);
+    }
+    old_s4.push_str("target\n");
+    new_s4.push_str("target\n");
+    for idx in 0..20 {
+        old_s4.push_str(&format!("old-post-{idx}\n"));
+        new_s4.push_str(&format!("new-post-{idx}\n"));
+    }
+    let s4_patch = unified_diff(&old_s4, &new_s4, "A", "B");
+    assert_eq!((s4_patch.removed_lines, s4_patch.added_lines), (50, 51));
+    assert_eq!(apply_unified_patch(&old_s4, &s4_patch.unified)?, new_s4);
+    Ok(())
+}
