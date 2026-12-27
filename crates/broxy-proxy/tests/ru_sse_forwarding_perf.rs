@@ -2,10 +2,11 @@
 //! for batched RU SSE forwarding in `broxy-proxy`.
 
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
+use std::path::PathBuf;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -386,7 +387,7 @@ fn ru_sse_flushes_first_event_immediately_without_buffering_across_reads() -> Te
         c1.flush().map_err(|e| e.to_string())?;
         drop(c1);
 
-        // Stream 2: first event WITHOUT @ (zero-RPC fast path), still must flush immediately.
+        // Stream 2: a clean event must also flush immediately.
         let (mut c2, _) = upstream.accept().map_err(|e| e.to_string())?;
         let _ = read_http_request(&mut c2).map_err(|e| e.to_string())?;
         c2.write_all(
@@ -675,6 +676,36 @@ fn ru_sse_mid_line_eof_premature_close_and_connection_state_reset() -> TestResul
     Ok(())
 }
 
+struct Gate2Dir(PathBuf);
+
+impl Gate2Dir {
+    fn create() -> io::Result<Self> {
+        let base = std::env::temp_dir();
+        let pid = std::process::id();
+        // Keep the Unix socket path short even under a long TMPDIR.
+        for suffix in 0..1024 {
+            let path = base.join(format!("b{pid:x}-{suffix:x}"));
+            match fs::DirBuilder::new().mode(0o700).create(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(err) => return Err(err),
+            }
+        }
+        Err(io::ErrorKind::AlreadyExists.into())
+    }
+
+    fn socket(&self) -> PathBuf {
+        self.0.join("g")
+    }
+}
+
+impl Drop for Gate2Dir {
+    fn drop(&mut self) {
+        let _socket = fs::remove_file(self.socket());
+        let _dir = fs::remove_dir(&self.0);
+    }
+}
+
 #[test]
 fn ru_sse_live_saturated_queue_fails_closed_across_clean_alias_eof_and_invalid_utf8() -> TestResult
 {
@@ -712,12 +743,8 @@ fn ru_sse_live_saturated_queue_fails_closed_across_clean_alias_eof_and_invalid_u
         ("invalid_utf8_tail", b"data: \xff\xfehello @O1", "hello"),
     ];
 
-    let dir = std::env::temp_dir().join(format!("b{:x}", std::process::id()));
-    if dir.exists() {
-        fs::remove_dir_all(&dir)?;
-    }
-    fs::create_dir_all(&dir)?;
-    let sock = dir.join("g");
+    let dir = Gate2Dir::create()?;
+    let sock = dir.socket();
     let gate2_listener = UnixListener::bind(&sock)?;
     fs::set_permissions(&sock, fs::Permissions::from_mode(0o600))?;
 
@@ -837,6 +864,10 @@ fn ru_sse_live_saturated_queue_fails_closed_across_clean_alias_eof_and_invalid_u
         ru_client.decode_inbound_text(Vec::new()),
         Err(ProxyError::ServiceUnavailable(_))
     ));
+    assert!(matches!(
+        ru_client.decode_inbound_text(b"@O1".to_vec()),
+        Err(ProxyError::ServiceUnavailable(_))
+    ));
 
     for (name, _, marker) in cases {
         let raw = send_raw_bytes(proxy.local_addr(), get_sse)?;
@@ -881,6 +912,5 @@ fn ru_sse_live_saturated_queue_fails_closed_across_clean_alias_eof_and_invalid_u
     proxy.shutdown();
     daemon.shutdown();
     srv.join().map_err(|_| "upstream panicked")??;
-    let _ = fs::remove_dir_all(&dir);
     Ok(())
 }

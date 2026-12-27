@@ -1,5 +1,12 @@
 use super::{GUARD_QUEUE_CAPACITY, RuGuardClient, RuGuardCmd, mpsc};
 impl RuGuardClient {
+    /// Replace only this client so a test can reuse its existing proxy context.
+    pub(in crate::shell) fn replace_with_saturated_queue(&mut self) -> SaturatedGuardHold {
+        let (client, hold) = Self::saturated_for_test();
+        *self = client;
+        hold
+    }
+
     pub(in crate::shell) fn saturated_for_test() -> (Self, SaturatedGuardHold) {
         let (tx, rx) = mpsc::sync_channel::<RuGuardCmd>(GUARD_QUEUE_CAPACITY);
         for _ in 0..GUARD_QUEUE_CAPACITY {
