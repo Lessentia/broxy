@@ -1137,11 +1137,32 @@ fn grep_page_full_raw_slice_parity_against_40d33fc_oracle() -> Result {
         "",
     ];
 
-    let doc_configs: &[(&[(usize, usize)], bool, usize)] = &[
-        (&[], false, 0),
-        (&[], true, 1),
-        (&[(4, 10), (8, 25)], true, 3),
-        (&[(1, 5), (5, 15)], false, 0),
+    struct DocConfig {
+        jumps: &'static [(usize, usize)],
+        truncated: bool,
+        omitted: usize,
+    }
+    let doc_configs = [
+        DocConfig {
+            jumps: &[],
+            truncated: false,
+            omitted: 0,
+        },
+        DocConfig {
+            jumps: &[],
+            truncated: true,
+            omitted: 1,
+        },
+        DocConfig {
+            jumps: &[(4, 10), (8, 25)],
+            truncated: true,
+            omitted: 3,
+        },
+        DocConfig {
+            jumps: &[(1, 5), (5, 15)],
+            truncated: false,
+            omitted: 0,
+        },
     ];
 
     let tight_budget = ViewFormat::Numbered(ByteBudget::try_from(24)?);
@@ -1149,7 +1170,8 @@ fn grep_page_full_raw_slice_parity_against_40d33fc_oracle() -> Result {
     let all_formats = [ViewFormat::Raw, tight_budget, wide_budget];
     let compact_formats = [tight_budget, wide_budget];
 
-    for &(jumps, truncated, omitted) in doc_configs {
+    for cfg in &doc_configs {
+        let (jumps, truncated, omitted) = (cfg.jumps, cfg.truncated, cfg.omitted);
         let mut store = store_with_meta(text, jumps.to_vec(), truncated, omitted)?;
         let doc = OracleDoc {
             cleaned: text,
