@@ -21,7 +21,10 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const CLEAN_SHA256: &str = "d7b9209a1725087d5e3840ef0b4004638f587bfa0c978e54dc10316e22b40046";
 
-fn start_ru_proxy(upstream_addr: SocketAddr, daemon: &SessionDaemon) -> Result<ProxyServer, broxy_proxy::ProxyError> {
+fn start_ru_proxy(
+    upstream_addr: SocketAddr,
+    daemon: &SessionDaemon,
+) -> Result<ProxyServer, broxy_proxy::ProxyError> {
     ProxyServer::bind_with_options(
         ProxyConfig {
             listen_addr: "127.0.0.1:0".into(),
@@ -100,7 +103,10 @@ fn decode_http_response_body(raw: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::
         "expected 200 OK, got: {head}"
     );
     let body = &raw[split + 4..];
-    if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+    if head
+        .to_ascii_lowercase()
+        .contains("transfer-encoding: chunked")
+    {
         let mut decoder = ChunkedDecoder::new(16 * 1024 * 1024);
         decoder.push(body)?;
         let mut out = Vec::new();
@@ -125,7 +131,11 @@ fn send_raw_bytes(addr: SocketAddr, wire: &str) -> std::io::Result<Vec<u8>> {
     Ok(out)
 }
 
-fn write_sse_in_chunks(conn: &mut TcpStream, body: &[u8], chunk_size: Option<usize>) -> std::io::Result<()> {
+fn write_sse_in_chunks(
+    conn: &mut TcpStream,
+    body: &[u8],
+    chunk_size: Option<usize>,
+) -> std::io::Result<()> {
     let head = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
@@ -151,6 +161,7 @@ fn ru_sse_1000_events_byte_identical_across_batch_and_small_chunk_splits() -> Te
     let ping_req = r#"{"model":"gpt-5","messages":[{"role":"user","content":"status 60.01"}]}"#;
     let verbatim_handle = RefHandle::build(RefKind::Pii, "deadbeef", b"Sokolov")?;
     let verbatim_token = format!("[Сотрудник:{}]", verbatim_handle.as_str());
+    let attached_email = format!("email {}@P1.example", "user");
 
     let mut sse_body = Vec::with_capacity(140_000);
     for idx in 0..1000u32 {
@@ -176,7 +187,7 @@ fn ru_sse_1000_events_byte_identical_across_batch_and_small_chunk_splits() -> Te
                 sse_body.extend_from_slice(b":keepalive\n");
                 sse_body.extend_from_slice(
                     format!(
-                        "data: {{\"id\":\"c1\",\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"#{idx} lit @@O1 email user@P1.example\"}}}}]}}\n\n"
+                        "data: {{\"id\":\"c1\",\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"#{idx} lit @@O1 {attached_email}\"}}}}]}}\n\n"
                     )
                     .as_bytes(),
                 );
@@ -276,13 +287,34 @@ fn ru_sse_1000_events_byte_identical_across_batch_and_small_chunk_splits() -> Te
         );
     }
     let text = std::str::from_utf8(baseline)?;
-    assert!(text.contains("{{ref:org_"), "expected decoded @O1 canonical org handle");
-    assert!(text.contains("[Сотрудник:{{ref:pii_"), "expected decoded @P1 canonical employee token");
-    assert!(text.contains(CLEAN_SHA256), "expected clean @H1 rehydrated to SHA-256");
-    assert!(text.contains("lit @O1"), "expected @@O1 unescaped to literal @O1");
-    assert!(text.contains("email user@P1.example"), "email-attached @P1 must not expand");
-    assert!(text.contains(&verbatim_token), "verbatim canonical token preserved");
-    assert!(text.contains("data: [DONE]"), "terminal [DONE] frame preserved");
+    assert!(
+        text.contains("{{ref:org_"),
+        "expected decoded @O1 canonical org handle"
+    );
+    assert!(
+        text.contains("[Сотрудник:{{ref:pii_"),
+        "expected decoded @P1 canonical employee token"
+    );
+    assert!(
+        text.contains(CLEAN_SHA256),
+        "expected clean @H1 rehydrated to SHA-256"
+    );
+    assert!(
+        text.contains("lit @O1"),
+        "expected @@O1 unescaped to literal @O1"
+    );
+    assert!(
+        text.contains(&attached_email),
+        "email-attached @P1 must not expand"
+    );
+    assert!(
+        text.contains(&verbatim_token),
+        "verbatim canonical token preserved"
+    );
+    assert!(
+        text.contains("data: [DONE]"),
+        "terminal [DONE] frame preserved"
+    );
 
     let mut mixed_outputs = Vec::new();
     for _ in mixed_modes {
@@ -296,8 +328,14 @@ fn ru_sse_1000_events_byte_identical_across_batch_and_small_chunk_splits() -> Te
         );
     }
     let mixed_text = String::from_utf8_lossy(&mixed_outputs[0]);
-    assert!(mixed_text.contains("{{ref:org_"), "valid line before invalid UTF-8 must still decode @O1");
-    assert!(mixed_text.contains(CLEAN_SHA256), "valid line after invalid UTF-8 must still decode @H1");
+    assert!(
+        mixed_text.contains("{{ref:org_"),
+        "valid line before invalid UTF-8 must still decode @O1"
+    );
+    assert!(
+        mixed_text.contains(CLEAN_SHA256),
+        "valid line after invalid UTF-8 must still decode @H1"
+    );
 
     proxy.shutdown();
     daemon.shutdown();
@@ -340,7 +378,8 @@ fn ru_sse_flushes_first_event_immediately_without_buffering_across_reads() -> Te
         .map_err(|e| e.to_string())?;
         c1.flush().map_err(|e| e.to_string())?;
         let _ = release_rx_1.recv_timeout(Duration::from_secs(5));
-        c1.write_all(b"data: [DONE]\n\n").map_err(|e| e.to_string())?;
+        c1.write_all(b"data: [DONE]\n\n")
+            .map_err(|e| e.to_string())?;
         c1.flush().map_err(|e| e.to_string())?;
         drop(c1);
 
@@ -357,7 +396,8 @@ fn ru_sse_flushes_first_event_immediately_without_buffering_across_reads() -> Te
         .map_err(|e| e.to_string())?;
         c2.flush().map_err(|e| e.to_string())?;
         let _ = release_rx_2.recv_timeout(Duration::from_secs(5));
-        c2.write_all(b"data: [DONE]\n\n").map_err(|e| e.to_string())?;
+        c2.write_all(b"data: [DONE]\n\n")
+            .map_err(|e| e.to_string())?;
         c2.flush().map_err(|e| e.to_string())?;
         drop(c2);
         Ok(())
@@ -496,6 +536,134 @@ fn ru_sse_mid_stream_burn_fails_closed_for_subsequent_aliases_and_handles() -> T
     assert!(
         !post_segment.contains("{{ref:org_") && !post_segment.contains(CLEAN_SHA256),
         "post-burn stream leaked pre-burn alias or rehydrated hash: {post_segment}"
+    );
+
+    proxy.shutdown();
+    daemon.shutdown();
+    srv.join().map_err(|_| "upstream panicked")??;
+    Ok(())
+}
+
+#[test]
+fn ru_sse_mid_line_eof_premature_close_and_connection_state_reset() -> TestResult {
+    let seed_req = format!(
+        r#"{{"model":"gpt-5","messages":[{{"role":"user","content":"ИНН 7707083893 {CLEAN_SHA256}"}}]}}"#
+    );
+    let ping_req = r#"{"model":"gpt-5","messages":[{"role":"user","content":"status 60.01"}]}"#;
+
+    let upstream = TcpListener::bind("127.0.0.1:0")?;
+    let upstream_addr = upstream.local_addr()?;
+    let srv = thread::spawn(move || -> Result<(), String> {
+        // 1. Seed @O1 and @H1.
+        let (mut c, _) = upstream.accept().map_err(|e| e.to_string())?;
+        let _ = read_http_request(&mut c).map_err(|e| e.to_string())?;
+        let ok = r#"{"choices":[{"message":{"content":"ok"}}]}"#;
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ok}",
+            ok.len()
+        );
+        c.write_all(reply.as_bytes()).map_err(|e| e.to_string())?;
+        drop(c);
+
+        // 2. UntilEof closing mid-line without trailing `\n`: trailing line must still decode & flush.
+        let (mut c_eof, _) = upstream.accept().map_err(|e| e.to_string())?;
+        let _ = read_http_request(&mut c_eof).map_err(|e| e.to_string())?;
+        c_eof
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+            )
+            .map_err(|e| e.to_string())?;
+        c_eof
+            .write_all(
+                b"data: {\"id\":\"e1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"first @O1\"}}]}\n\ndata: {\"id\":\"e2\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"tail-no-nl @H1\"}}]}",
+            )
+            .map_err(|e| e.to_string())?;
+        c_eof.flush().map_err(|e| e.to_string())?;
+        drop(c_eof);
+
+        // 3. Chunked stream truncated mid-line before terminal `0\r\n\r\n`: must abort cleanly without hanging.
+        let (mut c_cut, _) = upstream.accept().map_err(|e| e.to_string())?;
+        let _ = read_http_request(&mut c_cut).map_err(|e| e.to_string())?;
+        let partial =
+            b"data: {\"id\":\"cut\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"half @O";
+        let cut_wire = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n",
+            partial.len()
+        );
+        c_cut
+            .write_all(cut_wire.as_bytes())
+            .map_err(|e| e.to_string())?;
+        c_cut.write_all(partial).map_err(|e| e.to_string())?;
+        c_cut.write_all(b"\r\n").map_err(|e| e.to_string())?;
+        c_cut.flush().map_err(|e| e.to_string())?;
+        drop(c_cut);
+
+        // 4. Fresh connection on the same proxy: buffers/state must be completely reset.
+        let (mut c_fresh, _) = upstream.accept().map_err(|e| e.to_string())?;
+        let _ = read_http_request(&mut c_fresh).map_err(|e| e.to_string())?;
+        c_fresh
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+            )
+            .map_err(|e| e.to_string())?;
+        c_fresh
+            .write_all(
+                b"data: {\"id\":\"fresh\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"clean @O1 @H1\"}}]}\n\ndata: [DONE]\n\n",
+            )
+            .map_err(|e| e.to_string())?;
+        c_fresh.flush().map_err(|e| e.to_string())?;
+        drop(c_fresh);
+        Ok(())
+    });
+
+    let daemon = SessionDaemon::spawn(
+        VaultConfig::default(),
+        ScanPolicy::default(),
+        AntiSpinConfig::default(),
+    )?;
+    let proxy = start_ru_proxy(upstream_addr, &daemon)?;
+
+    let seed_resp = send_raw_bytes(proxy.local_addr(), &post_json_request(&seed_req))?;
+    assert!(String::from_utf8_lossy(&seed_resp).starts_with("HTTP/1.1 200 OK"));
+
+    // Mid-line EOF without trailing `\n` delivers both Event 1 and decoded Event 2 cleanly.
+    let eof_raw = send_raw_bytes(proxy.local_addr(), &post_json_request(ping_req))?;
+    let eof_body = String::from_utf8(decode_http_response_body(&eof_raw)?)?;
+    assert!(
+        eof_body.contains("first ") && eof_body.contains("{{ref:org_"),
+        "missing first event before mid-line EOF: {eof_body}"
+    );
+    assert!(
+        eof_body.contains("tail-no-nl ") && eof_body.contains(CLEAN_SHA256),
+        "trailing incomplete SSE line was lost or not decoded on EOF: {eof_body}"
+    );
+
+    // Premature chunked close mid-line aborts without emitting terminal `0\r\n\r\n`.
+    let cut_raw = send_raw_bytes(proxy.local_addr(), &post_json_request(ping_req))?;
+    let cut_wire = String::from_utf8_lossy(&cut_raw);
+    assert!(cut_wire.starts_with("HTTP/1.1 200 OK"), "{cut_wire}");
+    assert!(
+        decode_http_response_body(&cut_raw).is_err(),
+        "truncated chunked SSE stream must not emit a valid terminal chunk: {cut_wire}"
+    );
+    assert!(
+        !cut_wire.contains("\"cut\""),
+        "incomplete SSE line must not be emitted on premature disconnect: {cut_wire}"
+    );
+
+    // Subsequent SSE connection starts with clean state (no leftover bytes from prior disconnect).
+    let fresh_raw = send_raw_bytes(proxy.local_addr(), &post_json_request(ping_req))?;
+    let fresh_body = String::from_utf8(decode_http_response_body(&fresh_raw)?)?;
+    assert!(
+        fresh_body.contains("clean ")
+            && fresh_body.contains("{{ref:org_")
+            && fresh_body.contains(CLEAN_SHA256)
+            && fresh_body.contains("data: [DONE]"),
+        "fresh connection after disconnect failed: {fresh_body}"
+    );
+    assert!(
+        !fresh_body.contains("\"cut\"") && !fresh_body.contains("tail-no-nl"),
+        "stale state leaked across connections: {fresh_body}"
     );
 
     proxy.shutdown();
