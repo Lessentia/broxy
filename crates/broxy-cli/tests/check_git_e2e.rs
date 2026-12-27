@@ -484,12 +484,16 @@ fn review_regressions_oversized_vault_sibling_env_explicit_auth_and_space_and_pa
     assert!(!commit_a.status.success(), "commit -a bypassed pre-exec leak check");
 }
 
-fn png_payload(size: usize) -> Vec<u8> {
+fn png_payload_with(size: usize, fill: u8) -> Vec<u8> {
     let mut buf = vec![0x89u8, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d];
     if size > buf.len() {
-        buf.resize(size, 0x5au8);
+        buf.resize(size, fill);
     }
     buf
+}
+
+fn png_payload(size: usize) -> Vec<u8> {
+    png_payload_with(size, 0x5au8)
 }
 
 fn broxy_isolated(repo: &Path) -> Command {
@@ -688,10 +692,12 @@ fn batch_staged_binary_inspection_edge_cases_delete_cyrillic_newline_empty_and_w
     );
     assert!(git(&repo, &["commit", "-q", "-m", "baseline"]).status.success());
 
-    // 1. Staged deletion of a binary + empty 0-byte binary-flagged file + normal PNG.
+    // 1. Staged deletion of a binary + empty 0-byte binary-flagged file + unrelated fresh PNG.
+    //    Use a distinct payload/size so Git >= 2.56 (diff.renames=true) records A + D rather than R050.
+    assert!(git(&repo, &["config", "diff.renames", "true"]).status.success());
     assert!(git(&repo, &["rm", "-q", "to_delete.png"]).status.success());
     fs::write(repo.join("empty.dat"), b"").expect("write empty.dat");
-    fs::write(repo.join("fresh.png"), png_payload(1024)).expect("write fresh.png");
+    fs::write(repo.join("fresh.png"), png_payload_with(4096, b'Y')).expect("write fresh.png");
     assert!(git(&repo, &["add", "empty.dat", "fresh.png"]).status.success());
     let edge_clean = broxy_isolated(&repo)
         .args(["check", "--staged", "--json"])
@@ -706,6 +712,27 @@ fn batch_staged_binary_inspection_edge_cases_delete_cyrillic_newline_empty_and_w
     assert_eq!(json_edge["status"], "clean");
     // to_delete.png (missing -> genuine) + fresh.png (genuine) = 2; empty.dat (0 bytes -> scanned text, 0 findings).
     assert_eq!(json_edge["skipped_binaries"], 2);
+
+    // 1b. True staged binary rename (R100 under diff.renames=true) reports skipped_binaries == 1.
+    assert!(git(&repo, &["reset", "-q", "HEAD"]).status.success());
+    assert!(git(&repo, &["checkout", "-q", "--", "to_delete.png"]).status.success());
+    assert!(git(&repo, &["mv", "to_delete.png", "renamed_binary.png"]).status.success());
+    let rename_clean = broxy_isolated(&repo)
+        .args(["check", "--staged", "--json"])
+        .output()
+        .expect("check renamed binary");
+    assert!(
+        rename_clean.status.success(),
+        "renamed binary failed: {}",
+        String::from_utf8_lossy(&rename_clean.stderr)
+    );
+    let json_rename: serde_json::Value =
+        serde_json::from_slice(&rename_clean.stdout).expect("json rename");
+    assert_eq!(json_rename["status"], "clean");
+    assert_eq!(json_rename["skipped_binaries"], 1);
+    assert!(git(&repo, &["reset", "-q", "HEAD"]).status.success());
+    assert!(git(&repo, &["checkout", "-q", "--", "to_delete.png"]).status.success());
+    let _removed = fs::remove_file(repo.join("renamed_binary.png"));
 
     // 2. Spaces and Cyrillic filenames (genuine binary + disguised secret).
     assert!(git(&repo, &["reset", "-q", "HEAD"]).status.success());
