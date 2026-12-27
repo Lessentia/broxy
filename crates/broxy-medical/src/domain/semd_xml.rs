@@ -160,7 +160,10 @@ fn find_matching_close(input: &str, after_open: usize, qname: &str) -> Option<us
             && input.get(idx + 2..).is_some_and(|s| s.starts_with(qname))
         {
             let after = idx + 2 + qname.len();
-            if matches!(bytes.get(after).copied(), Some(b'>' | b' ' | b'\t' | b'\n' | b'\r')) {
+            if matches!(
+                bytes.get(after).copied(),
+                Some(b'>' | b' ' | b'\t' | b'\n' | b'\r')
+            ) {
                 let gt = input.get(after..)?.find('>')?;
                 depth -= 1;
                 pos = after + gt + 1;
@@ -200,40 +203,90 @@ fn push_shifted_value_attr(out: &mut String, tag: &str, anchor: TimelineAnchor) 
     0
 }
 
+struct XmlAttrSpan {
+    name_start: usize,
+    name_end: usize,
+    val_start: usize,
+    val_end: usize,
+    next_pos: usize,
+}
+
 fn find_shifted_value_span(
     tag: &str,
     anchor: TimelineAnchor,
 ) -> Option<(usize, usize, RelativeDay)> {
     let bytes = tag.as_bytes();
-    let mut cursor = 0usize;
-    while let Some(rel) = tag.get(cursor..).and_then(|s| s.find("value=")) {
-        let attr_start = cursor + rel;
-        let prev_ok = attr_start > 0
-            && matches!(
-                bytes.get(attr_start - 1).copied(),
-                Some(b' ' | b'\t' | b'\n' | b'\r')
-            );
-        let quote_pos = attr_start + "value=".len();
-        if prev_ok
-            && let Some(quote_byte) = bytes.get(quote_pos).copied()
-            && matches!(quote_byte, b'"' | b'\'')
+    if bytes.first() != Some(&b'<') {
+        return None;
+    }
+    let mut pos = parse_xml_name_end(bytes, 1)?;
+    while let Some(attr) = parse_next_xml_attr(tag, bytes, pos) {
+        if tag.get(attr.name_start..attr.name_end) == Some("value")
+            && let Some(raw_val) = tag.get(attr.val_start..attr.val_end)
+            && let Ok(date) = parse_any_date(raw_val)
+            && let Ok(rel_day) = anchor.shift(date)
         {
-            let val_start = quote_pos + 1;
-            let rest = tag.get(val_start..)?;
-            let quote_char = if quote_byte == b'"' { '"' } else { '\'' };
-            let end_rel = rest.find(quote_char)?;
-            let raw_val = rest.get(..end_rel)?;
-            if let Ok(date) = parse_any_date(raw_val)
-                && let Ok(rel_day) = anchor.shift(date)
-            {
-                return Some((val_start, val_start + end_rel, rel_day));
-            }
-            cursor = val_start + end_rel + 1;
-            continue;
+            return Some((attr.val_start, attr.val_end, rel_day));
         }
-        cursor = quote_pos;
+        pos = attr.next_pos;
     }
     None
+}
+
+fn parse_next_xml_attr(tag: &str, bytes: &[u8], from: usize) -> Option<XmlAttrSpan> {
+    let name_start = skip_xml_ws(bytes, from);
+    if name_start == from {
+        return None;
+    }
+    if matches!(bytes.get(name_start).copied(), None | Some(b'>' | b'/')) {
+        return None;
+    }
+    let name_end = parse_xml_name_end(bytes, name_start)?;
+    let eq_pos = skip_xml_ws(bytes, name_end);
+    if bytes.get(eq_pos) != Some(&b'=') {
+        return None;
+    }
+    let quote_pos = skip_xml_ws(bytes, eq_pos + 1);
+    let quote_byte = bytes.get(quote_pos).copied()?;
+    let quote_char = if quote_byte == b'"' {
+        '"'
+    } else if quote_byte == b'\'' {
+        '\''
+    } else {
+        return None;
+    };
+    let val_start = quote_pos + 1;
+    let end_rel = tag.get(val_start..)?.find(quote_char)?;
+    let val_end = val_start + end_rel;
+    Some(XmlAttrSpan {
+        name_start,
+        name_end,
+        val_start,
+        val_end,
+        next_pos: val_end + 1,
+    })
+}
+
+fn parse_xml_name_end(bytes: &[u8], start: usize) -> Option<usize> {
+    if !bytes.get(start).copied().is_some_and(is_xml_name_start) {
+        return None;
+    }
+    let mut end = start + 1;
+    while bytes.get(end).copied().is_some_and(is_xml_name_char) {
+        end += 1;
+    }
+    Some(end)
+}
+
+fn skip_xml_ws(bytes: &[u8], mut pos: usize) -> usize {
+    while bytes.get(pos).copied().is_some_and(is_xml_ws) {
+        pos += 1;
+    }
+    pos
+}
+
+fn is_xml_ws(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\n' | b'\r')
 }
 
 fn is_xml_name_start(b: u8) -> bool {

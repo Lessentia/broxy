@@ -1,7 +1,5 @@
 //! Pure text rewriting helpers shifting calendar dates to `T±Nd` and restoring them locally.
 
-use std::fmt::Write as _;
-
 use super::timeline::{ClinicalDate, RelativeDay, TimelineAnchor};
 
 /// Replaces all ISO (`YYYY-MM-DD`) and Russian (`DD.MM.YYYY`) dates in `text` with `T±Nd` markers.
@@ -60,7 +58,10 @@ pub fn relink_markers(text: &str, anchor: TimelineAnchor, use_russian_format: bo
 
     while let Some(rel_pos) = text.get(cursor..).and_then(|s| s.find('T')) {
         let pos = cursor + rel_pos;
-        let left_ok = pos == 0 || bytes.get(pos - 1).is_none_or(|b| !b.is_ascii_alphanumeric());
+        let left_ok = pos == 0
+            || bytes
+                .get(pos - 1)
+                .is_none_or(|b| !b.is_ascii_alphanumeric());
         if left_ok
             && let Some((rel, consumed)) = try_match_marker_at(text, bytes, pos)
             && let Ok(date) = anchor.unshift(rel)
@@ -79,19 +80,80 @@ pub fn relink_markers(text: &str, anchor: TimelineAnchor, use_russian_format: bo
 
 pub(crate) fn write_marker(out: &mut String, rel: RelativeDay) {
     let days = rel.days();
+    out.push('T');
     if days >= 0 {
-        let _ = write!(out, "T+{days}d");
+        out.push('+');
     } else {
-        let _ = write!(out, "T{days}d");
+        out.push('-');
     }
+    push_u32(out, days.unsigned_abs());
+    out.push('d');
 }
 
 fn write_date(out: &mut String, date: ClinicalDate, use_russian_format: bool) {
     if use_russian_format {
-        let _ = write!(out, "{:02}.{:02}.{:04}", date.day(), date.month(), date.year());
+        push_2_digits(out, date.day());
+        out.push('.');
+        push_2_digits(out, date.month());
+        out.push('.');
+        push_4_digits(out, date.year());
     } else {
-        let _ = write!(out, "{:04}-{:02}-{:02}", date.year(), date.month(), date.day());
+        push_4_digits(out, date.year());
+        out.push('-');
+        push_2_digits(out, date.month());
+        out.push('-');
+        push_2_digits(out, date.day());
     }
+}
+
+fn digit_char(d: u32) -> char {
+    match d {
+        0 => '0',
+        1 => '1',
+        2 => '2',
+        3 => '3',
+        4 => '4',
+        5 => '5',
+        6 => '6',
+        7 => '7',
+        8 => '8',
+        _ => '9',
+    }
+}
+
+fn push_u32(out: &mut String, mut value: u32) {
+    let mut buf = ['0'; 10];
+    let mut len = 0usize;
+    loop {
+        if let Some(slot) = buf.get_mut(len) {
+            *slot = digit_char(value % 10);
+            len += 1;
+        }
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    while len > 0 {
+        len -= 1;
+        if let Some(&ch) = buf.get(len) {
+            out.push(ch);
+        }
+    }
+}
+
+fn push_2_digits(out: &mut String, value: u8) {
+    let v = u32::from(value);
+    out.push(digit_char((v / 10) % 10));
+    out.push(digit_char(v % 10));
+}
+
+fn push_4_digits(out: &mut String, value: i32) {
+    let v = value.unsigned_abs();
+    out.push(digit_char((v / 1000) % 10));
+    out.push(digit_char((v / 100) % 10));
+    out.push(digit_char((v / 10) % 10));
+    out.push(digit_char(v % 10));
 }
 
 fn match_shiftable_date_at(

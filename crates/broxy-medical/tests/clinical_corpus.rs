@@ -511,3 +511,113 @@ fn semd_xml_namespaces_quotes_and_self_closing_oracle() -> TestResult {
     assert!(!report.scrubbed.contains("29.02.2024"));
     Ok(())
 }
+
+#[test]
+fn semd_xml_strict_attribute_parser_matrix() -> TestResult {
+    use broxy_medical::domain::semd_xml::strip_semd_headers_and_times;
+
+    let anchor = TimelineAnchor::new(ClinicalDate::new(2024, 5, 1)?);
+
+    let shifted_cases = [
+        (
+            "<effectiveTime value=\"20240501\"/>",
+            "<effectiveTime value=\"T+0d\"/>",
+            1,
+        ),
+        (
+            "<effectiveTime value='20240503'/>",
+            "<effectiveTime value='T+2d'/>",
+            1,
+        ),
+        (
+            "<effectiveTime value = \"20240501\"/>",
+            "<effectiveTime value = \"T+0d\"/>",
+            1,
+        ),
+        (
+            "<effectiveTime value = '20240430'/>",
+            "<effectiveTime value = 'T-1d'/>",
+            1,
+        ),
+        (
+            "<hl7:effectiveTime value\t=\n\r \"20240501\" />",
+            "<hl7:effectiveTime value\t=\n\r \"T+0d\" />",
+            1,
+        ),
+        (
+            "<cda:effectiveTime\n\txsi:type = 'TS'\n\tvalue\r\n\t=\t'2024-05-03'/>",
+            "<cda:effectiveTime\n\txsi:type = 'TS'\n\tvalue\r\n\t=\t'T+2d'/>",
+            1,
+        ),
+        (
+            "<effectiveTime displayName=\"Дата value='20240501'\" value = \"20240503\"/>",
+            "<effectiveTime displayName=\"Дата value='20240501'\" value = \"T+2d\"/>",
+            1,
+        ),
+        (
+            "<effectiveTime code='a value=\"20240501\"' value='20240430'/>",
+            "<effectiveTime code='a value=\"20240501\"' value='T-1d'/>",
+            1,
+        ),
+        (
+            "<effectiveTime myvalue='20240501' oldvalue = \"20240501\" value = '20240503'/>",
+            "<effectiveTime myvalue='20240501' oldvalue = \"20240501\" value = 'T+2d'/>",
+            1,
+        ),
+        (
+            "<effectiveTime value=\"not-a-date\" value = '20240501'/>",
+            "<effectiveTime value=\"not-a-date\" value = 'T+0d'/>",
+            1,
+        ),
+        (
+            "<hl7:effectiveTime xsi:type = \"TS\" value = \"20240501\"/>",
+            "<hl7:effectiveTime xsi:type = \"TS\" value = \"T+0d\"/>",
+            1,
+        ),
+        (
+            "<hl7:effectiveTime xsi:type = 'IVL_TS' value = '20240503'><hl7:low value=\"20240501\"/></hl7:effectiveTime>",
+            "<hl7:effectiveTime xsi:type = 'IVL_TS' value = 'T+2d'><hl7:low value=\"20240501\"/></hl7:effectiveTime>",
+            1,
+        ),
+        (
+            "<hl7:effectiveTime value=\"20240501\"><hl7:effectiveTime value = '20240503'/></hl7:effectiveTime>",
+            "<hl7:effectiveTime value=\"T+0d\"><hl7:effectiveTime value = 'T+2d'/></hl7:effectiveTime>",
+            2,
+        ),
+    ];
+
+    for (input, expected, expected_shifted) in shifted_cases {
+        let (out, stripped, shifted) = strip_semd_headers_and_times(input, anchor)?;
+        assert_eq!(stripped, 0, "unexpected strip on `{input}`");
+        assert_eq!(
+            shifted, expected_shifted,
+            "shift count mismatch on `{input}`"
+        );
+        assert_eq!(out, expected, "output mismatch on `{input}`");
+    }
+
+    let untouched_cases = [
+        "<effectiveTime displayName=\"x value='20240501'\"/>",
+        "<effectiveTime code='x value=\"20240501\"'/>",
+        "<effectiveTime oldvalue=\"20240501\"/>",
+        "<effectiveTime myvalue = '20240501'/>",
+        "<effectiveTime value=\"not-a-date\"/>",
+        "<effectiveTime value=20240501/>",
+        "<effectiveTime value=\"20240501/>",
+        "<effectiveTime flag value=\"20240501\"/>",
+        "<effectiveTime code=\"a\"value=\"20240501\"/>",
+        "<effectiveTime code=x value=\"20240501\"/>",
+    ];
+
+    for input in untouched_cases {
+        let (out, stripped, shifted) = strip_semd_headers_and_times(input, anchor)?;
+        assert_eq!(stripped, 0, "unexpected strip on `{input}`");
+        assert_eq!(shifted, 0, "unexpected shift on `{input}` -> `{out}`");
+        assert_eq!(
+            out, input,
+            "expected fail-safe unchanged output on `{input}`"
+        );
+    }
+
+    Ok(())
+}
