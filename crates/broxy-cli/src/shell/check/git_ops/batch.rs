@@ -17,13 +17,20 @@ pub(super) fn inspect_staged_paths(
     if paths.is_empty() {
         return Ok(Vec::new());
     }
-    let mut batch_paths = Vec::with_capacity(paths.len());
+    let mut batch_eligible = Vec::with_capacity(paths.len());
     for path in paths {
         if is_batch_safe_path(path) {
-            batch_paths.push(path.as_str());
+            batch_eligible.push(path.as_str());
         }
     }
-    let mut batch_iter = inspect_staged_batch(repo_dir, &batch_paths)?.into_iter();
+    if batch_eligible.len() < 2 {
+        let mut out = Vec::with_capacity(paths.len());
+        for path in paths {
+            out.push(inspect_staged_single(repo_dir, path)?);
+        }
+        return Ok(out);
+    }
+    let mut batch_iter = inspect_staged_batch(repo_dir, &batch_eligible)?.into_iter();
     let mut out = Vec::with_capacity(paths.len());
     for path in paths {
         if is_batch_safe_path(path) {
@@ -136,18 +143,14 @@ fn inspect_staged_single(repo_dir: Option<&Path>, path: &str) -> Result<BlobInsp
         .ok_or_else(|| "git cat-file stdout unavailable".to_owned())?;
     let inspection = inspect_reader_bounded(stdout, path);
     match inspection {
-        Ok(BlobInspection::GenuineBinary) => {
-            kill_and_reap(&mut child);
-            Ok(BlobInspection::GenuineBinary)
-        }
-        Ok(BlobInspection::DisguisedText(bytes)) => {
+        Ok(result) => {
             let status = child
                 .wait()
                 .map_err(|e| format!("failed waiting for git cat-file: {e}"))?;
             if !status.success() {
                 return Err(format!("git cat-file blob failed for `{path}`"));
             }
-            Ok(BlobInspection::DisguisedText(bytes))
+            Ok(result)
         }
         Err(err) => {
             kill_and_reap(&mut child);

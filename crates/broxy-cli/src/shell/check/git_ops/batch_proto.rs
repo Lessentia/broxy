@@ -1,6 +1,6 @@
 //! Pure `BufRead` protocol decoder and streaming early-NUL inspector for
 //! `git cat-file --batch` responses. Fails closed on EOF, protocol desync,
-//! non-blob objects, and disguised text blobs exceeding 2 MiB.
+//! non-blob objects, and any binary-flagged blob exceeding 2 MiB.
 
 use super::{
     BlobInspection, MAX_BINARY_BLOB_INSPECT_BYTES, oversized_blob_err, read_retry_eintr,
@@ -104,16 +104,16 @@ fn inspect_batch_blob<R: Read>(
     size: u64,
     path: &str,
 ) -> Result<BlobInspection, String> {
+    let max_bytes = u64::try_from(MAX_BINARY_BLOB_INSPECT_BYTES)
+        .map_err(|_| "blob inspection limit overflow".to_owned())?;
+    if size > max_bytes {
+        return Err(oversized_blob_err(path));
+    }
     let mut remaining = size;
     let mut text = Vec::new();
     let mut buf = [0u8; INSPECT_CHUNK_BYTES];
     while remaining > 0 {
-        let limit = MAX_BINARY_BLOB_INSPECT_BYTES;
-        let budget_left = limit.saturating_sub(text.len());
-        if budget_left == 0 {
-            return Err(oversized_blob_err(path));
-        }
-        let cap = u64::try_from(buf.len().min(budget_left))
+        let cap = u64::try_from(buf.len())
             .map_err(|_| "chunk size conversion overflow".to_owned())?;
         let to_read = usize::try_from(remaining.min(cap))
             .map_err(|_| "read length conversion overflow".to_owned())?;
@@ -234,13 +234,15 @@ mod tests {
         let missing_eof: &[u8] = b"";
         assert!(read_batch_responses(Cursor::new(missing_eof), &["x"]).is_err());
 
-        let mut big = format!("{OID40} blob {}\n", MAX_BINARY_BLOB_INSPECT_BYTES + 1).into_bytes();
-        let big_prefix = big.len();
-        big.resize(big_prefix + MAX_BINARY_BLOB_INSPECT_BYTES, b'a');
-        big.push(0u8);
-        big.push(b'\n');
-        let err = read_batch_responses(Cursor::new(big), &["big.dat"]);
-        assert!(err.is_err());
+        let oversized_4mb_header = format!("{OID40} blob {}\n", 4 * 1024 * 1024);
+        let err_4mb = read_batch_responses(Cursor::new(oversized_4mb_header), &["big.png"]);
+        assert!(matches!(
+            err_4mb.as_ref(),
+            Err(msg) if msg.contains("exceeds 2 MiB check limit")
+        ));
+
+        let oversized_plus_one = format!("{OID40} blob {}\n", MAX_BINARY_BLOB_INSPECT_BYTES + 1);
+        assert!(read_batch_responses(Cursor::new(oversized_plus_one), &["big.dat"]).is_err());
 
         let mut exact = format!("{OID40} blob {}\n", MAX_BINARY_BLOB_INSPECT_BYTES).into_bytes();
         let exact_prefix = exact.len();
@@ -252,13 +254,13 @@ mod tests {
             Ok([BlobInspection::DisguisedText(b)]) if b.len() == MAX_BINARY_BLOB_INSPECT_BYTES
         ));
 
-        let mut big_bin =
-            format!("{OID40} blob {}\n", MAX_BINARY_BLOB_INSPECT_BYTES + 4096).into_bytes();
-        big_bin.extend_from_slice(b"\x89PNG\r\n\x1a\n\x00");
-        let bin_prefix = big_bin.len();
-        big_bin.resize(bin_prefix + MAX_BINARY_BLOB_INSPECT_BYTES + 4087, b'z');
-        big_bin.push(b'\n');
-        let ok_bin = read_batch_responses(Cursor::new(big_bin), &["big.png"]);
+        let mut exact_bin =
+            format!("{OID40} blob {}\n", MAX_BINARY_BLOB_INSPECT_BYTES).into_bytes();
+        exact_bin.extend_from_slice(b"\x89PNG\r\n\x1a\n\x00");
+        let bin_prefix = exact_bin.len();
+        exact_bin.resize(bin_prefix + MAX_BINARY_BLOB_INSPECT_BYTES - 9, b'z');
+        exact_bin.push(b'\n');
+        let ok_bin = read_batch_responses(Cursor::new(exact_bin), &["exact.png"]);
         assert!(matches!(ok_bin.as_deref(), Ok([BlobInspection::GenuineBinary])));
     }
 }

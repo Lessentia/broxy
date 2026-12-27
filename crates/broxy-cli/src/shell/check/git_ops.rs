@@ -87,8 +87,8 @@ pub(super) fn list_binary_paths(
     Ok(parse_numstat_z_binary_paths(&output.stdout))
 }
 
-/// Inspects staged or worktree binary-flagged paths with batched Git I/O and bounded
-/// streaming NUL detection. Fails closed if a disguised text blob exceeds 2 MiB or fails.
+/// Inspects staged or worktree binary-flagged paths with batched Git I/O (>= 2 staged
+/// paths) and bounded streaming NUL detection. Fails closed if any blob exceeds 2 MiB.
 pub(super) fn inspect_binary_paths(
     repo_dir: Option<&Path>,
     scope: &CommitIndexScope,
@@ -124,6 +124,14 @@ fn inspect_worktree_path(repo_dir: Option<&Path>, path: &str) -> Result<BlobInsp
         }
         Err(e) => return Err(format!("failed to read binary-flagged path {path}: {e}")),
     };
+    let limit = u64::try_from(MAX_BINARY_BLOB_INSPECT_BYTES)
+        .map_err(|_| "blob inspection limit overflow".to_owned())?;
+    if let Ok(meta) = file.metadata()
+        && meta.is_file()
+        && meta.len() > limit
+    {
+        return Err(oversized_blob_err(path));
+    }
     inspect_reader_bounded(file, path)
 }
 
@@ -132,30 +140,45 @@ fn inspect_reader_bounded<R: Read>(
     path: &str,
 ) -> Result<BlobInspection, String> {
     let mut text = Vec::new();
+    let mut total_read = 0usize;
+    let mut saw_nul = false;
     let mut buf = [0u8; STREAM_CHUNK_BYTES];
     loop {
-        if text.len() == MAX_BINARY_BLOB_INSPECT_BYTES {
+        let limit = MAX_BINARY_BLOB_INSPECT_BYTES;
+        if total_read == limit {
             if has_more_bytes(&mut reader, path)? {
                 return Err(oversized_blob_err(path));
             }
-            return Ok(BlobInspection::DisguisedText(text));
+            return Ok(if saw_nul {
+                BlobInspection::GenuineBinary
+            } else {
+                BlobInspection::DisguisedText(text)
+            });
         }
-        let limit = MAX_BINARY_BLOB_INSPECT_BYTES;
-        let max_read = buf.len().min(limit.saturating_sub(text.len()));
+        let max_read = buf.len().min(limit.saturating_sub(total_read));
         let Some(dst) = buf.get_mut(..max_read) else {
             return Err(format!("invalid inspection buffer slice for `{path}`"));
         };
         let n = read_retry_eintr(&mut reader, dst, path)?;
         if n == 0 {
-            return Ok(BlobInspection::DisguisedText(text));
+            return Ok(if saw_nul {
+                BlobInspection::GenuineBinary
+            } else {
+                BlobInspection::DisguisedText(text)
+            });
         }
-        let Some(slice) = buf.get(..n) else {
-            return Err(format!("invalid read length for `{path}`"));
-        };
-        if slice.contains(&0u8) {
-            return Ok(BlobInspection::GenuineBinary);
+        total_read = total_read.saturating_add(n);
+        if !saw_nul {
+            let Some(slice) = buf.get(..n) else {
+                return Err(format!("invalid read length for `{path}`"));
+            };
+            if slice.contains(&0u8) {
+                saw_nul = true;
+                text.clear();
+            } else {
+                text.extend_from_slice(slice);
+            }
         }
-        text.extend_from_slice(slice);
     }
 }
 
