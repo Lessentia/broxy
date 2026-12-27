@@ -2,8 +2,13 @@
 //! baseline `40d33fcb1d21` semantics across clean 1C text, all 78 labels,
 //! all `nearby` patterns, invisible Unicode, special case-folding, and edge cases.
 
-use broxy_ru_pii::shell::session::secrets;
+use broxy_ru_pii::{
+    AuditDay, RuPiiError, RuPiiSession, SessionDictionary, iter_semantic_tokens,
+    shell::session::secrets,
+};
+use broxy_vault::{RefKind, Vault, VaultConfig, iter_handles};
 use std::fmt::Write as _;
+use std::ops::Range;
 
 /// Verbatim baseline scanner from commit `40d33fcb1d21` used as an exact oracle.
 mod baseline {
@@ -462,8 +467,14 @@ fn clean_1c_document_corpus_matches_baseline_with_zero_hits() -> Result<(), std:
             документ, автор проверки: бухгалтерия, mapping capital spin, год 2026, порт 8080\"}}"
         )?;
     }
+    assert!(doc.len() >= 8192);
     assert!(secrets::ranges(&doc).is_empty());
-    assert_parity("clean_1c_140_rows", &doc);
+    assert_parity("clean_1c_140_rows_long", &doc);
+
+    let short_doc: String = doc.lines().take(8).collect::<Vec<_>>().join("\n");
+    assert!(short_doc.len() < 8192);
+    assert!(secrets::ranges(&short_doc).is_empty());
+    assert_parity("clean_1c_8_rows_short", &short_doc);
 
     let with_oplaty = doc.replace("Оплата", "Дата оплаты").replace("проверки", "контроля");
     assert!(secrets::ranges(&with_oplaty).is_empty());
@@ -520,7 +531,8 @@ fn all_78_labels_variants_separators_and_chunk_boundaries_match_baseline() {
     let total: usize = groups.iter().map(|(list, _)| list.len()).sum();
     assert_eq!(total, 78);
 
-    let chunk_pad = "Ж".repeat(1020);
+    let chunk_pad = "Ж".repeat(4100);
+    assert!(chunk_pad.len() >= 8192);
     for &(labels, sample_val) in groups {
         for &lbl in labels {
             let forms = [
@@ -561,6 +573,7 @@ fn all_78_labels_variants_separators_and_chunk_boundaries_match_baseline() {
 
 #[test]
 fn nearby_patterns_and_bidirectional_repeats_match_baseline() {
+    let long_pad = "Ж".repeat(4100);
     for prefix in [
         concat!("s", "k-"),
         concat!("gh", "p_"),
@@ -570,8 +583,12 @@ fn nearby_patterns_and_bidirectional_repeats_match_baseline() {
         concat!("gl", "pat-"),
     ] {
         let tok = format!("{prefix}demo70Zvr94FaQsHdWlm");
-        assert_parity("direct_prefix", &format!("Повторю {tok} и ещё {tok}"));
-        assert_eq!(secrets::ranges(&format!("Повторю {tok} и ещё {tok}")).len(), 2);
+        let short_in = format!("Повторю {tok} и ещё {tok}");
+        let long_in = format!("{long_pad} {short_in}");
+        assert_parity("direct_prefix_short", &short_in);
+        assert_parity("direct_prefix_long", &long_in);
+        assert_eq!(secrets::ranges(&short_in).len(), 2);
+        assert_eq!(secrets::ranges(&long_in).len(), 2);
         assert_parity("direct_prefix_low_ent", &format!("пример {prefix}aaaaaaaaaaaaaaa"));
     }
 
@@ -622,6 +639,9 @@ fn nearby_patterns_and_bidirectional_repeats_match_baseline() {
         let same = format!("Пришлите {} пожалуйста {val_24}.", w.to_uppercase());
         assert_parity("cred24_dot", &same);
         assert_eq!(secrets::ranges(&same).len(), 1);
+        let same_long = format!("{long_pad}. {same}");
+        assert_parity("cred24_dot_long", &same_long);
+        assert_eq!(secrets::ranges(&same_long).len(), 1);
         let padded = format!("Новый {w} здесь {val_24}==");
         assert_parity("cred24_b64", &padded);
         assert_eq!(secrets::ranges(&padded).len(), 1);
@@ -656,6 +676,7 @@ fn invisible_unicode_and_special_casefolding_match_baseline() {
         assert_parity("dir_or_space", &format!("cvv:{mark}047 и токен:{mark}aB3dE5fG7hI9jK1l"));
     }
 
+    let long_pad = "Ж".repeat(4100);
     for special in [
         "\u{212A}ey: 8Zd7XmS14LvN6G2pWs5K",
         "API_\u{212A}ey: aB3dE5fG7hI9jK1l",
@@ -663,7 +684,8 @@ fn invisible_unicode_and_special_casefolding_match_baseline() {
         "AP\u{0130} для доступа 8Zd7XmS14LvN6G2pWs5K",
         "P\u{0130}N: 1234",
     ] {
-        assert_parity("special_unicode", special);
+        assert_parity("special_unicode_short", special);
+        assert_parity("special_unicode_long", &format!("{long_pad}. {special}"));
     }
 }
 
@@ -682,7 +704,7 @@ fn edge_cases_quotes_parens_handles_multibyte_and_long_labels_match_baseline() {
     let pii_tag = concat!("pi", "i_deadbeef");
     let boundary_96 = format!("{}{tok}: abcdefgh12", "_".repeat(91));
     let boundary_97 = format!("{}{tok}: abcdefgh12", "_".repeat(92));
-    let emoji_chunk = format!("{} 🔐 {tok}: {sample}", "🚀".repeat(510));
+    let emoji_chunk = format!("{} 🔐 {tok}: {sample}", "🚀".repeat(2050));
     assert_eq!(secrets::ranges(&boundary_96).len(), 1);
     assert!(secrets::ranges(&boundary_97).is_empty());
     assert_eq!(secrets::ranges(&emoji_chunk).len(), 1);
@@ -728,4 +750,126 @@ fn edge_cases_quotes_parens_handles_multibyte_and_long_labels_match_baseline() {
     for (idx, case) in owned_cases.iter().enumerate() {
         assert_parity(&format!("edge_{idx}"), case);
     }
+}
+
+fn push_labeled_secret(
+    buf: &mut String,
+    expected: &mut Vec<Range<usize>>,
+    prefix: &str,
+    secret: &str,
+    suffix: &str,
+) {
+    buf.push_str(prefix);
+    let start = buf.len();
+    buf.push_str(secret);
+    let end = buf.len();
+    expected.push(start..end);
+    buf.push_str(suffix);
+}
+
+fn build_e2e_fixture(clean_prefix: &str) -> (String, Vec<Range<usize>>) {
+    let mut text = String::from(clean_prefix);
+    let mut expected = Vec::new();
+    let sep = ". Контроль строки учёта.\n";
+
+    let api_lbl = concat!("api_", "key");
+    let tok_lbl = concat!("ток", "ен доступа");
+    let confirm_lbl = concat!("код ", "подтверждения");
+    let cvv_lbl = concat!("C", "VV");
+    let cvc2_lbl = concat!("C", "VC2");
+    let card_sec_lbl = concat!("код ", "безопасности карты");
+    let pin_lbl = concat!("P", "IN");
+    let ru_pin_lbl = concat!("ПИН-", "код карты");
+    let auth_lbl = concat!("Authori", "zation");
+    let sk_tok = format!("{}demo70Zvr94FaQsHdWlm", concat!("s", "k-"));
+    let ghp_tok = format!("{}demo70Zvr94FaQsHdWlm", concat!("gh", "p_"));
+
+    // Positive: Credential (>= 8 bytes), Verification (3..=4 digits), CardDigits4To6 (4..=6 digits),
+    // Authentication (>= 16 bytes high entropy), and direct token prefixes.
+    push_labeled_secret(&mut text, &mut expected, &format!("{api_lbl}: \""), "aB3dE5fG7hI9jK1l", &format!("\"{sep}"));
+    push_labeled_secret(&mut text, &mut expected, &format!("{tok_lbl}: "), "zQ9wX8cV7bN6", sep);
+    push_labeled_secret(&mut text, &mut expected, &format!("{confirm_lbl}: "), "98765432", sep);
+    push_labeled_secret(&mut text, &mut expected, &format!("{cvv_lbl}: "), "047", sep);
+    push_labeled_secret(&mut text, &mut expected, &format!("{cvc2_lbl}: "), "0478", sep);
+    push_labeled_secret(&mut text, &mut expected, &format!("{card_sec_lbl}: "), "109", sep);
+    push_labeled_secret(&mut text, &mut expected, &format!("{pin_lbl}: "), "1357", sep);
+    push_labeled_secret(&mut text, &mut expected, &format!("{ru_pin_lbl}: "), "135790", sep);
+    push_labeled_secret(&mut text, &mut expected, &format!("{auth_lbl}: "), "8Zd7XmS14LvN6G2pWs5K", sep);
+    push_labeled_secret(&mut text, &mut expected, "Передаю ", &sk_tok, sep);
+    push_labeled_secret(&mut text, &mut expected, "Маркер CI ", &ghp_tok, sep);
+
+    // Negative contract checks: 6-digit numbers under Credential labels (< 8 bytes),
+    // unregistered sms/otp labels, and clean 1C JSON row must remain unmasked.
+    for negative in [
+        format!("{confirm_lbl}: 482910{sep}"),
+        format!("{}: 654321{sep}", concat!("код ", "доступа")),
+        format!("{}: 519283{sep}", concat!("ток", "ен")),
+        format!("смс код: 591827{sep}"),
+        format!("{}: 6049{sep}", concat!("o", "tp")),
+        "{\"Document_control\":4096,\"Ref_Key\":\"3a5f1b2c-4d5e-6f7a-8b9c-0d1e2f3a4b5c\",\"Код\":\"00004096\",\"СчетДт\":\"60.01\",\"СтавкаНДС\":\"20%\"}\n".to_owned(),
+    ] {
+        text.push_str(&negative);
+    }
+
+    (text, expected)
+}
+
+fn verify_session_masking(
+    tag: &str,
+    input: &str,
+    expected: &[Range<usize>],
+) -> Result<(), RuPiiError> {
+    let fast = secrets::ranges(input);
+    let oracle = baseline::ranges(input);
+    assert_eq!(fast, oracle, "oracle mismatch ({tag})");
+    assert_eq!(fast, expected, "expected spans mismatch ({tag})");
+
+    let mut session = RuPiiSession::new(Vault::new(VaultConfig::default())?, SessionDictionary::empty());
+    let day = AuditDay::from_ymd(2026, 12, 27)?;
+    let out = session.pseudonymize_for_cloud(input, 10, day)?;
+    assert_eq!(out.replacements, expected.len(), "replacement count mismatch ({tag})");
+    assert_eq!(iter_semantic_tokens(&out.text).count(), 0, "unexpected PII semantic token ({tag})");
+
+    let handles: Vec<_> = iter_handles(&out.text).collect();
+    assert_eq!(handles.len(), expected.len(), "handle count mismatch ({tag})");
+    let mut rebuilt = String::with_capacity(out.text.len());
+    let mut cursor = 0;
+    for (span, hit) in expected.iter().zip(&handles) {
+        assert_eq!(hit.handle.kind(), RefKind::Secret);
+        rebuilt.push_str(
+            input
+                .get(cursor..span.start)
+                .ok_or(RuPiiError::InvalidSemanticToken)?,
+        );
+        rebuilt.push_str(hit.handle.as_str());
+        cursor = span.end;
+    }
+    rebuilt.push_str(input.get(cursor..).ok_or(RuPiiError::InvalidSemanticToken)?);
+    assert!(out.text == rebuilt, "masked text drifted from expected spans ({tag})");
+    assert!(!session.has_residual_pii(&out.text, 11)?, "residual secret detected ({tag})");
+    Ok(())
+}
+
+#[test]
+fn end_to_end_session_masking_short_and_long_inputs_match_contract_and_baseline()
+-> Result<(), RuPiiError> {
+    let clean_row = "{\"Document_control\":4096,\"Ref_Key\":\"3a5f1b2c-4d5e-6f7a-8b9c-0d1e2f3a4b5c\",\"Код\":\"000001\",\"СчетДт\":\"60.01\",\"СтавкаНДС\":\"20%\",\"Комментарий\":\"Оплата по договору № 12, включая НДС\"}\n";
+    let clean_short = clean_row.repeat(8);
+    let clean_long = clean_row.repeat(48);
+    assert!(clean_short.len() < 8192);
+    assert!(clean_long.len() >= 8192);
+
+    verify_session_masking("clean_1c_short", &clean_short, &[])?;
+    verify_session_masking("clean_1c_long", &clean_long, &[])?;
+
+    let (short_mixed, short_expected) = build_e2e_fixture("");
+    assert!(short_mixed.len() < 8192);
+    assert_eq!(short_expected.len(), 11);
+    verify_session_masking("mixed_secrets_short", &short_mixed, &short_expected)?;
+
+    let (long_mixed, long_expected) = build_e2e_fixture(&clean_long);
+    assert!(long_mixed.len() >= 8192);
+    assert_eq!(long_expected.len(), 11);
+    verify_session_masking("mixed_secrets_long", &long_mixed, &long_expected)?;
+    Ok(())
 }

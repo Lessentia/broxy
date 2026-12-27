@@ -2,8 +2,7 @@ use aho_corasick::{AhoCorasick, AhoCorasickBuilder, AhoCorasickKind, BuildError,
 use std::sync::LazyLock;
 use zeroize::Zeroize;
 
-use crate::domain::homoglyph::is_invisible;
-
+const PREFILTER_MIN_BYTES: usize = 8192;
 const CHUNK_BYTES: usize = 2048;
 const CHUNK_OVERLAP: usize = 112;
 const CARD_PAIR_MAX_DIST: usize = 160;
@@ -23,10 +22,7 @@ enum Trigger {
     PinCyrillic,
 }
 
-enum FoldOutcome {
-    Ready,
-    SpecialUnicode,
-}
+enum FoldOutcome { Ready, SpecialUnicode }
 
 use Trigger::{
     Api, Auth, CardA, CardB, Immediate, Key, Klyuch, KodAndCardB, KodWord, PinCyrillic, PinLatin,
@@ -44,19 +40,15 @@ const TRIGGERS: &[(&str, Trigger)] = &[
     ("ключ", Klyuch), ("auth", Auth), ("pin", PinLatin), ("пин", PinCyrillic),
 ];
 
-static INVISIBLE_AC: LazyLock<Result<AhoCorasick, BuildError>> = LazyLock::new(|| {
-    AhoCorasick::new([
-        "\u{00AD}", "\u{200B}", "\u{200C}", "\u{200D}", "\u{2060}", "\u{FEFF}",
-    ])
-});
-
 static DIRECT_PREFIX_AC: LazyLock<Result<AhoCorasick, BuildError>> = LazyLock::new(|| {
-    AhoCorasick::new(["sk-", "ghp_", "github_pat_", "xoxb-", "xoxp-", "glpat-"])
+    AhoCorasickBuilder::new()
+        .kind(Some(AhoCorasickKind::ContiguousNFA))
+        .build(["sk-", "ghp_", "github_pat_", "xoxb-", "xoxp-", "glpat-"])
 });
 
 static COMPACT_AC: LazyLock<Result<AhoCorasick, BuildError>> = LazyLock::new(|| {
     AhoCorasickBuilder::new()
-        .kind(Some(AhoCorasickKind::DFA))
+        .kind(Some(AhoCorasickKind::ContiguousNFA))
         .build(TRIGGERS.iter().map(|(pat, _)| *pat))
 });
 
@@ -98,34 +90,42 @@ struct CardState {
 
 impl CardState {
     fn record_a(&mut self, pos: usize) -> bool {
-        if self.last_b.is_some_and(|b| pos.abs_diff(b) <= CARD_PAIR_MAX_DIST) {
-            return true;
-        }
+        let hit = self.last_b.is_some_and(|b| pos.abs_diff(b) <= CARD_PAIR_MAX_DIST);
         self.last_a = Some(self.last_a.map_or(pos, |prev| prev.max(pos)));
-        false
+        hit
     }
 
     fn record_b(&mut self, pos: usize) -> bool {
-        if self.last_a.is_some_and(|a| pos.abs_diff(a) <= CARD_PAIR_MAX_DIST) {
-            return true;
-        }
+        let hit = self.last_a.is_some_and(|a| pos.abs_diff(a) <= CARD_PAIR_MAX_DIST);
         self.last_b = Some(self.last_b.map_or(pos, |prev| prev.max(pos)));
-        false
+        hit
     }
 }
 
-/// Exact byte-level check equivalent to `text.chars().any(is_invisible)`.
+/// Zero-init, zero-alloc exact byte check equivalent to `text.chars().any(is_invisible)`.
 pub(super) fn contains_invisible(text: &str) -> bool {
-    match &*INVISIBLE_AC {
-        Ok(ac) => ac.is_match(text),
-        Err(_) => text.chars().any(is_invisible),
+    let bytes = text.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        if !matches!(b, 0xC2 | 0xE2 | 0xEF) {
+            continue;
+        }
+        let pair = (bytes.get(i + 1).copied(), bytes.get(i + 2).copied());
+        if (b == 0xC2 && pair.0 == Some(0xAD))
+            || (b == 0xE2
+                && matches!(pair, (Some(0x80), Some(0x8B..=0x8D)) | (Some(0x81), Some(0xA0))))
+            || (b == 0xEF && pair == (Some(0xBB), Some(0xBF)))
+        {
+            return true;
+        }
     }
+    false
 }
 
 /// Lossless prefilter: returns `false` only when `scan(text)` is guaranteed to return empty.
+/// Short inputs skip `LazyLock` initialization and go straight to the zero-alloc scanner.
 pub(super) fn may_contain_secret(text: &str) -> bool {
-    if text.len() < 7 {
-        return false;
+    if text.len() < PREFILTER_MIN_BYTES {
+        return true;
     }
     match &*DIRECT_PREFIX_AC {
         Ok(ac) if ac.is_match(text) => return true,
@@ -268,18 +268,10 @@ fn is_whole_kod_with_long_candidate(
     abs_end: usize,
     pat_len: usize,
 ) -> bool {
-    if abs_end.saturating_sub(abs_start) != pat_len {
-        return false;
-    }
-    let left_ok = text
-        .get(..abs_start)
-        .and_then(|s| s.chars().next_back())
-        .is_none_or(|c| !c.is_alphanumeric());
-    let right_ok = text
-        .get(abs_end..)
-        .and_then(|s| s.chars().next())
-        .is_none_or(|c| !c.is_alphanumeric());
-    left_ok && right_ok && has_long_nearby_candidate(text, abs_start, abs_end)
+    abs_end.saturating_sub(abs_start) == pat_len
+        && text.get(..abs_start).and_then(|s| s.chars().next_back()).is_none_or(|c| !c.is_alphanumeric())
+        && text.get(abs_end..).and_then(|s| s.chars().next()).is_none_or(|c| !c.is_alphanumeric())
+        && has_long_nearby_candidate(text, abs_start, abs_end)
 }
 
 fn has_long_nearby_candidate(text: &str, kod_start: usize, kod_end: usize) -> bool {

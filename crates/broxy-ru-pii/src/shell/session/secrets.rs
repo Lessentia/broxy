@@ -45,7 +45,7 @@ pub fn ranges(text: &str) -> Vec<Range<usize>> {
 }
 
 fn scan(text: &str) -> Vec<Range<usize>> {
-    if !prefilter::may_contain_secret(text) {
+    if text.len() < 7 || !prefilter::may_contain_secret(text) {
         return Vec::new();
     }
     let mut hits = Vec::new();
