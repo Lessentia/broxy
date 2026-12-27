@@ -674,10 +674,10 @@ class RecoveryClientOracleAndLedgerTests(unittest.TestCase):
                     stderr_mode: str = "pipe",
                     extra_env: dict[str, str] | None = None,
                 ) -> tuple[int, bytes, bytes]:
-                    step_token, witness_name = args[-3], args[-2]
+                    witness_name, step_marker = args[-3], args[-2]
                     with (self_runner.repo / witness_name).open("a", encoding="utf-8") as wf:
-                        wf.write(f"{step_token}\n")
-                    step_seq = int(step_token.split(":")[1])
+                        wf.write(f"{step_marker}\n")
+                    step_seq = int(step_marker.split(":")[1])
                     recorded = (extra_env or {}).get("BROXY_EFFICIENCY", "1") == "1"
                     if recorded:
                         cli_events["count"] += 1
@@ -779,10 +779,10 @@ class RecoveryClientOracleAndLedgerTests(unittest.TestCase):
                 ) -> tuple[int, bytes, bytes]:
                     if args[:2] == ["log", "triage"]:
                         return 0, json.dumps(triage_by_ref[args[2]]).encode("utf-8"), b""
-                    step_token, witness_name, fixture = args[-3], args[-2], args[-1]
+                    witness_name, step_marker, fixture = args[-3:]
                     with (self_runner.repo / witness_name).open("a", encoding="utf-8") as wf:
-                        wf.write(f"{step_token}\n")
-                    step_seq = int(step_token.split(":")[1])
+                        wf.write(f"{step_marker}\n")
+                    step_seq = int(step_marker.split(":")[1])
                     triage = {
                         "schema": "broxy.triage.v2",
                         "outcome": "ok",
@@ -909,8 +909,8 @@ class RecoveryClientOracleAndLedgerTests(unittest.TestCase):
             fake_cli.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
             os.chmod(fake_cli, 0o700)
             runner = ControlledRecoveryRunner(fake_cli, base / "work", day=1000)
-            w1, t1 = runner._create_step_witness(1)
-            w2, t2 = runner._create_step_witness(2)
+            w1, t1 = runner._new_witness(1)
+            w2, t2 = runner._new_witness(2)
             self.assertNotEqual(w1, w2)
             self.assertNotEqual(t1, t2)
             w1.write_text(f"{t1}\n", encoding="utf-8")
@@ -919,7 +919,7 @@ class RecoveryClientOracleAndLedgerTests(unittest.TestCase):
             self.assertEqual(runner._read_step_witness(w2, t2), (0, "zero_effects"))
             # Re-creating an existing step witness fails exclusively.
             with self.assertRaises(FileExistsError):
-                runner._create_step_witness(1)
+                runner._new_witness(1)
 
     def test_blind_client_and_oracle_reject_wrong_refusal_and_bag_frames(self) -> None:
         # 1) Arbitrary `protection=ok, output=write_fault` MUST NOT pass expected_refusal!

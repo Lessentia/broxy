@@ -25,6 +25,7 @@ from dataclasses import dataclass, replace
 import json
 import os
 from pathlib import Path
+import shlex
 import socket
 import subprocess
 import sys
@@ -507,7 +508,7 @@ class ControlledRecoveryRunner:
             for fd in opened_fds:
                 os.close(fd)
 
-    def _create_step_witness(self, step_seq: int) -> tuple[Path, str]:
+    def _new_witness(self, step_seq: int) -> tuple[Path, str]:
         """Exclusively allocate a fresh empty witness bound to `step_seq` (never reused)."""
         witness = self.repo / f"witness-step-{step_seq:04d}.log"
         fd = os.open(witness, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
@@ -516,9 +517,9 @@ class ControlledRecoveryRunner:
             raise RuntimeError("newly created witness is not empty")
         return witness, f"effect:{step_seq}"
 
-    def _read_step_witness(self, witness: Path, expected_token: str) -> tuple[int, str]:
+    def _read_step_witness(self, witness: Path, expected_marker: str) -> tuple[int, str]:
         lines = witness.read_text(encoding="utf-8").splitlines()
-        if any(line != expected_token for line in lines):
+        if any(line != expected_marker for line in lines):
             return len(lines), "unknown"
         count = len(lines)
         if count == 0:
@@ -563,12 +564,13 @@ class ControlledRecoveryRunner:
         self.write_fixtures(line=SYNTHETIC_FACT_LINE + step_seq)
         if oracle.kind == "diagnostic":
             oracle = replace(oracle, expected_line=oracle.expected_line + step_seq)
-        witness, step_token = self._create_step_witness(step_seq)
-        # Only a fixed script is executed. File names are separate arguments,
-        # including when the system's temporary directory contains quotes.
-        script = "printf '%s\\n' \"$1\" >> \"$2\" && cat -- \"$3\""
+        witness, step_marker = self._new_witness(step_seq)
+        # Broxy must be able to resolve the redirection before launch. Only
+        # the generated step basename enters the script, never the temporary
+        # directory or the caller's fixture name. Keep both inputs as data.
+        script = f"printf '%s\\n' \"$1\" >> {shlex.quote(witness.name)} && cat -- \"$2\""
         args = ["run", *(extra_args or []), "--", "sh", "-c", script,
-                "witness", step_token, witness.name, fixture_name]
+                witness.name, step_marker, fixture_name]
         code, out_bytes, err_bytes = self._run_broxy(
             args,
             agent=agent,
@@ -623,7 +625,7 @@ class ControlledRecoveryRunner:
             behavior=client_behavior,
         )
         answer_oracle = evaluate_answer_oracle(oracle, answer)
-        effect_count, effect_oracle = self._read_step_witness(witness, step_token)
+        effect_count, effect_oracle = self._read_step_witness(witness, step_marker)
 
         verdict = self.ledger.finish_step(
             step_seq=step_seq,
