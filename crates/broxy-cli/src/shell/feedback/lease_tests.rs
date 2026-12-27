@@ -17,27 +17,39 @@ fn with_churn<T>(
     action: impl FnOnce() -> T,
 ) -> Result<(T, u128, usize), Box<dyn std::error::Error>> {
     let stop = Arc::new(AtomicBool::new(false));
+    let failed = Arc::new(AtomicBool::new(false));
     let count = Arc::new(AtomicUsize::new(0));
-    let (stop_bg, count_bg) = (Arc::clone(&stop), Arc::clone(&count));
-    let bg = thread::spawn(move || {
+    let (stop_bg, failed_bg, count_bg) =
+        (Arc::clone(&stop), Arc::clone(&failed), Arc::clone(&count));
+    let bg = thread::spawn(move || -> Result<(), StorageError> {
         while !stop_bg.load(Ordering::Relaxed) {
             for path in &paths {
-                let _ok = replace(path, b"synthetic");
+                if let Err(err) = replace(path, b"synthetic") {
+                    failed_bg.store(true, Ordering::Release);
+                    return Err(err);
+                }
             }
-            count_bg.fetch_add(1, Ordering::Relaxed);
+            count_bg.fetch_add(1, Ordering::Release);
             thread::sleep(interval);
         }
+        Ok(())
     });
-    while count.load(Ordering::Relaxed) == 0 {
+    while count.load(Ordering::Acquire) == 0 && !failed.load(Ordering::Acquire) && !bg.is_finished()
+    {
         thread::yield_now();
     }
-    let before = count.load(Ordering::Relaxed);
+    if failed.load(Ordering::Acquire) || bg.is_finished() {
+        stop.store(true, Ordering::Release);
+        bg.join().map_err(|_| "churn panicked")??;
+        return Err("churn exited before first successful round".into());
+    }
+    let before = count.load(Ordering::Acquire);
     let started = Instant::now();
     let outcome = action();
     let elapsed_ms = started.elapsed().as_millis();
-    let updates = count.load(Ordering::Relaxed).saturating_sub(before);
-    stop.store(true, Ordering::Relaxed);
-    bg.join().map_err(|_| "churn panicked")?;
+    let updates = count.load(Ordering::Acquire).saturating_sub(before);
+    stop.store(true, Ordering::Release);
+    bg.join().map_err(|_| "churn panicked")??;
     Ok((outcome, elapsed_ms, updates))
 }
 
@@ -302,5 +314,29 @@ fn first_creation_and_same_size_replaces_extend_auto_wait() -> TestResult {
     mover.join().map_err(|_| "mover panicked")??;
     drop(primary);
     assert!(matches!(lease, AutoLease::Fallback(_)));
+    Ok(())
+}
+
+#[test]
+fn churn_helper_surfaces_io_error_without_hanging_on_unavailable_path() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let ok_path = tmp.path().join("ok.data");
+    let missing_parent = tmp.path().join("missing-subdir").join("unrelated.data");
+    let ran = AtomicBool::new(false);
+    let res = with_churn(
+        vec![ok_path, missing_parent],
+        Duration::from_millis(1),
+        || {
+            ran.store(true, Ordering::Relaxed);
+        },
+    );
+    assert!(
+        res.is_err(),
+        "expected churn helper to surface error on unavailable path"
+    );
+    assert!(
+        !ran.load(Ordering::Relaxed),
+        "action must not run after failed churn"
+    );
     Ok(())
 }
