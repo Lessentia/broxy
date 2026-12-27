@@ -12,6 +12,23 @@ use crate::{
 };
 
 #[test]
+fn imagenet_channel_order_matches_each_model() -> Result<()> {
+    use crate::domain::{doc_ori::doc_ori_preprocess_bgr, vision_post::rf_detr_preprocess_rgb};
+    let img = RgbImageBuf::new(1, 1, [255, 0, 0])?;
+    for (tensor, side, red) in [
+        (dinov2_preprocess_rgb(&img)?, 224, 0),
+        (rf_detr_preprocess_rgb(&img)?, 560, 0),
+        (doc_ori_preprocess_bgr(&img)?, 224, 2),
+    ] {
+        assert_eq!(tensor.len(), 3 * side * side);
+        for (i, plane) in tensor.chunks_exact(side * side).enumerate() {
+            assert!(plane.iter().all(|v| if i == red { *v > 2.0 } else { *v < -1.5 }));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn rotations_preserve_dimensions_pixels_and_group_identities() -> Result<()> {
     let mut img = RgbImageBuf::new(6, 4, [255, 255, 255])?;
     img.set_pixel(0, 0, [10, 20, 30]);

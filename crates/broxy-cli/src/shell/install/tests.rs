@@ -1,4 +1,5 @@
 use super::*;
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 
 fn journal_in(dir: &Path) -> Outcome<Journal> {
@@ -41,7 +42,7 @@ fn uninstall_recovers_on_both_sides_of_file_publication() -> Outcome {
         if published {
             target.commit(temp, &target.path(&file)?, bytes, 0o600, None)?;
         } else {
-            temp.write_partial(b"partial staging bytes")?;
+            temp.file.write_all(b"partial staging bytes")?;
         }
         uninstall(&target, &plan, &journal, disk)?;
         assert!(dir.read_dir()?.next().is_none());

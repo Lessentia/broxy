@@ -62,14 +62,14 @@ pub(super) fn parse_facts(input: &[u8]) -> Result<Vec<Fact>, &'static str> {
     } else {
         return Err(INVALID);
     }
-    if facts.is_empty() || facts.len() > MAX_RECORDS {
+    if facts.is_empty() {
         return Err(INVALID);
     }
     Ok(facts)
 }
 
 fn collect(node: &Tree, depth: usize, out: &mut Vec<Fact>) -> Result<(), &'static str> {
-    if depth > MAX_DEPTH || out.len() > MAX_RECORDS {
+    if depth > MAX_DEPTH {
         return Err(INVALID);
     }
     match node {
@@ -180,7 +180,6 @@ fn node_and_ip(
     let node = str_of(map, HOSTS)
         .or_else(|| is_dev.then(|| str_of(map, &["label"])).flatten())
         .or_else(|| ip.is_none().then_some(raw_addr).flatten())
-        .filter(|s| !s.is_empty())
         .map(str::to_ascii_lowercase);
     Ok((node, ip))
 }

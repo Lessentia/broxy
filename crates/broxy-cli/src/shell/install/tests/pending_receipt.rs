@@ -93,7 +93,8 @@ fn pending_receipt_preserves_foreign_json_and_unbound_ca_preserves_foreign_files
     let locked_root = tempfile::tempdir()?;
     let locked_target = Target::new(Some(locked_root.path()))?;
     let locked_dir = locked_target.path(config)?;
-    fs::create_dir_all(&locked_dir)?;
+    let created_lock = create_config_dir(&locked_target, config, Level::User)?;
+    assert!(created_lock.iter().any(|entry| entry.logical == config));
     let locked_meta = fs::symlink_metadata(&locked_dir)?;
     let peer_lock = File::open(&locked_dir)?;
     peer_lock.try_lock()?;
@@ -105,10 +106,6 @@ fn pending_receipt_preserves_foreign_json_and_unbound_ca_preserves_foreign_files
         root: Some(locked_root.path().into()),
         ca_dir: None,
     };
-    let created_lock = vec![CreatedDir::from_existing(
-        &locked_target,
-        config.to_owned(),
-    )?];
     assert!(
         run_locked(
             &mut lock_io,

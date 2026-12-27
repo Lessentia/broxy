@@ -216,17 +216,6 @@ fn decline_adjectival_surname(word: &str) -> Option<[String; 6]> {
             format!("{stem}ей"),
         ]);
     }
-    if let Some(stem) = strip_any_suffix(word, &["ский", "цкий"]) {
-        let base = word.strip_suffix("ий").unwrap_or(stem);
-        return Some([
-            word.to_owned(),
-            format!("{base}ого"),
-            format!("{base}ому"),
-            format!("{base}ого"),
-            format!("{base}им"),
-            format!("{base}ом"),
-        ]);
-    }
     if let Some(stem) = word.strip_suffix("ой") {
         let ins = if ends_velar(stem) { "им" } else { "ым" };
         return Some([

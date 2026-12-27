@@ -190,7 +190,6 @@ fn for_each_pem_section(
                     return Err(crypto_error());
                 }
                 inside = true;
-                decoder.reset();
             } else if line.starts_with(b"-----")
                 || (mode == PemMode::StrictSingle && !is_ascii_blank(line))
             {

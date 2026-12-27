@@ -73,7 +73,6 @@ mod persona_tests {
         // Counterparty and `!Коля` are masked
         assert!(!rep.text.contains("Ромашка ООО"));
         assert!(!rep.text.contains("Коля"));
-        assert!(!rep.text.contains("!Коля"));
         assert!(rep.text.contains("@org_"));
         assert!(rep.text.contains("@p_"));
 

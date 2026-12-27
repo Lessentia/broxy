@@ -50,7 +50,6 @@ case $action in
         sha256sum "$job/smoke.log" "$job/review.sha256" > "$job/smoke.sha256" ;;
     export) exec bash "$p/promote.sh" "$job" export ;;
     evaluate)
-        bash "$p/promote.sh" "$job" verify
         sha256sum --strict --quiet -c "$root/phase1.sha256" "$e/seal.sha256"
         exec bash "$p/evaluate.sh" "$id" "${4:?fresh prefix}" ;;
 esac

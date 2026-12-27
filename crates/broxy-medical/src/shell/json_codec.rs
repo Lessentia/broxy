@@ -81,7 +81,7 @@ impl JsonScrubCtx {
         self.stats.dates_shifted += child.stats.dates_shifted;
         self.stats.geo_leak |= child.stats.geo_leak;
         self.stats.occ_leak |= child.stats.occ_leak;
-        self.stats.age = merge_age_risk(self.stats.age, child.stats.age);
+        self.stats.age = self.stats.age.max(child.stats.age);
         let entry_report = finalize_report(
             ClinicalFormat::Json1cOrFhir,
             child_raw,
@@ -100,21 +100,6 @@ impl JsonScrubCtx {
         if replace {
             self.worst_entry_risk = Some(candidate);
         }
-    }
-}
-
-fn merge_age_risk(
-    current: Option<crate::domain::timeline::AgeBucket>,
-    incoming: Option<crate::domain::timeline::AgeBucket>,
-) -> Option<crate::domain::timeline::AgeBucket> {
-    match (current, incoming) {
-        (Some(crate::domain::timeline::AgeBucket::NinetyPlus), _)
-        | (_, Some(crate::domain::timeline::AgeBucket::NinetyPlus)) => {
-            Some(crate::domain::timeline::AgeBucket::NinetyPlus)
-        }
-        (Some(a), Some(b)) => Some(a.max(b)),
-        (Some(a), None) => Some(a),
-        (None, b) => b,
     }
 }
 
@@ -213,7 +198,7 @@ fn scrub_json_object(
                 && let Ok(dob) = parse_any_date(&raw_dob)
             {
                 let bucket = ctx.anchor.age_bucket(dob);
-                ctx.stats.age = merge_age_risk(ctx.stats.age, Some(bucket));
+                ctx.stats.age = ctx.stats.age.max(Some(bucket));
                 map.insert("age".to_string(), Value::String(bucket.format_token()));
             }
             ctx.stats.identifiers_removed += 1;

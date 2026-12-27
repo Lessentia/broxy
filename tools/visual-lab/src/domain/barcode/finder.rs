@@ -148,9 +148,6 @@ fn is_finder_ratio(runs: &[(bool, usize, usize); 5]) -> bool {
         return false;
     }
     let unit = total / 7;
-    if unit < 2 {
-        return false;
-    }
     let ok1 = |v: usize| v.abs_diff(unit) <= (unit / 2).max(1);
     let ok3 = |v: usize| v.abs_diff(unit * 3) <= (unit * 3 / 4).max(2);
     ok1(runs[0].2) && ok1(runs[1].2) && ok3(runs[2].2) && ok1(runs[3].2) && ok1(runs[4].2)

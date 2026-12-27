@@ -280,52 +280,36 @@ impl PersonaScrubber {
         text: &str,
         threshold_kw: Option<String>,
     ) -> (String, NumericDecision) {
-        match self.config.numeric_policy {
-            NumericPolicy::KeepExact => (text.to_string(), NumericDecision::Unchanged),
-            NumericPolicy::CorridorBandOnThreshold => {
-                if let Some(kw) = threshold_kw {
-                    let (banded, sample_band) = band_large_numbers(text);
-                    let decision = match sample_band {
-                        Some(band) => NumericDecision::BandedForTaxThreshold {
-                            trigger_keyword: kw,
-                            band,
-                        },
-                        None => NumericDecision::PreservedForTaxThreshold {
-                            trigger_keyword: kw,
-                        },
-                    };
-                    (banded, decision)
-                } else {
-                    (text.to_string(), NumericDecision::Unchanged)
-                }
+        use NumericPolicy::{CorridorBandOnThreshold, KeepExact, ScaleOutsideThresholds};
+
+        // INV-11: a threshold in the original or masked text always rules out scaling.
+        match (self.config.numeric_policy, threshold_kw) {
+            (KeepExact, _) | (CorridorBandOnThreshold, None) => {
+                (text.to_string(), NumericDecision::Unchanged)
             }
-            NumericPolicy::ScaleOutsideThresholds {
-                factor,
-                use_band_on_threshold,
-            } => {
-                // INV-11: STRICTLY FORBID blind linear scaling (* k) whenever any tax/limit/legal
-                // threshold keyword was present in original or masked context.
-                if let Some(kw) = threshold_kw {
-                    if use_band_on_threshold {
-                        let (banded, sample_band) = band_large_numbers(text);
-                        let decision = match sample_band {
-                            Some(band) => NumericDecision::BandedForTaxThreshold {
-                                trigger_keyword: kw,
-                                band,
-                            },
-                            None => NumericDecision::PreservedForTaxThreshold {
-                                trigger_keyword: kw,
-                            },
-                        };
-                        return (banded, decision);
-                    }
-                    return (
-                        text.to_string(),
-                        NumericDecision::PreservedForTaxThreshold {
-                            trigger_keyword: kw,
-                        },
-                    );
-                }
+            (CorridorBandOnThreshold, Some(trigger_keyword))
+            | (
+                ScaleOutsideThresholds {
+                    use_band_on_threshold: true,
+                    ..
+                },
+                Some(trigger_keyword),
+            ) => {
+                let (banded, sample_band) = band_large_numbers(text);
+                let decision = match sample_band {
+                    Some(band) => NumericDecision::BandedForTaxThreshold {
+                        trigger_keyword,
+                        band,
+                    },
+                    None => NumericDecision::PreservedForTaxThreshold { trigger_keyword },
+                };
+                (banded, decision)
+            }
+            (ScaleOutsideThresholds { .. }, Some(trigger_keyword)) => (
+                text.to_string(),
+                NumericDecision::PreservedForTaxThreshold { trigger_keyword },
+            ),
+            (ScaleOutsideThresholds { factor, .. }, None) => {
                 if !factor.is_finite() || factor <= 0.0 {
                     return (text.to_string(), NumericDecision::Unchanged);
                 }

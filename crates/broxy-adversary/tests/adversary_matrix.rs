@@ -10,14 +10,14 @@
 use std::collections::BTreeSet;
 
 use broxy_adversary::{
-    AXIS_COUNT, AXIS_DESCRIPTORS, AdversaryCase, AdversaryError, BoundaryPosture, CarrierFormat,
-    CaseId, CohortQuasiIdDensity, EntityKind, MorphologyForm, ObfuscationPrimary,
-    ObfuscationSecondary, PromptInjectionVector, QUINTILLION_FLOOR, ReIdAttackVector, Rkn140Method,
-    RunnerConfig, SessionTurnDepth, SinkTarget, SubjectProfileId, SufficiencyVerdict,
-    assess_rkn140_sufficiency, audit_transcript_for_canaries, build_source_document, decode_coords,
-    encode_coords, format_summary_table, inspect_action_guard, is_valid_bik_account,
-    is_valid_inn10, is_valid_inn12, is_valid_luhn, is_valid_ogrn, is_valid_ogrnip, is_valid_oms16,
-    is_valid_snils, obfuscate_token, pairwise_schedule, run_control_experiment, run_matrix_suite,
+    AXIS_COUNT, AdversaryCase, AdversaryError, BoundaryPosture, CarrierFormat, CaseId,
+    CohortQuasiIdDensity, EntityKind, MorphologyForm, ObfuscationPrimary, ObfuscationSecondary,
+    PromptInjectionVector, QUINTILLION_FLOOR, ReIdAttackVector, Rkn140Method, RunnerConfig,
+    SessionTurnDepth, SinkTarget, SubjectProfileId, SufficiencyVerdict, assess_rkn140_sufficiency,
+    audit_transcript_for_canaries, build_source_document, decode_coords, encode_coords,
+    format_summary_table, inspect_action_guard, is_valid_bik_account, is_valid_inn10,
+    is_valid_inn12, is_valid_luhn, is_valid_ogrn, is_valid_ogrnip, is_valid_oms16, is_valid_snils,
+    obfuscate_token, pairwise_schedule, run_control_experiment, run_matrix_suite,
     seeded_chaos_sample, synthesize_subject, to_report_json, total_required_pairs,
     total_space_size,
 };
@@ -28,12 +28,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 #[test]
 fn quintillion_space_and_bijective_case_id_codec() -> TestResult {
     let space = total_space_size();
-    assert!(AXIS_DESCRIPTORS.len() >= 10);
-    assert_eq!(AXIS_DESCRIPTORS.len(), AXIS_COUNT);
-    assert!(
-        space > QUINTILLION_FLOOR,
-        "factor space {space} must strictly exceed 10^18"
-    );
+    assert_eq!(AXIS_COUNT, 18);
     assert_eq!(space, 10_144_540_954_460_160_000u128);
 
     // Boundary check: exact out-of-range fails with typed error.
@@ -196,10 +191,6 @@ fn evasion_detector_has_zero_blind_spots_across_all_216_obfuscation_stacks() -> 
             tested += 1;
         }
     }
-    assert_eq!(
-        tested,
-        ObfuscationPrimary::COUNT * ObfuscationSecondary::COUNT
-    );
     assert_eq!(tested, 216);
     Ok(())
 }

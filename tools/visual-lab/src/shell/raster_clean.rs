@@ -215,7 +215,6 @@ pub fn inject_synthetic_exif_and_xmp_jpeg(img: &RgbImageBuf, canary: &str) -> Re
     // Minimal valid little-endian TIFF EXIF with 2 IFD0 tags: Artist (0x013B) + GPSInfoIFDPointer (0x8825)
     let mut tiff = Vec::new();
     tiff.extend_from_slice(b"Exif\0\0");
-    let tiff_start = tiff.len();
     tiff.extend_from_slice(b"II");
     tiff.extend_from_slice(&42_u16.to_le_bytes());
     tiff.extend_from_slice(&8_u32.to_le_bytes());
@@ -230,7 +229,6 @@ pub fn inject_synthetic_exif_and_xmp_jpeg(img: &RgbImageBuf, canary: &str) -> Re
     tiff.extend_from_slice(&artist_len.to_le_bytes());
     tiff.extend_from_slice(&artist_off.to_le_bytes());
     tiff.extend_from_slice(&0_u32.to_le_bytes()); // next IFD
-    let _ = tiff_start;
     tiff.extend_from_slice(&artist);
 
     let xmp_payload = format!("http://ns.adobe.com/xap/1.0/\0<x:xmpmeta>{canary}</x:xmpmeta>");

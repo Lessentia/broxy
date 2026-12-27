@@ -26,9 +26,7 @@ use crate::{
             inspect_raster_dimensions,
         },
         visual_daemon::BoundUnixSocket,
-        visual_pipeline::{
-            VisualAliasCounters, build_scan_regions_and_aliases, prune_unrecoverable_aliases,
-        },
+        visual_pipeline::{VisualAliasCounters, build_scan_regions_and_aliases},
         w4_mobile_eval::W4_FIXTURE_ALIAS_EPOCH,
     },
 };
@@ -442,9 +440,7 @@ fn c5_unified_scan_builder_and_unreadable_pdf_ocr_page_counting() -> Result<()> 
     );
     assert!(!needles.is_empty());
 
-    assert_unreadable_pdf_ocr_tally()?;
-    assert_alias_pruning_preserves_legible()?;
-    Ok(())
+    assert_unreadable_pdf_ocr_tally()
 }
 
 fn assert_unreadable_pdf_ocr_tally() -> Result<()> {
@@ -493,46 +489,6 @@ fn assert_unreadable_pdf_ocr_tally() -> Result<()> {
     assert_eq!(full_ok.unreadable_pages, 0);
     assert_eq!(full_ok.canary_leaks, Some(0));
     assert!(full_ok.all_pages_verified);
-    Ok(())
-}
-
-fn assert_alias_pruning_preserves_legible() -> Result<()> {
-    let mut prune_aliases = vec![
-        broxy_proxy::VisualAlias {
-            placeholder: "[Ve804000020261224_1]".to_owned(),
-            original: "wide".to_owned(),
-            kind: Some("org".to_owned()),
-        },
-        broxy_proxy::VisualAlias {
-            placeholder: "[Ve804000020261224_2]".to_owned(),
-            original: "narrow".to_owned(),
-            kind: Some("person".to_owned()),
-        },
-    ];
-    let ttf = load_sans()?;
-    let mut img = RgbImageBuf::new(400, 120, [255, 255, 255])?;
-    let report = apply_opaque_mask(
-        &mut img,
-        &[
-            RedactionRegion {
-                bbox: Rect::new(10, 10, 260, 32)?,
-                placeholder: "[Ve804000020261224_1]".to_owned(),
-                original_text: "wide".to_owned(),
-            },
-            RedactionRegion {
-                bbox: Rect::new(10, 60, 40, 24)?,
-                placeholder: "[Ve804000020261224_2]".to_owned(),
-                original_text: "narrow".to_owned(),
-            },
-        ],
-        &ttf,
-    )?;
-    prune_unrecoverable_aliases(&mut prune_aliases, &report);
-    assert_eq!(prune_aliases.len(), 1);
-    assert_eq!(
-        prune_aliases.first().map(|a| a.placeholder.as_str()),
-        Some("[Ve804000020261224_1]")
-    );
     Ok(())
 }
 

@@ -6,7 +6,7 @@ use crate::domain::checksum::{
     is_valid_kpp, is_valid_ogrn, is_valid_ogrnip, is_valid_oms_enp, validate_card_number,
     validate_snils,
 };
-use crate::domain::detectors::context::{context_window, window_has_any};
+use crate::domain::detectors::context::{context_window, next_char_index, window_has_any};
 use crate::domain::detectors::formatted::{
     scan_cadastral_numbers, scan_formatted_cards_and_oms, scan_formatted_snils,
 };
@@ -323,10 +323,4 @@ pub(crate) fn push(
         basis,
         canonical_key: None,
     });
-}
-
-fn next_char_index(text: &str, idx: usize) -> usize {
-    text.get(idx..)
-        .and_then(|s| s.chars().next())
-        .map_or(text.len(), |ch| idx + ch.len_utf8())
 }

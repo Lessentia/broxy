@@ -28,7 +28,6 @@ fn mlocked_buffer_pins_zeroizes_isolates_pages_and_redacts_debug() {
         LockStatus::Locked | LockStatus::UnlockedFallback { .. }
     ));
 
-    // Burning A releases A's dedicated page while B stays intact & locked
     buf_a.burn();
     assert!(buf_a.is_empty());
     assert_eq!(buf_b.as_bytes(), secret_b);
@@ -171,7 +170,6 @@ fn gate_cases(default: u32) -> u32 {
     std::env::var("BROXY_GATE_CASES")
         .ok()
         .and_then(|v| v.parse::<u32>().ok())
-        .filter(|&n| n > 0)
         .map_or(default, |n| n.max(default))
 }
 

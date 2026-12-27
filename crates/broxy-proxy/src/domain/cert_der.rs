@@ -2,8 +2,7 @@
 
 use super::cert_ext::{
     BASIC_CONSTRAINTS_OID, KEY_USAGE_OID, NAME_CONSTRAINTS_OID, SKI_OID,
-    probe_dns_from_name_constraints, strip_directory_name_constraints, validate_basic_constraints,
-    validate_known_extension,
+    probe_dns_from_name_constraints, validate_basic_constraints, validate_known_extension,
 };
 use super::der::{
     crypto_error, expect_tag, parse_x509_time, read_der_tlv, validate_algorithm_id,
@@ -311,7 +310,4 @@ pub(crate) fn uncompressed_p256_spki_inner(point: &[u8; 65]) -> Vec<u8> {
     out
 }
 
-/// Strip already-verified `directoryName` subtrees from inner `NameConstraints` DER.
-pub(crate) fn strip_directory_name_constraints_inner(nc_inner: &[u8]) -> Option<Vec<u8>> {
-    strip_directory_name_constraints(nc_inner)
-}
+pub(crate) use super::cert_ext::strip_directory_name_constraints as strip_directory_name_constraints_inner;

@@ -63,11 +63,8 @@ fn cap_discloses_the_addressable_prefix() {
     }
 }
 
-fn gate_cases(default: u32) -> u32 {
-    std::env::var("BROXY_GATE_CASES").map_or(default, |value| {
-        default.max(value.parse().expect("BROXY_GATE_CASES must be a u32"))
-    })
-}
+mod common;
+use common::gate_cases;
 
 fn check_candidate(handle: Option<&str>) {
     for rows in [20, 21] {

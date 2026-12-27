@@ -123,8 +123,10 @@ pub(super) fn scan(
         Position::Authority | Position::LongUserinfo => {
             let len = Section::Path(Route::Ordinary).end(&url[body..]);
             let end = body + len;
-            let host = authority_parts(url, start, body, end, position, syntax);
-            (end, Section::Path(Route::host(host)))
+            (
+                end,
+                authority_parts(url, start, body, end, position, syntax),
+            )
         }
         Position::Between(section) => (body, section),
         Position::Inside(section, exposure) => {
@@ -172,14 +174,14 @@ pub(super) fn scan(
     at
 }
 
-fn authority_parts<'a>(
-    text: &'a str,
+fn authority_parts(
+    text: &str,
     mut start: usize,
     mut body: usize,
     end: usize,
     position: Position,
     syntax: &mut Syntax,
-) -> &'a str {
+) -> Section {
     let authority = &text[body..end];
     let marker = authority.rfind('@');
     let user_end = marker.map_or(end, |i| body + i);
@@ -201,7 +203,7 @@ fn authority_parts<'a>(
     let host = host.split(':').next().unwrap_or(host);
     let section = Section::Path(Route::host(host));
     syntax.unit(start, end, Resume::Web(Position::Between(section)));
-    host
+    section
 }
 
 fn piece(

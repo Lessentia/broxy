@@ -1,8 +1,11 @@
 //! The generator assigns ownership before rendering. Neither side of this oracle calls a detector.
+mod common;
+
 use broxy_scanner::{
     ScanPolicy, ScannerEngine, StreamScanner, domain::stream::redact_whole, redact_text,
 };
 use broxy_vault::{RefHandle, RefKind, SessionSalt, Vault, VaultConfig, VaultError};
+use common::gate_cases;
 use proptest::prelude::*;
 use std::sync::OnceLock;
 
@@ -182,12 +185,6 @@ fn pipe_and_unicode_delimiters_belong_to_the_public_inventory() -> Result<(), Te
         ],
         &[11, 12],
     )
-}
-
-fn gate_cases(default: u32) -> u32 {
-    std::env::var("BROXY_GATE_CASES").map_or(default, |value| {
-        default.max(value.parse().expect("BROXY_GATE_CASES must be a u32"))
-    })
 }
 
 proptest! {

@@ -260,9 +260,22 @@ impl TryFrom<String> for RefHandle {
 mod scan;
 pub use scan::{HandleSpan, compact_handles, extract_handles, is_tainted_text, iter_handles};
 
+const MAX_HEX_ID_BYTES: usize = 24;
+// A four-byte tag and a 20-digit length bound every passport with a preview.
+const _: () = assert!(
+    HANDLE_PREFIX.len()
+        + "uuid_".len()
+        + MAX_HEX_ID_BYTES
+        + "|len=".len()
+        + 20
+        + "|abcd..wxyz".len()
+        + HANDLE_SUFFIX.len()
+        <= MAX_HANDLE_BYTES
+);
+
 fn format_passport(kind: RefKind, hex_id: &str, value: &[u8]) -> String {
     let len = value.len();
-    let preview = if len >= 10 {
+    if len >= 10 {
         let head = value.get(..4).unwrap_or(&[]);
         let tail = value.get(len.saturating_sub(4)..).unwrap_or(&[]);
         let head_ok = head.iter().all(|b| is_passport_preview_byte(*b));
@@ -273,32 +286,21 @@ fn format_passport(kind: RefKind, hex_id: &str, value: &[u8]) -> String {
         if head_ok && tail_ok && body_graphic {
             let head_str = std::str::from_utf8(head).unwrap_or("");
             let tail_str = std::str::from_utf8(tail).unwrap_or("");
-            let candidate = format!(
+            return format!(
                 "{HANDLE_PREFIX}{}_{hex_id}|len={len}|{head_str}..{tail_str}{HANDLE_SUFFIX}",
                 kind.tag()
             );
-            (candidate.len() <= MAX_HANDLE_BYTES).then_some(candidate)
-        } else {
-            None
         }
-    } else {
-        None
-    };
-    preview.unwrap_or_else(|| {
-        let len_only = format!(
-            "{HANDLE_PREFIX}{}_{hex_id}|len={len}{HANDLE_SUFFIX}",
-            kind.tag()
-        );
-        if len_only.len() <= MAX_HANDLE_BYTES {
-            len_only
-        } else {
-            format!("{HANDLE_PREFIX}{}_{hex_id}{HANDLE_SUFFIX}", kind.tag())
-        }
-    })
+    }
+    format!(
+        "{HANDLE_PREFIX}{}_{hex_id}|len={len}{HANDLE_SUFFIX}",
+        kind.tag()
+    )
 }
 
 fn is_valid_hex_id(id: &str) -> bool {
-    (4..=24).contains(&id.len()) && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    (4..=MAX_HEX_ID_BYTES).contains(&id.len())
+        && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn is_passport_preview_byte(b: u8) -> bool {

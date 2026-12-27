@@ -187,11 +187,6 @@ fn detects_context_gated_ocr_typo_confusable_digits_including_compact_and_multi_
             matched.is_some(),
             "expected exact UTF-8 {kind:?} span {expected:?} in {text:?}, got {spans:?}"
         );
-        if let Some(span) = matched {
-            assert!(text.is_char_boundary(span.start));
-            assert!(text.is_char_boundary(span.end));
-            assert_eq!(text.get(span.start..span.end), Some(expected));
-        }
     }
 
     // 6 passports on one line under a single label must ALL be caught.

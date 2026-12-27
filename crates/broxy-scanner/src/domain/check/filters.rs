@@ -128,22 +128,6 @@ fn is_config_secret_value(value: &str) -> bool {
     {
         return false;
     }
-    let lower = value.to_ascii_lowercase();
-    if matches!(
-        lower.as_str(),
-        "string"
-            | "number"
-            | "boolean"
-            | "object"
-            | "unknown"
-            | "optional"
-            | "nullable"
-            | "required"
-            | "undefined"
-            | "disabled"
-    ) {
-        return false;
-    }
     let has_digit_or_sym = value.bytes().any(|b| {
         b.is_ascii_digit()
             || matches!(

@@ -333,6 +333,5 @@ fn bitmatrix_to_rgb(matrix: &BitMatrix, scale: u32, quiet: u32) -> Result<RgbIma
             }
         }
     }
-    let _check = u32_to_usize(out_w)?;
     Ok(img)
 }

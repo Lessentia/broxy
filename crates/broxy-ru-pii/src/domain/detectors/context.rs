@@ -301,7 +301,7 @@ fn scan_passport_dept_codes(text: &str, out: &mut Vec<DetectedRuSpan>) {
     }
 }
 
-fn take_n_digits(s: &str, n: usize) -> Option<&str> {
+pub(super) fn take_n_digits(s: &str, n: usize) -> Option<&str> {
     let bytes = s.as_bytes();
     let head = bytes.get(..n)?;
     if !head.iter().all(u8::is_ascii_digit) {
@@ -313,7 +313,7 @@ fn take_n_digits(s: &str, n: usize) -> Option<&str> {
     s.get(n..)
 }
 
-fn next_char_index(text: &str, idx: usize) -> usize {
+pub(super) fn next_char_index(text: &str, idx: usize) -> usize {
     text.get(idx..)
         .and_then(|s| s.chars().next())
         .map_or(text.len(), |ch| idx + ch.len_utf8())

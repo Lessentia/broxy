@@ -6,11 +6,8 @@ use broxy_logzoom::{
 use broxy_vault::{RefHandle, RefKind};
 use proptest::prelude::*;
 
-fn gate_cases(default: u32) -> u32 {
-    std::env::var("BROXY_GATE_CASES").map_or(default, |value| {
-        default.max(value.parse().expect("BROXY_GATE_CASES must be a u32"))
-    })
-}
+mod common;
+use common::gate_cases;
 
 fn json_object_of_len(target: usize) -> String {
     let prefix = r#"{"verdict":"PASS","payload":""#;

@@ -23,35 +23,6 @@ pub(in crate::shell::install) struct CreatedDir {
     name: OsString,
 }
 
-#[cfg(test)]
-impl CreatedDir {
-    pub(in crate::shell::install) fn from_existing(
-        target: &Target,
-        logical: PathBuf,
-    ) -> Outcome<Self> {
-        let dest = target.path(&logical)?;
-        let meta = fs::symlink_metadata(&dest)?;
-        #[cfg(target_os = "linux")]
-        let (parent_fd, name) = {
-            let parent = dest.parent().ok_or("missing parent")?;
-            let fd = OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_PATH | libc::O_NOFOLLOW | libc::O_DIRECTORY)
-                .open(parent)?;
-            let name = dest.file_name().ok_or("missing directory name")?.to_owned();
-            (fd, name)
-        };
-        Ok(Self {
-            logical,
-            id: (meta.dev(), meta.ino()),
-            #[cfg(target_os = "linux")]
-            parent_fd,
-            #[cfg(target_os = "linux")]
-            name,
-        })
-    }
-}
-
 pub(in crate::shell::install) fn create_config_dir(
     target: &Target,
     config: &Path,

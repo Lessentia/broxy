@@ -224,9 +224,6 @@ fn push_mapped_hits(
         let Some(sub) = text.get(orig_start..orig_end) else {
             continue;
         };
-        if sub.is_empty() {
-            continue;
-        }
         if let Some(existing) = out.iter_mut().find(|h| h.substring == sub) {
             existing.kind = super::strictest(existing.kind, kind);
         } else {

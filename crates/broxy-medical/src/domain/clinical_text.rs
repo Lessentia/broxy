@@ -59,14 +59,13 @@ fn scrub_single_line(
     let indent = line.get(..indent_len).unwrap_or("");
     let lower = trimmed.to_lowercase();
 
-    if let Some((prefix, rest)) = match_prefix(&lower, trimmed, DOB_PREFIXES) {
+    if let Some((_, rest)) = match_prefix(&lower, trimmed, DOB_PREFIXES) {
         if let Ok(dob) = parse_any_date(rest.trim()) {
             *removed += 1;
             let age = anchor.age_bucket(dob).format_token();
             return format!("{indent}Age: {age}");
         }
         *removed += 1;
-        let _ = prefix;
         return format!("{indent}Age: [REDACTED]");
     }
 
@@ -114,44 +113,17 @@ pub fn count_residual_direct_ids(text: &str) -> usize {
 }
 
 fn scrub_inline_identifiers(input: &str) -> (String, usize) {
-    let mut removed = 0usize;
-    let (s1, c1) = replace_snils(input);
-    removed += c1;
-    let (s2, c2) = replace_oms(&s1);
-    removed += c2;
-    let (s3, c3) = replace_passport(&s2);
-    removed += c3;
-    let (s4, c4) = replace_phone(&s3);
-    removed += c4;
-    let (s5, c5) = replace_email(&s4);
-    removed += c5;
-    (s5, removed)
-}
-
-/// Replaces SNILS (`NNN-NNN-NNN NN`).
-fn replace_snils(text: &str) -> (String, usize) {
-    replace_pattern(text, "[SNILS_REDACTED]", is_snils_at)
-}
-
-/// Replaces 16-digit Russian OMS policy numbers (contiguous or grouped in 4s).
-fn replace_oms(text: &str) -> (String, usize) {
-    replace_pattern(text, "[OMS_REDACTED]", is_oms_at)
-}
-
-/// Replaces Russian internal passport numbers (`NN NN NNNNNN` or `NNNN NNNNNN`).
-fn replace_passport(text: &str) -> (String, usize) {
-    replace_pattern(text, "[PASSPORT_REDACTED]", is_passport_at)
-}
-
-/// Replaces Russian phone numbers (`+7...` or `8(9...)...`).
-fn replace_phone(text: &str) -> (String, usize) {
-    replace_pattern(text, "[PHONE_REDACTED]", is_phone_at)
+    let (s1, c1) = replace_pattern(input, "[SNILS_REDACTED]", is_snils_at);
+    let (s2, c2) = replace_pattern(&s1, "[OMS_REDACTED]", is_oms_at);
+    let (s3, c3) = replace_pattern(&s2, "[PASSPORT_REDACTED]", is_passport_at);
+    let (s4, c4) = replace_pattern(&s3, "[PHONE_REDACTED]", is_phone_at);
+    let (text, emails) = replace_email(&s4);
+    (text, c1 + c2 + c3 + c4 + emails)
 }
 
 fn replace_email(text: &str) -> (String, usize) {
     let mut out = String::with_capacity(text.len());
     let mut count = 0usize;
-    let mut idx = 0usize;
     for part in text.split_inclusive(|c: char| {
         c.is_whitespace() || matches!(c, ',' | ';' | '"' | '<' | '>' | '(' | ')')
     }) {
@@ -166,9 +138,7 @@ fn replace_email(text: &str) -> (String, usize) {
         } else {
             out.push_str(part);
         }
-        idx += part.len();
     }
-    let _ = idx;
     (out, count)
 }
 
@@ -206,6 +176,7 @@ fn replace_pattern(
     (out, count)
 }
 
+/// SNILS in NNN-NNN-NNN NN format.
 fn is_snils_at(bytes: &[u8], start: usize) -> Option<usize> {
     let s = bytes.get(start..start + 14)?;
     let ok = digits(s, 0..3)
@@ -218,6 +189,7 @@ fn is_snils_at(bytes: &[u8], start: usize) -> Option<usize> {
     ok.then_some(14)
 }
 
+/// OMS numbers, contiguous or grouped in fours.
 fn is_oms_at(bytes: &[u8], start: usize) -> Option<usize> {
     if let Some(s) = bytes.get(start..start + 16)
         && s.iter().all(u8::is_ascii_digit)
@@ -235,6 +207,7 @@ fn is_oms_at(bytes: &[u8], start: usize) -> Option<usize> {
     grouped.then_some(19)
 }
 
+/// Russian internal passport numbers with a four-digit or split series.
 fn is_passport_at(bytes: &[u8], start: usize) -> Option<usize> {
     if let Some(s) = bytes.get(start..start + 12)
         && digits(s, 0..2)
@@ -250,6 +223,7 @@ fn is_passport_at(bytes: &[u8], start: usize) -> Option<usize> {
     ok.then_some(11)
 }
 
+/// Russian phone numbers starting with +7 or 8.
 fn is_phone_at(bytes: &[u8], start: usize) -> Option<usize> {
     let first = *bytes.get(start)?;
     if first != b'+' && first != b'8' {
@@ -265,9 +239,6 @@ fn is_phone_at(bytes: &[u8], start: usize) -> Option<usize> {
             digit_count += 1;
             pos += 1;
         } else if (pos == start && b == b'+') || matches!(b, b' ' | b'-' | b'(' | b')') {
-            if digit_count >= 11 {
-                break;
-            }
             pos += 1;
         } else {
             break;

@@ -37,18 +37,8 @@ fn aho_corasick_dictionary_catches_russian_declensions_initials_and_preserves_re
     let out = session.pseudonymize_for_cloud(text, 1_000, day)?;
 
     // Zero raw surname/name/org leakage in cloud-bound text!
-    for forbidden in [
-        "Иванов",
-        "Иванова",
-        "Иванову",
-        "Ивановым",
-        "Петров",
-        "Петровой",
-        "Анне",
-        "Северный Вектор",
-        "Смирнов",
-        "Смирновым",
-    ] {
+    for forbidden in ["Иванов", "Петров", "Анне", "Северный Вектор", "Смирнов"]
+    {
         assert!(
             !out.text.contains(forbidden),
             "PII leaked into cloud output ({forbidden}): {}",

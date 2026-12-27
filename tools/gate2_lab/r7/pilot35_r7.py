@@ -514,7 +514,7 @@ def validate_post_substitution_grammar(
         if kind == "person":
             gender = infer_person_gender(span_val)
             if gender is not None:
-                # Inspect local clause window around the person span (split by strong clause delimiters, excluding comments)
+                # Check gender cues within 90 characters on either side of the person span.
                 clause_start = max(0, pos - 90)
                 clause_end = min(len(t), pos + len(span_val) + 90)
                 window = t[clause_start:pos] + " " + t[pos + len(span_val):clause_end]
@@ -691,8 +691,6 @@ def render_pair(job: dict, idx: int, raw_priv: str, raw_pub: str):
 
     if rendered_priv == rendered_pub:
         return None, None, "identical_after_sub"
-    if span_val not in rendered_priv:
-        return None, None, "span_not_found"
 
     # Post-substitution Russian grammatical agreement validation on BOTH sides!
     is_code = sub_tag in ("bsl_1c", "query_1c")

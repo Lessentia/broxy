@@ -1,4 +1,4 @@
-//! Closed-world local diagnostic projection, O(1)-bounded aggregation, and sound comparison.
+//! Local diagnostics retain a bounded set of records per input for comparison.
 //! Zero daemon state, zero reverse lookup, zero arbitrary text crossing the boundary.
 mod comparison;
 mod parse;

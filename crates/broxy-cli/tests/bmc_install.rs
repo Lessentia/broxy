@@ -86,7 +86,6 @@ struct State {
 enum Action {
     Install,
     Uninstall,
-    Verify,
     Next,
     Stop,
     StopDuringSave,
@@ -264,7 +263,6 @@ fn transition(mut s: State, a: Action) -> State {
             Some(_) => (),
             None => s.pending_receipt = false,
         },
-        Verify => (),
         Next => tick(&mut s),
         Stop => s.pc = Pc::Idle,
         StopDuringSave => {
@@ -280,9 +278,8 @@ fn transition(mut s: State, a: Action) -> State {
 
 fn actions(s: State, mut visit: impl FnMut(Action)) {
     if s.pc == Pc::Idle {
-        for a in [Install, Uninstall, Verify] {
-            visit(a);
-        }
+        visit(Install);
+        visit(Uninstall);
     } else {
         visit(Next);
         visit(Stop);
@@ -375,7 +372,8 @@ fn exhaustive() {
             if a == Next && !external_intact(s, next) {
                 issue("external entry changed");
             }
-            if a == Verify
+            // Install visits each idle state once. Verify the state before the transition.
+            if a == Install
                 && s.phase.is_some()
                 && verify_strict(s)
                 && (s.pending != ScratchRec::None
@@ -768,7 +766,7 @@ fn completed_install_matches_the_projection() -> Result<()> {
     assert!(!cli(root, "install")?);
     assert!(!cli(root, "uninstall")?);
     assert_eq!(fs::read(&managed)?, original);
-    // Restore original recorded inode metadata in receipt to verify normal clean uninstall.
+    // Record the replacement inode so a normal uninstall can proceed.
     let mut patched: Value = serde_json::from_slice(&fs::read(&journal)?)?;
     let managed_meta = fs::metadata(&managed)?;
     patched["files"][format!("{CONFIG}/env.sh")]["device"] = json!(managed_meta.dev());
@@ -779,6 +777,24 @@ fn completed_install_matches_the_projection() -> Result<()> {
     assert!(!journal.try_exists()? && !dir.join("ca").try_exists()?);
     assert_eq!(fs::read(&policy)?, b"profile = 'dev'\n");
     Ok(())
+}
+
+fn write_directory_receipt(
+    dir: &Path,
+    config: &str,
+    recorded: &[&str],
+    phase: Phase,
+) -> Result<std::path::PathBuf> {
+    let parent = Path::new(config).parent().ok_or("missing config parent")?;
+    let directories: Vec<_> = recorded.iter().map(|path| parent.join(path)).collect();
+    let receipt = json!({
+        "broxy_receipt": 1, "files": {}, "directories": directories,
+        "ca": format!("{config}/ca"), "account": false, "activation": "Files",
+        "phase": format!("{phase:?}"), "complete": phase == Phase::Complete
+    });
+    let journal = dir.join("install-receipt.json");
+    fs::write(&journal, serde_json::to_vec(&receipt)?)?;
+    Ok(journal)
 }
 
 #[test]
@@ -792,21 +808,8 @@ fn uninstall_recovers_nested_zero_mode_dir_and_preserves_foreign_under_readonly_
     fs::create_dir_all(&dir)?;
     fs::create_dir_all(&systemd)?;
     fs::set_permissions(&systemd, fs::Permissions::from_mode(0o000))?;
-    let receipt = json!({
-        "broxy_receipt": 1,
-        "files": {},
-        "directories": [
-            "/home/broxy/.config/systemd",
-            "/home/broxy/.config/systemd/user"
-        ],
-        "ca": format!("{CONFIG}/ca"),
-        "account": false,
-        "activation": "Files",
-        "phase": "Pending",
-        "complete": false
-    });
-    let journal = dir.join("install-receipt.json");
-    fs::write(&journal, serde_json::to_vec(&receipt)?)?;
+    let journal =
+        write_directory_receipt(&dir, CONFIG, &["systemd", "systemd/user"], Phase::Pending)?;
     assert!(cli(root, "uninstall")?);
     assert!(!systemd.try_exists()? && !journal.try_exists()?);
 
@@ -820,18 +823,7 @@ fn uninstall_recovers_nested_zero_mode_dir_and_preserves_foreign_under_readonly_
     fs::create_dir_all(&managed_sub)?;
     fs::write(managed_sub.join("foreign.txt"), b"keep")?;
     fs::set_permissions(&ro_parent, fs::Permissions::from_mode(0o500))?;
-    let receipt2 = json!({
-        "broxy_receipt": 1,
-        "files": {},
-        "directories": ["/home/broxy/.config/ro_parent/sub"],
-        "ca": format!("{CONFIG}/ca"),
-        "account": false,
-        "activation": "Files",
-        "phase": "Complete",
-        "complete": true
-    });
-    let journal2 = dir2.join("install-receipt.json");
-    fs::write(&journal2, serde_json::to_vec(&receipt2)?)?;
+    let journal2 = write_directory_receipt(&dir2, CONFIG, &["ro_parent/sub"], Phase::Complete)?;
     let ok = cli(root2, "uninstall")?;
     fs::set_permissions(&ro_parent, fs::Permissions::from_mode(0o700))?;
     assert!(ok);
@@ -857,13 +849,7 @@ fn uninstall_handles_readonly_parent_unreadable_child_and_unrecorded_ancestor() 
     let child1_nlink = fs::symlink_metadata(&child1)?.nlink();
     let can_preserve_child1 =
         fs::read_dir(&child1).is_ok() || (cfg!(target_os = "linux") && child1_nlink > 2);
-    let r1 = json!({
-        "broxy_receipt": 1, "files": {}, "directories": ["/home/broxy/.config/ro_sub/sub"],
-        "ca": format!("{CONFIG}/ca"), "account": false, "activation": "Files",
-        "phase": "Complete", "complete": true
-    });
-    let j1 = dir1.join("install-receipt.json");
-    fs::write(&j1, serde_json::to_vec(&r1)?)?;
+    let j1 = write_directory_receipt(&dir1, CONFIG, &["ro_sub/sub"], Phase::Complete)?;
     let ok1 = cli(root1, "uninstall")?;
     let child1_mode = fs::symlink_metadata(&child1)?.mode() & 0o7777;
     fs::set_permissions(&ro1, fs::Permissions::from_mode(0o700))?;
@@ -894,13 +880,7 @@ fn uninstall_handles_readonly_parent_unreadable_child_and_unrecorded_ancestor() 
     let child2_nlink = fs::symlink_metadata(&child2)?.nlink();
     let read_denied = fs::read_dir(&child2).is_err();
     let linux_nlink_preserved = cfg!(target_os = "linux") && child2_nlink > 2;
-    let r2 = json!({
-        "broxy_receipt": 1, "files": {}, "directories": ["/home/broxy/.config/ro_file/sub"],
-        "ca": format!("{CONFIG}/ca"), "account": false, "activation": "Files",
-        "phase": "Complete", "complete": true
-    });
-    let j2 = dir2.join("install-receipt.json");
-    fs::write(&j2, serde_json::to_vec(&r2)?)?;
+    let j2 = write_directory_receipt(&dir2, CONFIG, &["ro_file/sub"], Phase::Complete)?;
     let ok2 = cli(root2, "uninstall")?;
     let child2_mode = fs::symlink_metadata(&child2)?.mode() & 0o7777;
     fs::set_permissions(&ro2, fs::Permissions::from_mode(0o700))?;
@@ -925,14 +905,7 @@ fn uninstall_handles_readonly_parent_unreadable_child_and_unrecorded_ancestor() 
     fs::create_dir_all(mid3.join("leaf"))?;
     fs::set_permissions(&mid3, fs::Permissions::from_mode(0o000))?;
     let search_denied = fs::symlink_metadata(mid3.join("leaf")).is_err();
-    let r3 = json!({
-        "broxy_receipt": 1, "files": {},
-        "directories": ["/home/broxy/.config/a", "/home/broxy/.config/a/mid/leaf"],
-        "ca": format!("{CONFIG}/ca"), "account": false, "activation": "Files",
-        "phase": "Pending", "complete": false
-    });
-    let j3 = dir3.join("install-receipt.json");
-    fs::write(&j3, serde_json::to_vec(&r3)?)?;
+    let j3 = write_directory_receipt(&dir3, CONFIG, &["a", "a/mid/leaf"], Phase::Pending)?;
     let ok3 = cli(root3, "uninstall")?;
     fs::set_permissions(&mid3, fs::Permissions::from_mode(0o700))?;
     if search_denied {
@@ -1009,14 +982,7 @@ fn uninstall_retains_receipt_when_recorded_ancestor_cannot_be_removed_and_preser
     fs::write(target_dir.join("data.txt"), b"intact")?;
     let leaf = root.join("home/broxy/.config/replaced_leaf");
     std::os::unix::fs::symlink(&target_dir, &leaf)?;
-    let receipt = json!({
-        "broxy_receipt": 1, "files": {},
-        "directories": ["/home/broxy/.config/replaced_leaf"],
-        "ca": format!("{CONFIG}/ca"), "account": false, "activation": "Files",
-        "phase": "Complete", "complete": true
-    });
-    let journal = dir.join("install-receipt.json");
-    fs::write(&journal, serde_json::to_vec(&receipt)?)?;
+    let journal = write_directory_receipt(&dir, CONFIG, &["replaced_leaf"], Phase::Complete)?;
     assert!(cli(root, "uninstall")?);
     assert!(!journal.try_exists()?);
     assert!(fs::symlink_metadata(&leaf)?.is_symlink());
@@ -1035,14 +1001,12 @@ fn uninstall_retains_receipt_when_recorded_ancestor_cannot_be_removed_and_preser
     fs::write(ext_h.join("marker.txt"), b"keep-hardened")?;
     let sys_leaf = etc_systemd.join("system");
     std::os::unix::fs::symlink(&ext_h, &sys_leaf)?;
-    let h_receipt = json!({
-        "broxy_receipt": 1, "files": {},
-        "directories": ["/etc/systemd/system"],
-        "ca": "/etc/broxy/ca", "account": false, "activation": "Files",
-        "phase": "Pending", "complete": false
-    });
-    let h_journal = etc_broxy.join("install-receipt.json");
-    fs::write(&h_journal, serde_json::to_vec(&h_receipt)?)?;
+    let h_journal = write_directory_receipt(
+        &etc_broxy,
+        "/etc/broxy",
+        &["systemd/system"],
+        Phase::Pending,
+    )?;
     let h_ok = Command::new(env!("CARGO_BIN_EXE_broxy"))
         .args(["uninstall", "--hardened", "--root"])
         .arg(root_h)

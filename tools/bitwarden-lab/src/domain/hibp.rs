@@ -124,17 +124,13 @@ pub enum HibpStatus {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HibpRangeRequest {
     prefix: Sha1Prefix,
-    add_padding: bool,
 }
 
 impl HibpRangeRequest {
     /// Constructs a canonical range request with mandatory `Add-Padding: true`.
     #[must_use]
     pub const fn new(prefix: Sha1Prefix) -> Self {
-        Self {
-            prefix,
-            add_padding: true,
-        }
+        Self { prefix }
     }
 
     /// Returns the 5-hex k-Anonymity prefix.
@@ -146,7 +142,7 @@ impl HibpRangeRequest {
     /// Always returns `true` (`Add-Padding: true` header is mandatory).
     #[must_use]
     pub const fn add_padding(&self) -> bool {
-        self.add_padding
+        true
     }
 
     /// Formats the canonical HIBP range endpoint URL (no query parameters or PII).

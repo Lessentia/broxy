@@ -106,7 +106,12 @@ fn live_proxy_visuald_and_gate2d_e2e() -> TestResult {
     )?;
     assert_eq!(alias_epoch.len(), 16);
     let fx = build_e2e_fixtures()?;
-    let (upstream_addr, upstream_stop, srv) = spawn_mock_upstream(alias_epoch.clone())?;
+    let (upstream_addr, upstream_stop, srv) = spawn_mock_upstream([
+        format!("Оплата согласована для [V{alias_epoch}_1]"),
+        format!("Сверка 90: [V{alias_epoch}_1] и [V{alias_epoch}_6]"),
+        format!("Сверка 180: [V{alias_epoch}_11]"),
+        "PDF документ принят".to_owned(),
+    ])?;
 
     let session = SessionDaemon::spawn_default()?;
     run_proxy_exchange(
@@ -185,7 +190,7 @@ fn build_e2e_fixtures() -> Result<E2eFixtures, Box<dyn Error>> {
 
 type UpstreamHandle = (SocketAddr, Arc<AtomicBool>, thread::JoinHandle<Vec<String>>);
 
-fn spawn_mock_upstream(epoch: String) -> Result<UpstreamHandle, Box<dyn Error>> {
+fn spawn_mock_upstream<const N: usize>(replies: [String; N]) -> Result<UpstreamHandle, Box<dyn Error>> {
     let upstream = TcpListener::bind("127.0.0.1:0")?;
     upstream.set_nonblocking(true)?;
     let addr = upstream.local_addr()?;
@@ -203,21 +208,8 @@ fn spawn_mock_upstream(epoch: String) -> Result<UpstreamHandle, Box<dyn Error>> 
                     }
                     let idx = received.len();
                     received.push(read_http_body(&mut c));
-                    let reply = match idx {
-                        0 => format!(
-                            r#"{{"choices":[{{"message":{{"content":"Оплата согласована для [V{epoch}_1]"}}}}]}}"#
-                        ),
-                        1 => format!(
-                            r#"{{"choices":[{{"message":{{"content":"Сверка 90: [V{epoch}_1] и [V{epoch}_6]"}}}}]}}"#
-                        ),
-                        2 => format!(
-                            r#"{{"choices":[{{"message":{{"content":"Сверка 180: [V{epoch}_11]"}}}}]}}"#
-                        ),
-                        3 => r#"{"choices":[{"message":{"content":"PDF документ принят"}}]}"#
-                            .to_owned(),
-                        _ => r#"{"choices":[{"message":{"content":"UNEXPECTED_OUTAGE_HIT"}}]}"#
-                            .to_owned(),
-                    };
+                    let content = replies.get(idx).map_or("UNEXPECTED_OUTAGE_HIT", String::as_str);
+                    let reply = json!({"choices":[{"message":{"content":content}}]}).to_string();
                     let resp = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
                         reply.len()

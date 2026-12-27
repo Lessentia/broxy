@@ -11,8 +11,8 @@ use crate::domain::args::{CheckArgs, CheckFormat, CheckSource};
 use broxy_ast::{CommitIndexScope, GitCommitIntent};
 use broxy_ops::read_bounded;
 use broxy_scanner::{
-    CheckReport, PrivacyMode, ScannerEngine, check_commit_message, check_parsed_diff, check_text,
-    parse_unified_diff, strip_git_commit_comments,
+    CheckReport, PrivacyMode, ScannerEngine, check_parsed_diff, check_text, parse_unified_diff,
+    strip_git_commit_comments,
 };
 use git_ops::{
     BlobInspection, MAX_CHECK_INPUT_BYTES, effective_hooks_dir, has_broxy_hook,
@@ -83,9 +83,6 @@ pub(super) fn pre_exec_git_commit_check(
     intent: &GitCommitIntent,
     endpoint: Option<&Endpoint>,
 ) -> Result<(), String> {
-    if intent.commits.is_empty() {
-        return Ok(());
-    }
     let engine = ScannerEngine::new().map_err(|e| format!("scanner init failed: {e}"))?;
     let vault = endpoint.map(as_query);
     let mut combined = CheckReport::default();
@@ -155,11 +152,7 @@ fn check_git_scope(
     vault: Option<&dyn VaultQuery>,
 ) -> Result<(CheckReport, bool), String> {
     let raw = read_git_diff(repo_dir, scope)?;
-    let parsed = parse_unified_diff(&raw);
-    let mut report = check_parsed_diff(engine, &parsed, privacy);
-    if let Some(q) = vault {
-        append_diff_vault_findings(q, &parsed, &mut report)?;
-    }
+    let (mut report, _) = check_diff_bytes(engine, &raw, privacy, vault)?;
     let binary_paths = list_binary_paths(repo_dir, scope)?;
     let mut genuine_binaries = 0usize;
     for path in &binary_paths {
@@ -213,19 +206,12 @@ fn check_commit_msg_text(
     vault: Option<&dyn VaultQuery>,
     strip_scissor: bool,
 ) -> Result<(CheckReport, bool), String> {
-    let (mut report, vault_text) = if strip_scissor {
-        (
-            check_commit_message(engine, raw, privacy),
-            strip_git_commit_comments(raw),
-        )
-    } else {
-        (
-            check_text(engine, raw, Some("COMMIT_EDITMSG"), privacy),
-            raw.to_owned(),
-        )
-    };
+    let visible = strip_scissor.then(|| strip_git_commit_comments(raw));
+    let text = visible.as_deref().unwrap_or(raw);
+    let label = Some("COMMIT_EDITMSG");
+    let mut report = check_text(engine, text, label, privacy);
     if let Some(q) = vault {
-        append_plain_vault_findings(q, &vault_text, Some("COMMIT_EDITMSG"), &mut report)?;
+        append_plain_vault_findings(q, text, label, &mut report)?;
     }
     Ok((report, vault.is_some()))
 }
@@ -237,26 +223,18 @@ fn check_plain_inputs(
     vault: Option<&dyn VaultQuery>,
 ) -> Result<(CheckReport, bool), String> {
     let mut report = CheckReport::default();
-    if files.is_empty() {
-        let bytes = read_input_bytes(None)?;
+    let stdin = files.is_empty().then_some(None);
+    for path in files.iter().map(|p| Some(p.as_path())).chain(stdin) {
+        let bytes = read_input_bytes(path)?;
         let text = String::from_utf8_lossy(&bytes);
-        report = check_text(engine, &text, None, privacy);
-        if let Some(q) = vault {
-            append_plain_vault_findings(q, &text, None, &mut report)?;
-        }
-        return Ok((report, vault.is_some()));
-    }
-    for path in files {
-        let bytes = read_input_bytes(Some(path))?;
-        let text = String::from_utf8_lossy(&bytes);
-        let label = path.to_string_lossy();
-        let file_report = check_text(engine, &text, Some(&label), privacy);
+        let label = path.map(Path::to_string_lossy);
+        let file_report = check_text(engine, &text, label.as_deref(), privacy);
         report.scanned_hunks = report
             .scanned_hunks
             .saturating_add(file_report.scanned_hunks);
         report.findings.extend(file_report.findings);
         if let Some(q) = vault {
-            append_plain_vault_findings(q, &text, Some(&label), &mut report)?;
+            append_plain_vault_findings(q, &text, label.as_deref(), &mut report)?;
         }
     }
     Ok((report, vault.is_some()))

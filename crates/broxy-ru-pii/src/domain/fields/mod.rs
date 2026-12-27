@@ -193,13 +193,7 @@ const FIELD_RULES: &[(&[&str], RuEntityKind)] = &[
         RuEntityKind::AddressRf,
     ),
     (
-        &[
-            "датарождения",
-            "местоРождения",
-            "месторождения",
-            "birthdate",
-            "dob",
-        ],
+        &["датарождения", "месторождения", "birthdate", "dob"],
         RuEntityKind::BirthDate,
     ),
     (
@@ -219,10 +213,7 @@ pub fn classify_field_name(raw_key: &str) -> FieldClassification {
         return FieldClassification::SafePreserved(safe);
     }
     for &(aliases, kind) in FIELD_RULES {
-        if aliases
-            .iter()
-            .any(|&alias| matches_normalized(&norm, alias))
-        {
+        if aliases.contains(&norm.as_str()) {
             return FieldClassification::Pii(kind);
         }
     }
@@ -262,11 +253,6 @@ fn match_safe_field(norm: &str) -> Option<SafeFieldReason> {
         return Some(SafeFieldReason::BslCodeMetadata);
     }
     None
-}
-
-fn matches_normalized(norm: &str, alias: &str) -> bool {
-    let alias_norm = normalize_field_key(alias);
-    norm == alias_norm
 }
 
 fn match_compound_suffix(norm: &str) -> Option<RuEntityKind> {

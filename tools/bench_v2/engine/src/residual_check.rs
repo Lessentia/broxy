@@ -227,11 +227,9 @@ pub fn project_spans_with_prefer(
             continue;
         }
         let mut cursor = 0;
-        let mut found = false;
         while let Some(tail) = view.text().get(cursor..)
             && let Some(i) = tail.find(value)
         {
-            found = true;
             let start = cursor + i;
             let original = view
                 .original(start..start + value.len())
@@ -241,9 +239,6 @@ pub fn project_spans_with_prefer(
                 return Err("too many spans");
             }
             cursor = view.text().ceil_char_boundary(start + 1);
-        }
-        if !found {
-            return Err("unmatched model text");
         }
     }
     merge_prefer(source, spans)

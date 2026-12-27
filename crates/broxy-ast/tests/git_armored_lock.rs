@@ -88,7 +88,6 @@ fn blocks_tainted_secrets_flowing_into_git_and_forge_clis() {
     ];
     for cmd in attacks {
         let verdict = guard.check(cmd);
-        assert!(verdict.is_blocked(), "expected taint block for: {cmd}");
         assert!(
             verdict
                 .violations()

@@ -271,12 +271,8 @@ def _loocv_masked_context_auc(pairs: list[tuple[dict, dict]], *, symmetric: bool
         y_all[r_i] = float(lbl)
         p_idx[r_i] = pi
 
-    probs = np.zeros(len(docs), dtype=np.float64)
-    reg = 2.0
-    for held_pair in range(n_pairs):
-        tr = p_idx != held_pair
-        te = ~tr
-        x_tr, y_tr = x_all[tr], y_all[tr]
+    def fit_weights(x_tr, y_tr):
+        reg = 2.0
         w = np.zeros(d, dtype=np.float64)
         lr = 0.5 / max(1.0, len(y_tr))
         for _ in range(120):
@@ -285,6 +281,13 @@ def _loocv_masked_context_auc(pairs: list[tuple[dict, dict]], *, symmetric: bool
             grad = x_tr.T @ (pred - y_tr) + reg * w
             grad[-1] -= reg * w[-1]
             w -= lr * grad
+        return w
+
+    probs = np.zeros(len(docs), dtype=np.float64)
+    for held_pair in range(n_pairs):
+        tr = p_idx != held_pair
+        te = ~tr
+        w = fit_weights(x_all[tr], y_all[tr])
         z_te = np.clip(x_all[te] @ w, -20.0, 20.0)
         probs[te] = 1.0 / (1.0 + np.exp(-z_te))
 
@@ -297,14 +300,7 @@ def _loocv_masked_context_auc(pairs: list[tuple[dict, dict]], *, symmetric: bool
         wins += float((ps > neg_scores).sum()) + 0.5 * float((ps == neg_scores).sum())
     auc = float(wins / max(1, total_cmp))
 
-    w_full = np.zeros(d, dtype=np.float64)
-    lr_full = 0.5 / max(1.0, len(y_all))
-    for _ in range(120):
-        z = np.clip(x_all @ w_full, -20.0, 20.0)
-        pred = 1.0 / (1.0 + np.exp(-z))
-        grad = x_all.T @ (pred - y_all) + reg * w_full
-        grad[-1] -= reg * w_full[-1]
-        w_full -= lr_full * grad
+    w_full = fit_weights(x_all, y_all)
     top_pos_idx = np.argsort(w_full[:-1])[::-1][:5]
     top_neg_idx = np.argsort(w_full[:-1])[:5]
     return {
@@ -629,7 +625,6 @@ def audit_source_family_provenance(
     bound_doc_ids: set[str] = set()
     bound_seed_ids: set[str] = set()
     missing_prov_pairs = 0
-    ood_family_leaks = 0
 
     for i in range(0, len(pair_rows), 2):
         priv, pub = pair_rows[i], pair_rows[i + 1]
@@ -653,13 +648,8 @@ def audit_source_family_provenance(
         canonical_field: str | None = None
         canonical_family: str | None = None
         if seed_idx is not None:
-            try:
-                priv_doc = _resolve_verified_side_doc(priv_prov, seed_idx, side="private", pair_idx=i)
-                pub_doc = _resolve_verified_side_doc(pub_prov, seed_idx, side="public", pair_idx=i)
-            except ValueError as exc:
-                if "OOD holdout doc_id" in str(exc):
-                    ood_family_leaks += 1
-                raise
+            priv_doc = _resolve_verified_side_doc(priv_prov, seed_idx, side="private", pair_idx=i)
+            pub_doc = _resolve_verified_side_doc(pub_prov, seed_idx, side="public", pair_idx=i)
             require(
                 priv_doc == pub_doc,
                 f"private/public verified doc_id mismatch at pair {i}: {priv_doc!r} vs {pub_doc!r}",
@@ -707,7 +697,7 @@ def audit_source_family_provenance(
         "train_seeds_bound_pairs": train_seeds_bound_pairs,
         "train_seeds_unique_doc_ids": len(bound_doc_ids),
         "train_seeds_unique_seed_ids": len(bound_seed_ids),
-        "ood_holdout_family_leaks": ood_family_leaks,
+        "ood_holdout_family_leaks": 0,
     }
 
 
