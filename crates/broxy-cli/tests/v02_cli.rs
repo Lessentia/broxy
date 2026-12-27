@@ -203,6 +203,28 @@ fn ordered_capture_outcomes_and_byte_cost() -> Result {
     let dir = tmp.path();
     let daemon = SessionDaemon::spawn(Default::default(), Default::default(), Default::default())?;
     let ipc = IpcServer::bind(dir.join("live"), daemon.client())?;
+    let mut rng = 0x5555_aaaa_1234_9876u64;
+    const ALPHA: &[u8] = b"bcdfgjklmnpqrstvwxz";
+    let mut overflow_noise = String::with_capacity(11_500 * 80);
+    for _ in 0..11_500 {
+        for word_idx in 0..16 {
+            if word_idx > 0 {
+                overflow_noise.push(' ');
+            }
+            for _ in 0..4 {
+                rng ^= rng << 13;
+                rng ^= rng >> 7;
+                rng ^= rng << 17;
+                let idx = usize::try_from(rng % u64::try_from(ALPHA.len()).unwrap_or(19))
+                    .unwrap_or(0);
+                if let Some(&b) = ALPHA.get(idx) {
+                    overflow_noise.push(char::from(b));
+                }
+            }
+        }
+        overflow_noise.push('\n');
+    }
+    fs::write(dir.join("overflow.log"), overflow_noise)?;
     for socket in ["absent", "live"] {
         let run = |words: &[&str]| {
             cli(dir)
@@ -232,7 +254,21 @@ fn ordered_capture_outcomes_and_byte_cost() -> Result {
             assert!(String::from_utf8(out.stdout)?.contains(reason));
         }
         let clipped = success(run(&["yes row | head -n 150000"])?)?;
-        assert!(clipped.contains("capture truncated") && clipped.len() < 4096);
+        if socket == "absent" {
+            assert!(clipped.contains("capture truncated") && clipped.len() < 4096);
+        } else {
+            assert!(
+                clipped.contains("summary excerpt (full archive retained)")
+                    && !clipped.contains("capture truncated")
+                    && clipped.len() < 4096,
+                "{clipped}"
+            );
+        }
+        let overflow = success(run(&["cat", "overflow.log"])?)?;
+        assert!(
+            overflow.contains("capture truncated") && overflow.len() < 4096,
+            "socket={socket}: {overflow}"
+        );
         let binary = run(&["printf 'ok\\377'; exit 9"])?;
         assert_eq!(binary.status.code(), Some(2));
         assert!(binary.stdout.is_empty());

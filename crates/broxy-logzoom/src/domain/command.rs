@@ -181,16 +181,11 @@ impl RedactedTranscript {
         }
         evidence.map = map;
         let render = |e: &Evidence, h: &str| self.render_evidence(e, h, mode);
-        match store {
-            Some((logs, handle, now)) => {
-                let (text, log_ref) = logs.record_with_ref(handle, evidence, now, render);
-                StoredReport { text, log_ref }
-            }
-            None => StoredReport {
-                text: render(&evidence, ""),
-                log_ref: None,
-            },
-        }
+        let (text, log_ref) = match store {
+            Some((logs, handle, now)) => logs.record_with_ref(handle, evidence, now, render),
+            None => (render(&evidence, ""), None),
+        };
+        StoredReport { text, log_ref }
     }
 
     /// Renders a bounded excerpt while storing a compressed [`BlockLog`] in [`LogStore`].
@@ -204,8 +199,14 @@ impl RedactedTranscript {
     ) -> StoredReport {
         let mut evidence = self.evidence().with_omitted_lines(omitted_lines);
         evidence.raw_bytes = evidence.raw_bytes.max(archive.raw_bytes());
-        if archive.is_truncated() && !self.truncated {
-            evidence = evidence.with_capture_truncation(true);
+        if !self.truncated {
+            if archive.is_truncated() {
+                evidence = evidence.with_capture_truncation(true);
+            } else if excerpt_map.has_gaps() {
+                evidence
+                    .note
+                    .push_str(" | summary excerpt (full archive retained)");
+            }
         }
         evidence.map = excerpt_map;
         let render = |e: &Evidence, h: &str| self.render_evidence(e, h, mode);

@@ -77,6 +77,9 @@ impl LogStore {
         };
         if cap == 0 || archive.ram_bytes() > cap {
             if excerpt_evidence.map.has_gaps() && excerpt_evidence.extent == Extent::Complete {
+                excerpt_evidence.note = excerpt_evidence
+                    .note
+                    .replace(" | summary excerpt (full archive retained)", "");
                 excerpt_evidence.extent = Extent::Truncated;
                 excerpt_evidence.note.push_str(" | store truncated");
             }

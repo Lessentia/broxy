@@ -10,6 +10,7 @@ mod record;
 mod slice_parse;
 mod view;
 pub use entry::{GrepMatch, LogEntry, RawSlice, SliceFormat, parse_numbered_slice};
+pub use slice_parse::MAX_SLICE_RESPONSE_BYTES;
 pub use facts::{FactKey, FactLimit, FactQuery, FieldName, facts_from_view_page};
 pub(super) use pattern::pattern_error;
 pub use view::{ByteBudget, Context, LineRange, LogView, ViewFormat};

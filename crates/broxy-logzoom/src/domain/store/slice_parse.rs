@@ -1,6 +1,10 @@
 //! Shared slice formatting types and numbered-slice parser.
 
+use super::super::window::CAPTURE_BYTES;
 use super::LogZoomError;
+
+/// Maximum UTF-8 bytes returned by a single `slice` / `slice_raw` response (`512 KiB`).
+pub const MAX_SLICE_RESPONSE_BYTES: usize = CAPTURE_BYTES;
 
 /// Output formatting mode for log slice and grep views (P3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,8 +29,108 @@ pub struct GrepMatch {
     pub text: String,
 }
 
-pub(super) const TRUNCATION_NOTICE_PREFIX: &str = "[broxy log truncated: ";
-pub(super) const INCOMPLETE_NOTICE_PREFIX: &str = "[broxy log incomplete: ";
+const TRUNCATION_NOTICE_PREFIX: &str = "[broxy log truncated: ";
+const INCOMPLETE_NOTICE_PREFIX: &str = "[broxy log incomplete: ";
+
+/// Tracks emitted source-line coordinates and byte-budget stop point during `LogEntry::view`.
+#[derive(Debug, Default, Clone, Copy)]
+pub(super) struct SliceEmitState {
+    emitted_first: Option<usize>,
+    emitted_last: Option<usize>,
+    next_unemitted: Option<usize>,
+}
+
+/// Completeness classification of the requested range in the backing archive (P3).
+pub(super) enum ArchiveNoticeKind {
+    Complete { retained_end: usize },
+    Missing { bounds: String },
+}
+
+/// Source-line continuation coordinates when a slice stops at [`MAX_SLICE_RESPONSE_BYTES`].
+pub(super) struct ResponseLimitSpan {
+    emitted_first: usize,
+    emitted_last: usize,
+    next: usize,
+    requested_end: usize,
+}
+
+impl SliceEmitState {
+    pub(super) fn try_push_row(
+        &mut self,
+        text: &mut String,
+        source_line: usize,
+        body: &str,
+        format: SliceFormat,
+    ) -> bool {
+        let prefix = match format {
+            SliceFormat::Numbered => Some(format!("{source_line}: ")),
+            SliceFormat::Raw => None,
+        };
+        let prefix_len = prefix.as_ref().map_or(0, String::len);
+        let row_bytes = prefix_len.saturating_add(body.len()).saturating_add(1);
+        if !text.is_empty() && text.len().saturating_add(row_bytes) > MAX_SLICE_RESPONSE_BYTES {
+            self.next_unemitted = Some(source_line);
+            return false;
+        }
+        if let Some(prefix) = prefix {
+            text.push_str(&prefix);
+        }
+        text.push_str(body);
+        text.push('\n');
+        self.emitted_first.get_or_insert(source_line);
+        self.emitted_last = Some(source_line);
+        true
+    }
+
+    pub(super) fn limit_span(self, requested_end: usize) -> Option<ResponseLimitSpan> {
+        Some(ResponseLimitSpan {
+            emitted_first: self.emitted_first?,
+            emitted_last: self.emitted_last?,
+            next: self.next_unemitted?,
+            requested_end,
+        })
+    }
+}
+
+pub(super) fn format_omission_notice(omitted_lines: usize) -> Option<String> {
+    if omitted_lines == 0 {
+        return None;
+    }
+    let unit = if omitted_lines == 1 { "line" } else { "lines" };
+    Some(format!(
+        "{INCOMPLETE_NOTICE_PREFIX}omitted {omitted_lines} malformed private JSON {unit}]"
+    ))
+}
+
+pub(super) fn format_slice_notice(
+    archive: ArchiveNoticeKind,
+    limit: Option<ResponseLimitSpan>,
+    omitted_lines: usize,
+) -> Option<String> {
+    let omitted_suffix = if omitted_lines > 0 {
+        let unit = if omitted_lines == 1 { "line" } else { "lines" };
+        format!("; omitted {omitted_lines} malformed private JSON {unit}")
+    } else {
+        String::new()
+    };
+    match (archive, limit) {
+        (ArchiveNoticeKind::Complete { .. }, None) => format_omission_notice(omitted_lines),
+        (ArchiveNoticeKind::Complete { retained_end }, Some(span)) => Some(format!(
+            "{TRUNCATION_NOTICE_PREFIX}response limit {MAX_SLICE_RESPONSE_BYTES} bytes reached, \
+             emitted lines {}..={}, next {}..={}; archive complete 1..={retained_end}{omitted_suffix}]",
+            span.emitted_first, span.emitted_last, span.next, span.requested_end
+        )),
+        (ArchiveNoticeKind::Missing { bounds }, None) => Some(format!(
+            "{TRUNCATION_NOTICE_PREFIX}retained lines {bounds}{omitted_suffix}]"
+        )),
+        (ArchiveNoticeKind::Missing { bounds }, Some(span)) => Some(format!(
+            "{TRUNCATION_NOTICE_PREFIX}retained lines {bounds}; response limit \
+             {MAX_SLICE_RESPONSE_BYTES} bytes reached, emitted lines {}..={}, \
+             next {}..={}{omitted_suffix}]",
+            span.emitted_first, span.emitted_last, span.next, span.requested_end
+        )),
+    }
+}
 
 /// Decodes a numbered slice returned by [`super::LogEntry::slice`] into raw lines and any trailing
 /// truncation notice without altering literal log content.

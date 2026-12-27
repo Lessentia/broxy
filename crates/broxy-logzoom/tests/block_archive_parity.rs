@@ -6,10 +6,11 @@ use std::num::NonZeroUsize;
 
 use broxy_logzoom::{
     BlockLog, ByteBudget, CaptureArchive, Context, ExitOutcome, FactKey, FactQuery, LineRange,
-    LogStore, LogStoreConfig, LogView, LogZoomError, MAX_ARCHIVE_RAW_BYTES, RedactedTranscript,
-    ReportMode, TranscriptCapture, ViewFormat,
+    LogStore, LogStoreConfig, LogView, LogZoomError, MAX_ARCHIVE_RAW_BYTES,
+    MAX_SLICE_RESPONSE_BYTES, RedactedTranscript, ReportMode, TranscriptCapture, ViewFormat,
     domain::archive::lz::{compress_block, decompress_block_into},
     domain::window::{CAPTURE_BYTES, LineMap},
+    parse_numbered_slice,
 };
 use broxy_vault::{RefHandle, RefKind};
 
@@ -240,6 +241,11 @@ fn homogeneous_middle_lossless_recovery_across_formats() -> TestResult {
         assert!(
             !report.text.contains("capture truncated"),
             "{fmt_name} falsely claimed capture truncated: {}",
+            report.text
+        );
+        assert!(
+            report.text.contains("summary excerpt (full archive retained)"),
+            "{fmt_name} missing honest full-archive excerpt note: {}",
             report.text
         );
 
@@ -776,5 +782,189 @@ fn heavy_eviction_over_600_blocks_bounds_gaps_and_preserves_exact_line_coordinat
     let triage_json = store.triage_at(handle.as_str(), 20)?;
     let triage_doc: serde_json::Value = serde_json::from_str(&triage_json)?;
     assert_eq!(triage_doc["truncated"], true);
+    Ok(())
+}
+
+#[test]
+fn slice_response_byte_limit_distinguishes_complete_archive_from_evicted_archive() -> TestResult {
+    // 1) Complete >1.4 MiB BlockLog: excerpt has gaps, archive is complete.
+    let total_lines = 20_000usize;
+    let mut payload = String::with_capacity(total_lines * 80);
+    for line_no in 1..=total_lines {
+        payload.push_str(&format!(
+            "line={line_no:05} status=ok service=worker payload=repeatable_text_for_compression\n"
+        ));
+    }
+    assert!(payload.len() > 1024 * 1024);
+
+    let mut store = LogStore::new();
+    let h_complete = log_handle("9999000011112222")?;
+    let (captured, report) =
+        store_archived(&mut store, h_complete.clone(), &payload, 32 * 1024, ReportMode::Agent, 10)?;
+    assert!(!captured.truncated && !captured.block_log.is_truncated());
+    assert!(!captured.excerpt_jumps.is_empty());
+    assert!(
+        report.text.contains("summary excerpt (full archive retained)")
+            && !report.text.contains("capture truncated"),
+        "unexpected complete archive report: {}",
+        report.text
+    );
+
+    // Full raw pagination via `next` reconstructs the entire >1.4 MiB payload with 0 gaps/dupes.
+    let mut reconstructed = String::with_capacity(payload.len());
+    let mut cursor = 1usize;
+    let mut pages = 0usize;
+    loop {
+        let page = store.slice_raw_at(h_complete.as_str(), cursor, total_lines, 20)?;
+        assert!(page.text.len() <= MAX_SLICE_RESPONSE_BYTES);
+        assert!(!page.text.contains("[broxy log truncated:"));
+        reconstructed.push_str(&page.text);
+        pages += 1;
+        match page.truncation_notice {
+            None => break,
+            Some(notice) => {
+                assert!(
+                    notice.starts_with(&format!(
+                        "[broxy log truncated: response limit {MAX_SLICE_RESPONSE_BYTES} bytes reached, emitted lines {cursor}..="
+                    )),
+                    "unexpected complete-archive limit notice: {notice}"
+                );
+                assert!(
+                    notice.contains(&format!("; archive complete 1..={total_lines}]")),
+                    "missing archive complete marker: {notice}"
+                );
+                assert!(!notice.contains("retained lines"), "false eviction notice: {notice}");
+                let next_str = notice
+                    .split_once(", next ")
+                    .and_then(|(_, rest)| rest.split("..=").next())
+                    .ok_or_else(|| format!("missing next line in notice: {notice}"))?;
+                let next_line: usize = next_str.parse()?;
+                assert!(next_line > cursor, "no forward progress: {next_line} <= {cursor}");
+                cursor = next_line;
+            }
+        }
+    }
+    assert!(pages >= 3, "expected >= 3 bounded pages, got {pages}");
+    assert_eq!(reconstructed, payload);
+
+    // Numbered slice + parse_numbered_slice round-trip on complete >1 MiB archive.
+    let numbered = store.slice_at(h_complete.as_str(), 1, total_lines, 20)?;
+    let parsed = parse_numbered_slice(&numbered, 1)?;
+    assert!(parsed.text.len() <= MAX_SLICE_RESPONSE_BYTES);
+    let parsed_notice = parsed
+        .truncation_notice
+        .as_deref()
+        .ok_or("expected response limit notice on numbered slice")?;
+    assert!(
+        parsed_notice.contains("response limit ")
+            && parsed_notice.contains(&format!("archive complete 1..={total_lines}]")),
+        "{parsed_notice}"
+    );
+    assert!(payload.starts_with(&parsed.text));
+
+    // Also verify ReportMode::Plain annotates full-archive excerpt honestly.
+    let h_plain = log_handle("9999000011113333")?;
+    let (_, plain_report) =
+        store_archived(&mut store, h_plain, &payload, 32 * 1024, ReportMode::Plain, 15)?;
+    assert!(
+        plain_report.text.contains("summary excerpt (full archive retained)")
+            && !plain_report.text.contains("capture truncated"),
+        "{}",
+        plain_report.text
+    );
+
+    // 2) Evicted BlockLog with retained < 512 KiB: Case 3 (`retained lines {bounds}` only).
+    let mut seed = 0x1234_abcd_5678_ef01u64;
+    let mut noise = String::with_capacity(950 * 1024);
+    let mut noise_lines = 0usize;
+    while noise.len() < 920 * 1024 {
+        noise.push_str(&pseudo_random_ascii_line(&mut seed, 78));
+        noise_lines += 1;
+    }
+    let h_evicted_small = log_handle("9999000011114444")?;
+    let (cap_small, small_report) = store_archived(
+        &mut store,
+        h_evicted_small.clone(),
+        &noise,
+        32 * 1024,
+        ReportMode::Plain,
+        20,
+    )?;
+    assert!(cap_small.truncated && cap_small.block_log.raw_bytes() <= MAX_SLICE_RESPONSE_BYTES);
+    assert!(
+        small_report.text.contains("capture truncated")
+            && !small_report.text.contains("summary excerpt (full archive retained)"),
+        "{}",
+        small_report.text
+    );
+    let small_slice = store.slice_raw_at(h_evicted_small.as_str(), 1, noise_lines, 25)?;
+    assert!(small_slice.text.len() <= MAX_SLICE_RESPONSE_BYTES);
+    let small_notice = small_slice
+        .truncation_notice
+        .as_deref()
+        .ok_or("expected retained lines notice")?;
+    assert!(
+        small_notice.starts_with("[broxy log truncated: retained lines ")
+            && !small_notice.contains("response limit")
+            && !small_notice.contains("archive complete"),
+        "{small_notice}"
+    );
+
+    // 3) Evicted BlockLog with retained > 512 KiB (9+ MiB zip-bomb capped at 8 MiB raw):
+    //    Case 4 (`retained lines {bounds}; response limit ...`).
+    let mut zip = CaptureArchive::new();
+    let chunk = "k=v a=1 b=2 c=3 d=4 e=5 f=6 g=7 h=8 i=9 j=0\n".repeat(1024);
+    for _ in 0..210 {
+        zip.push(&chunk);
+    }
+    let cap_zip = zip.finish();
+    assert!(cap_zip.truncated && cap_zip.block_log.raw_bytes() > MAX_SLICE_RESPONSE_BYTES);
+    let zip_total = cap_zip.block_log.total_source_lines();
+    let zip_map = LineMap::new(cap_zip.excerpt_jumps.clone(), cap_zip.excerpt.lines().count())?;
+    let h_zip = log_handle("9999000011115555")?;
+    let zip_report = RedactedTranscript {
+        capture: TranscriptCapture::Combined(cap_zip.excerpt),
+        outcome: ExitOutcome::Success,
+        truncated: cap_zip.truncated,
+    }
+    .report_archived_stored(
+        cap_zip.block_log,
+        zip_map,
+        0,
+        (&mut store, h_zip.clone(), 30),
+        ReportMode::Plain,
+    );
+    assert!(
+        zip_report.text.contains("capture truncated")
+            && !zip_report.text.contains("summary excerpt (full archive retained)"),
+        "{}",
+        zip_report.text
+    );
+    let zip_slice = store.slice_raw_at(h_zip.as_str(), 1, zip_total, 35)?;
+    assert!(zip_slice.text.len() <= MAX_SLICE_RESPONSE_BYTES);
+    let zip_notice = zip_slice
+        .truncation_notice
+        .as_deref()
+        .ok_or("expected combined eviction + response limit notice")?;
+    assert!(
+        zip_notice.starts_with("[broxy log truncated: retained lines ")
+            && zip_notice.contains(&format!(
+                "; response limit {MAX_SLICE_RESPONSE_BYTES} bytes reached, emitted lines 1..="
+            ))
+            && zip_notice.contains(", next ")
+            && !zip_notice.contains("archive complete"),
+        "{zip_notice}"
+    );
+    let zip_numbered = store.slice_at(h_zip.as_str(), 1, zip_total, 35)?;
+    let zip_parsed = parse_numbered_slice(&zip_numbered, 1)?;
+    assert!(zip_parsed.text.len() <= MAX_SLICE_RESPONSE_BYTES);
+    assert!(
+        zip_parsed
+            .truncation_notice
+            .as_deref()
+            .is_some_and(|n| n.contains("retained lines ") && n.contains("; response limit ")),
+        "{:?}",
+        zip_parsed.truncation_notice
+    );
     Ok(())
 }

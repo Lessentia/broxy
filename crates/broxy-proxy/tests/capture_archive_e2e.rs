@@ -83,6 +83,10 @@ fn daemon_capture_retains_full_compressible_middle_and_honestly_discloses_noise_
     assert_eq!(omitted_lines, 0);
     assert!(!text.contains(SECRET_MARKER), "secret leaked into digest");
     assert!(!text.contains("capture truncated"), "lossless archive claimed truncated: {text}");
+    assert!(
+        text.contains("summary excerpt (full archive retained)"),
+        "expected full-archive excerpt note: {text}"
+    );
     let handle = log_ref.ok_or("expected stored log_ref")?;
 
     // Every middle needle (45%, 55%) is recovered with exact line number and notice == None.
@@ -148,6 +152,29 @@ fn daemon_capture_retains_full_compressible_middle_and_honestly_discloses_noise_
     };
     assert_eq!(mid_notice, None);
     assert!(mid_raw.contains("E2E_NEEDLE_1"));
+
+    // Wide LogSliceRaw on complete >1 MiB archive enforces 512 KiB response limit cleanly.
+    let IpcResponse::Presented {
+        text: wide_raw,
+        notice: wide_notice,
+        ..
+    } = client.handle_ipc(IpcRequest::LogSliceRaw {
+        handle: handle.as_str().to_owned(),
+        start: 1,
+        end: total_lines,
+    })?
+    else {
+        return Err("expected Presented from wide LogSliceRaw".into());
+    };
+    assert!(wide_raw.len() <= 512 * 1024);
+    assert!(!wide_raw.contains("[broxy log truncated:"));
+    assert!(
+        wide_notice.as_deref().is_some_and(|n| {
+            n.contains("response limit ")
+                && n.contains(&format!("archive complete 1..={total_lines}"))
+        }),
+        "expected response limit + archive complete notice: {wide_notice:?}"
+    );
 
     // LogTriage returns valid broxy.triage.v2 with exact total_lines.
     let IpcResponse::Text { text: triage } = client.handle_ipc(IpcRequest::LogTriage {

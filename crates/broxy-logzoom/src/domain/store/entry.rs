@@ -3,7 +3,9 @@ use broxy_vault::RefHandle;
 use super::super::archive::blocks::{BlockCursor, BlockLog};
 use super::super::window::LineMap;
 use super::pattern::{index_line_starts, search_plain};
-use super::slice_parse::{INCOMPLETE_NOTICE_PREFIX, TRUNCATION_NOTICE_PREFIX};
+use super::slice_parse::{
+    ArchiveNoticeKind, SliceEmitState, format_omission_notice, format_slice_notice,
+};
 use super::{Extent, LogZoomError};
 
 pub use super::slice_parse::{GrepMatch, RawSlice, SliceFormat, parse_numbered_slice};
@@ -135,16 +137,16 @@ impl LogEntry {
         }
         let (start_line, end_line) = self.map.bounds(start, end, self.line_count());
         let mut text = String::new();
-        match &self.body {
+        let state = match &self.body {
             LogBody::Plain { .. } => {
-                self.append_plain_view(start_line, end_line, format, &mut text);
+                self.append_plain_view(start_line, end_line, format, &mut text)
             }
             LogBody::Blocked(blocks) => {
-                self.append_blocked_view(blocks, start_line, end_line, format, &mut text);
+                self.append_blocked_view(blocks, start_line, end_line, format, &mut text)
             }
-        }
+        };
         let available = end_line + 1 - start_line;
-        let truncation_notice = self.truncation_notice(start, end, available);
+        let truncation_notice = self.truncation_notice(start, end, available, state);
         Ok(RawSlice {
             text,
             truncation_notice,
@@ -157,15 +159,16 @@ impl LogEntry {
         end_line: usize,
         format: SliceFormat,
         text: &mut String,
-    ) {
+    ) -> SliceEmitState {
+        let mut state = SliceEmitState::default();
         for (offset, line) in self.rows(start_line, end_line).lines().enumerate() {
             let line_no = start_line + offset;
-            if format == SliceFormat::Numbered {
-                text.push_str(&format!("{}: ", self.map.source(line_no)));
+            let body = line.trim_end_matches('\r');
+            if !state.try_push_row(text, self.map.source(line_no), body, format) {
+                break;
             }
-            text.push_str(line.trim_end_matches('\r'));
-            text.push('\n');
         }
+        state
     }
 
     fn append_blocked_view(
@@ -175,15 +178,13 @@ impl LogEntry {
         end_line: usize,
         format: SliceFormat,
         text: &mut String,
-    ) {
+    ) -> SliceEmitState {
+        let mut state = SliceEmitState::default();
         blocks.for_each_row_in_range(start_line, end_line, |line_no, line| {
-            if format == SliceFormat::Numbered {
-                text.push_str(&format!("{}: ", self.map.source(line_no)));
-            }
-            text.push_str(line.trim_end_matches(['\r', '\n']));
-            text.push('\n');
-            true
+            let body = line.trim_end_matches(['\r', '\n']);
+            state.try_push_row(text, self.map.source(line_no), body, format)
         });
+        state
     }
 
     pub(super) fn missing(&self, start_line: usize, end_line: usize, available: usize) -> bool {
@@ -198,18 +199,7 @@ impl LogEntry {
     }
 
     pub(super) fn omission_notice(&self) -> Option<String> {
-        if self.omitted_lines == 0 {
-            return None;
-        }
-        let unit = if self.omitted_lines == 1 {
-            "line"
-        } else {
-            "lines"
-        };
-        Some(format!(
-            "{INCOMPLETE_NOTICE_PREFIX}omitted {} malformed private JSON {unit}]",
-            self.omitted_lines
-        ))
+        format_omission_notice(self.omitted_lines)
     }
 
     fn truncation_notice(
@@ -217,29 +207,20 @@ impl LogEntry {
         start_line: usize,
         end_line: usize,
         available: usize,
+        state: SliceEmitState,
     ) -> Option<String> {
-        let missing = self.missing(start_line, end_line, available);
-        if !missing {
-            return self.omission_notice();
-        }
         let retained_end = self.map.source(self.line_count());
-        let bounds = if retained_end == 0 {
-            "none".into()
-        } else {
-            self.map.ranges(self.line_count())
-        };
-        if self.omitted_lines > 0 {
-            let unit = if self.omitted_lines == 1 {
-                "line"
+        let archive = if self.missing(start_line, end_line, available) {
+            let bounds = if retained_end == 0 {
+                "none".into()
             } else {
-                "lines"
+                self.map.ranges(self.line_count())
             };
-            return Some(format!(
-                "{TRUNCATION_NOTICE_PREFIX}retained lines {bounds}; omitted {} malformed private JSON {unit}]",
-                self.omitted_lines
-            ));
-        }
-        Some(format!("{TRUNCATION_NOTICE_PREFIX}retained lines {bounds}]"))
+            ArchiveNoticeKind::Missing { bounds }
+        } else {
+            ArchiveNoticeKind::Complete { retained_end }
+        };
+        format_slice_notice(archive, state.limit_span(end_line), self.omitted_lines)
     }
 
     fn rows(&self, first: usize, last: usize) -> &str {
