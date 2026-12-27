@@ -117,12 +117,14 @@ pub(in super::super) fn consume_open_quote(line: &str, quote: char) -> QuoteCont
     QuoteContinuation::StillOpen
 }
 
+fn is_ident_char(ch: char) -> bool {
+    ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.')
+}
+
 pub(in super::super) fn is_field_ident(raw: &str) -> bool {
     !raw.is_empty()
         && raw.len() <= MAX_FIELD_IDENT_BYTES
-        && raw
-            .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        && raw.chars().all(is_ident_char)
         && !raw.bytes().all(|b| b.is_ascii_digit())
 }
 
@@ -190,7 +192,8 @@ pub(super) fn scan_unquoted_end(slice: &str, allow_multiword: bool) -> UnquotedS
                 let stop = matches!(ch, ',' | ';' | '|' | '}' | ']' | ')')
                     || (ch.is_whitespace()
                         && (!allow_multiword
-                            || next_token_starts_field(slice.get(pos..).unwrap_or(""))));
+                            || (!prev_ch.is_some_and(char::is_whitespace)
+                                && next_token_starts_field(slice.get(pos..).unwrap_or("")))));
                 if stop {
                     return UnquotedScan {
                         end: pos,
@@ -291,26 +294,52 @@ fn starts_inner_quote(ch: char, prev: Option<char>, in_container: bool) -> bool 
 }
 
 pub(super) fn ident_prefix_len(text: &str) -> usize {
-    for (pos, ch) in text.char_indices() {
-        if !(ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.')) {
-            return pos;
-        }
-    }
-    text.len()
+    text.char_indices()
+        .find(|&(_, ch)| !is_ident_char(ch))
+        .map_or(text.len(), |(pos, _)| pos)
 }
 
 pub(super) fn next_token_starts_field(rest: &str) -> bool {
     let trimmed = rest.trim_start();
-    let token = trimmed.split_whitespace().next().unwrap_or("");
-    if let Some((lhs, rhs)) = token.split_once('=') {
-        return is_field_ident(lhs) && !rhs.is_empty();
+    let Some((lhs, tail)) =
+        bounded_ident_end(trimmed).and_then(|end| trimmed.split_at_checked(end))
+    else {
+        return false;
+    };
+    if !is_field_ident(lhs) {
+        return false;
     }
-    if let Some(lhs) = token.strip_suffix(':') {
-        return is_field_ident(lhs);
+    if let Some(after_eq) = tail.strip_prefix('=') {
+        return after_eq.chars().next().is_some_and(|c| !c.is_whitespace());
     }
-    if let Some((lhs, rhs)) = token.split_once(':') {
-        return is_field_ident(lhs) && !rhs.is_empty() && !rhs.starts_with(['/', ':']);
+    if let Some(after_colon) = tail.strip_prefix(':') {
+        return colon_tail_starts_field(after_colon);
     }
-    let after_tok = trimmed.get(token.len()..).unwrap_or("").trim_start();
-    is_field_ident(token) && after_tok.starts_with('=')
+    tail.chars().next().is_some_and(char::is_whitespace) && tail.trim_start().starts_with('=')
+}
+
+fn bounded_ident_end(text: &str) -> Option<usize> {
+    for (pos, ch) in text.char_indices() {
+        if !is_ident_char(ch) {
+            return Some(pos);
+        }
+        if pos + ch.len_utf8() > MAX_FIELD_IDENT_BYTES {
+            return None;
+        }
+    }
+    Some(text.len())
+}
+
+fn colon_tail_starts_field(after_colon: &str) -> bool {
+    let mut last_ch: Option<char> = None;
+    for ch in after_colon.chars() {
+        if ch.is_whitespace() {
+            break;
+        }
+        if ch == '=' || (last_ch.is_none() && matches!(ch, '/' | ':')) {
+            return false;
+        }
+        last_ch = Some(ch);
+    }
+    last_ch != Some(':')
 }

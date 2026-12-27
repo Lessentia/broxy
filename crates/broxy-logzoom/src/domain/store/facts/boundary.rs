@@ -1,5 +1,7 @@
 //! Structural plain/KV record identity classification and continuation boundary checks.
 
+use std::collections::HashSet;
+
 use super::kv::lex::{KvPair, KvSep, LexItem, LexedLine, ValueKind, lex_line};
 use super::kv::roles::{
     FieldRole, RECORD_HEADER_WORDS, classify_field_role, has_unbalanced_container,
@@ -27,14 +29,18 @@ pub(super) enum PlainMatch {
 #[derive(Default)]
 struct ClaimSummary {
     matched_primary: Option<String>,
-    matched_primary_keys: Vec<String>,
     matched_meta: Option<String>,
-    matched_meta_keys: Vec<String>,
     matched_header: Option<String>,
     same_key_conflict: bool,
     // Both record headers and primary key/value pairs establish entity ownership.
     foreign_owner: bool,
     foreign_meta_kv: bool,
+}
+
+#[derive(Default)]
+struct SeenIdKeys {
+    matched: HashSet<String>,
+    foreign: HashSet<String>,
 }
 
 pub(super) fn prefix_conflicts_with_key(prefix: &str, key: &str) -> bool {
@@ -127,7 +133,7 @@ pub(super) fn is_continuation_line(line: &str, lexed: &LexedLine) -> bool {
 
 fn scan_identity_claims(lexed: &LexedLine, raw_visible: &str, key: &str) -> ClaimSummary {
     let mut summary = ClaimSummary::default();
-    let mut foreign_keys: Vec<String> = Vec::new();
+    let mut seen = SeenIdKeys::default();
 
     for (idx, item) in lexed.items.iter().enumerate() {
         match item {
@@ -139,7 +145,7 @@ fn scan_identity_claims(lexed: &LexedLine, raw_visible: &str, key: &str) -> Clai
                 {
                     continue;
                 }
-                record_id_pair(pair, role, key, &mut foreign_keys, &mut summary);
+                record_id_pair(pair, role, key, &mut seen, &mut summary);
             }
             LexItem::Bare(hdr) => {
                 check_header_pair(lexed, idx, &hdr.text, raw_visible, key, &mut summary);
@@ -154,26 +160,25 @@ fn record_id_pair(
     pair: &KvPair,
     role: FieldRole,
     key: &str,
-    foreign_keys: &mut Vec<String>,
+    seen: &mut SeenIdKeys,
     summary: &mut ClaimSummary,
 ) {
     let norm = pair.key.to_ascii_lowercase();
     let is_meta = role == FieldRole::MetaId;
     if pair_value_matches_key(pair, key) {
-        let (slot, matched_keys) = if is_meta {
-            (&mut summary.matched_meta, &mut summary.matched_meta_keys)
+        let slot = if is_meta {
+            &mut summary.matched_meta
         } else {
-            (&mut summary.matched_primary, &mut summary.matched_primary_keys)
+            &mut summary.matched_primary
         };
         if slot.is_none() {
             *slot = Some(format!("{}={key}", pair.key));
         }
-        summary.same_key_conflict |= foreign_keys.contains(&norm);
-        matched_keys.push(norm);
+        summary.same_key_conflict |= seen.foreign.contains(&norm);
+        seen.matched.insert(norm);
     } else {
-        summary.same_key_conflict |= summary.matched_primary_keys.contains(&norm)
-            || summary.matched_meta_keys.contains(&norm);
-        foreign_keys.push(norm);
+        summary.same_key_conflict |= seen.matched.contains(&norm);
+        seen.foreign.insert(norm);
         if is_meta {
             summary.foreign_meta_kv = true;
         } else {
