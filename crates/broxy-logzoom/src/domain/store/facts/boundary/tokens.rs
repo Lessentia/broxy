@@ -30,94 +30,104 @@ pub(in super::super) fn extract_trailing_json(line: &str) -> Option<(&str, &str)
         return Some(("", trimmed));
     }
     let last_byte = trimmed.as_bytes().last().copied()?;
-    if !matches!(last_byte, b'}' | b']') {
-        return None;
+    let open_byte = match last_byte {
+        b'}' => b'{',
+        b']' => b'[',
+        _ => return None,
+    };
+    let end = line.trim_end().len();
+    let bytes = line.get(..end)?.as_bytes();
+    let candidates = collect_trailing_candidates(bytes, open_byte);
+    let idx = find_leftmost_balanced(bytes, last_byte, candidates)?;
+    Some((line.get(..idx)?.trim_end(), line.get(idx..end)?))
+}
+
+#[derive(Clone, Copy)]
+struct SuffixState {
+    ends_outside: bool,
+    db: isize,
+    dk: isize,
+    min_b: isize,
+    min_k: isize,
+    min_sum: isize,
+}
+
+impl SuffixState {
+    const INVALID: Self = Self { ends_outside: false, db: 0, dk: 0, min_b: 0, min_k: 0, min_sum: 0 };
+
+    const fn terminal(last_byte: u8) -> Self {
+        let (db, dk) = if last_byte == b'}' { (-1, 0) } else { (0, -1) };
+        Self { ends_outside: true, db, dk, min_b: db, min_k: dk, min_sum: isize::MAX }
     }
-    let bytes = line.as_bytes();
+
+    fn prepend(self, sb: isize, sk: isize) -> Self {
+        if !self.ends_outside { return Self::INVALID; }
+        let s = sb + sk;
+        Self {
+            ends_outside: true,
+            db: self.db.saturating_add(sb),
+            dk: self.dk.saturating_add(sk),
+            min_b: sb.min(self.min_b.saturating_add(sb)),
+            min_k: sk.min(self.min_k.saturating_add(sk)),
+            min_sum: s.min(self.min_sum.saturating_add(s)),
+        }
+    }
+
+    const fn is_balanced_full(self) -> bool {
+        self.ends_outside && self.db == 0 && self.dk == 0
+            && self.min_b >= 0 && self.min_k >= 0 && self.min_sum >= 1
+    }
+}
+
+fn collect_trailing_candidates(bytes: &[u8], open_byte: u8) -> Vec<usize> {
+    let mut candidates = Vec::new();
     let mut in_quote: Option<u8> = None;
     let mut escaped = false;
     for (idx, &b) in bytes.iter().enumerate() {
         if let Some(q) = in_quote {
-            if escaped {
-                escaped = false;
-            } else if b == b'\\' {
-                escaped = true;
-            } else if b == q {
-                in_quote = None;
-            }
+            if escaped { escaped = false; } else if b == b'\\' { escaped = true; } else if b == q { in_quote = None; }
             continue;
         }
         if b == b'"' || b == b'\'' {
             let prev = idx.checked_sub(1).and_then(|i| bytes.get(i).copied());
-            if prev.is_none_or(|p| {
-                p.is_ascii_whitespace() || matches!(p, b'=' | b':' | b',' | b';' | b'|')
-            }) {
+            if prev.is_none_or(|p| p.is_ascii_whitespace() || matches!(p, b'=' | b':' | b',' | b';' | b'|')) {
                 in_quote = Some(b);
             }
             continue;
         }
-        let expected_close = match b {
-            b'{' => b'}',
-            b'[' => b']',
-            _ => continue,
-        };
-        if expected_close == last_byte
-            && idx > 0
-            && bytes.get(idx - 1).is_some_and(u8::is_ascii_whitespace)
-        {
-            let tail = line.get(idx..)?.trim_end();
-            if balanced_json_end(tail) == Some(tail.len()) {
-                let prefix = line.get(..idx)?.trim_end();
-                return Some((prefix, tail));
-            }
+        if b == open_byte && idx > 0 && bytes.get(idx - 1).is_some_and(u8::is_ascii_whitespace) {
+            candidates.push(idx);
         }
     }
-    None
+    candidates
 }
 
-fn balanced_json_end(slice: &str) -> Option<usize> {
-    let mut braces = 0usize;
-    let mut brackets = 0usize;
-    let mut in_string = false;
-    let mut escaped = false;
-    let mut opened = false;
-    for (idx, b) in slice.bytes().enumerate() {
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if b == b'\\' {
-                escaped = true;
-            } else if b == b'"' {
-                in_string = false;
-            }
-            continue;
-        }
-        match b {
-            b'"' => in_string = true,
-            b'{' => {
-                opened = true;
-                braces += 1;
-            }
-            b'[' => {
-                opened = true;
-                brackets += 1;
-            }
-            b'}' => {
-                braces = braces.checked_sub(1)?;
-                if opened && braces == 0 && brackets == 0 {
-                    return Some(idx + 1);
-                }
-            }
-            b']' => {
-                brackets = brackets.checked_sub(1)?;
-                if opened && braces == 0 && brackets == 0 {
-                    return Some(idx + 1);
-                }
-            }
-            _ => {}
+fn find_leftmost_balanced(bytes: &[u8], last_byte: u8, mut candidates: Vec<usize>) -> Option<usize> {
+    let first_cand = *candidates.first()?;
+    let (mut outside, mut in_str, mut escaped) =
+        (SuffixState::terminal(last_byte), SuffixState::INVALID, SuffixState::INVALID);
+    let mut best = None;
+    for pos in (first_cand..bytes.len().saturating_sub(1)).rev() {
+        let Some(&b) = bytes.get(pos) else { break; };
+        let next_outside = match b {
+            b'"' => in_str.prepend(0, 0),
+            b'{' => outside.prepend(1, 0),
+            b'}' => outside.prepend(-1, 0),
+            b'[' => outside.prepend(0, 1),
+            b']' => outside.prepend(0, -1),
+            _ => outside.prepend(0, 0),
+        };
+        let next_in_str = match b {
+            b'\\' => escaped.prepend(0, 0),
+            b'"' => outside.prepend(0, 0),
+            _ => in_str.prepend(0, 0),
+        };
+        (outside, in_str, escaped) = (next_outside, next_in_str, in_str.prepend(0, 0));
+        if candidates.pop_if(|c| *c == pos).is_some() && outside.is_balanced_full() {
+            best = Some(pos);
         }
     }
-    None
+    best
 }
 
 pub(super) fn bare_token_matches_key(

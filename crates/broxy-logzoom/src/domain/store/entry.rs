@@ -1,3 +1,5 @@
+use std::num::NonZeroUsize;
+
 use broxy_vault::RefHandle;
 use regex_automata::meta::{BuildError, Regex};
 
@@ -214,10 +216,12 @@ impl LogEntry {
             .unwrap_or("")
     }
 
-    /// Visit unique matching rows before copying text. Returning false stops the scan.
+    /// Visit unique matching rows at or after `from` before copying text. Returning false stops.
     pub(super) fn search(
-        &self, pattern: &str, mut visit: impl FnMut(usize, usize) -> bool,
+        &self, pattern: &str, from: NonZeroUsize, mut visit: impl FnMut(usize, usize) -> bool,
     ) -> Result<(), LogZoomError> {
+        let first_row = self.map.bounds(from.get(), usize::MAX, self.line_count()).0;
+        let from_byte = self.line_starts.get(first_row.saturating_sub(1)).copied().unwrap_or(self.cleaned.len());
         let row = |at| self.line_starts.partition_point(|&s| s <= at);
         // Each start row consumes one hit. Later alternatives starting on the
         // same row can cross additional lines. Emit only after the row closes.
@@ -235,7 +239,8 @@ impl LogEntry {
             pending.replace((line, last)).is_none_or(|(a, b)| visit(a, b))
         };
         if !pattern.is_empty() && !pattern.bytes().any(|b| b"\n\r\\.+*?()|[]{}^$".contains(&b)) {
-            for (at, text) in self.cleaned.match_indices(pattern) {
+            for (rel, text) in self.cleaned.get(from_byte..).unwrap_or("").match_indices(pattern) {
+                let at = from_byte + rel;
                 if !accept(at, at + text.len()) { return Ok(()); }
             }
         } else {
@@ -245,10 +250,12 @@ impl LogEntry {
             let mut start = 0;
             for stop in self.map.segment_ends(self.line_count()) {
                 let end = self.line_starts.get(stop).copied().unwrap_or(self.cleaned.len());
-                let input = regex_automata::Input::new(&self.cleaned).span(start..end);
-                for hit in regex.find_iter(input) {
-                    if hit.start() == end && end < self.cleaned.len() { break; }
-                    if !accept(hit.start(), hit.end()) { return Ok(()); }
+                if end > from_byte {
+                    let input = regex_automata::Input::new(&self.cleaned).span(start.max(from_byte)..end);
+                    for hit in regex.find_iter(input) {
+                        if hit.start() == end && end < self.cleaned.len() { break; }
+                        if !accept(hit.start(), hit.end()) { return Ok(()); }
+                    }
                 }
                 start = end;
             }
@@ -264,7 +271,7 @@ impl LogEntry {
     /// line-relative anchors) and resolves line numbers via O(log N) binary search over `line_starts`.
     pub fn grep(&self, pattern: &str, max_matches: usize) -> Result<Vec<GrepMatch>, LogZoomError> {
         let mut matches = Vec::new();
-        self.search(pattern, |line, _| {
+        self.search(pattern, NonZeroUsize::MIN, |line, _| {
             if matches.len() >= max_matches { return false; }
             matches.push(GrepMatch {
                 line_number: self.map.source(line),

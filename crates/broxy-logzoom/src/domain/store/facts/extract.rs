@@ -36,9 +36,7 @@ enum CandidateHit {
     JsonMultiline {
         start: usize,
         end: usize,
-        anchor: String,
-        fields: Vec<ExtractedField>,
-        ambiguous_identity: bool,
+        match_id: usize,
     },
     IncompleteJson {
         anchor: String,
@@ -57,6 +55,7 @@ enum CandidateHit {
 pub(super) struct HitCursor {
     pub(super) hit_set: BTreeSet<usize>,
     pub(super) consumed: BTreeSet<usize>,
+    multiline: Vec<Option<multiline::MultilineMatch>>,
 }
 
 pub(super) fn extract_records(
@@ -68,14 +67,16 @@ pub(super) fn extract_records(
     let from = query.from().get();
     let limit = query.limit().get();
     let line_masks = plain::compute_line_masks(rows, key);
+    let mut framer = multiline::MultilineFramer::new(query.context().get());
 
     let mut hits: Vec<(usize, CandidateHit)> = Vec::new();
     let mut hit_set = BTreeSet::new();
     for (idx, &(line_no, text)) in rows.iter().enumerate() {
+        framer.advance(idx, line_no, text);
         if line_no < from || line_masks.is_blocked(idx) {
             continue;
         }
-        if let Some(hit) = classify_row(rows, idx, line_no, text, query) {
+        if let Some(hit) = classify_row(rows, idx, line_no, text, query, &mut framer) {
             hits.push((idx, hit));
             hit_set.insert(idx);
         }
@@ -84,6 +85,7 @@ pub(super) fn extract_records(
     let mut cursor = HitCursor {
         hit_set,
         consumed: BTreeSet::new(),
+        multiline: framer.into_matches(),
     };
     let mut records = Vec::new();
     let mut next_hit_line = None;
@@ -121,6 +123,7 @@ fn classify_row(
     line_no: usize,
     text: &str,
     query: &FactQuery,
+    framer: &mut multiline::MultilineFramer,
 ) -> Option<CandidateHit> {
     let key = query.key().as_str();
     if let Some((prefix, json_tail)) = boundary::extract_trailing_json(text)
@@ -130,30 +133,23 @@ fn classify_row(
         return classify_parsed_json_line(prefix, &node, key, query);
     }
 
-    match multiline::frame_multiline_json(rows, idx, query.context().get()) {
-        multiline::FramedJson::Complete { start, end, node } => {
-            return match json::match_and_extract(&node, key, query.fields()) {
-                json::JsonMatchOutcome::NoMatch => None,
-                json::JsonMatchOutcome::Matched {
-                    anchor,
-                    fields,
-                    status,
-                } => {
-                    let ambiguous = matches!(status, json::JsonMatchStatus::AmbiguousIdentity);
-                    Some(CandidateHit::JsonMultiline {
-                        start,
-                        end,
-                        anchor: boundary::cap_anchor(&anchor),
-                        fields: if ambiguous { Vec::new() } else { fields },
-                        ambiguous_identity: ambiguous,
-                    })
-                }
-            };
+    match framer.classify(rows, idx, query) {
+        multiline::FramedMatch::Matched {
+            start,
+            end,
+            match_id,
+        } => {
+            return Some(CandidateHit::JsonMultiline {
+                start,
+                end,
+                match_id,
+            });
         }
-        multiline::FramedJson::Incomplete => {
+        multiline::FramedMatch::NoMatch => return None,
+        multiline::FramedMatch::Incomplete => {
             return classify_incomplete_json_line(text, key);
         }
-        multiline::FramedJson::NotJson => {}
+        multiline::FramedMatch::NotJson => {}
     }
 
     classify_plain_text(text, None, key)
@@ -264,9 +260,7 @@ fn materialize_hit(
         CandidateHit::JsonMultiline {
             start,
             end,
-            anchor,
-            fields,
-            ambiguous_identity,
+            match_id,
         } => {
             for pos in start..=end {
                 cursor.consumed.insert(pos);
@@ -274,13 +268,21 @@ fn materialize_hit(
             let slice = rows.get(start..=end).unwrap_or(&[]);
             let raw_lines = slice.iter().map(|&(n, s)| (n, s.to_owned())).collect();
             let clipped = slice.iter().any(|&(_, s)| s.contains(LINE_CLIPPED_MARKER));
+            let (anchor, fields, incomplete_block) = match cursor
+                .multiline
+                .get_mut(match_id)
+                .and_then(Option::take)
+            {
+                Some(found) => (found.anchor, found.fields, found.ambiguous_identity),
+                None => (String::new(), Vec::new(), true),
+            };
             MatchedRecord {
                 line_no: slice.first().map_or(line_no, |&(n, _)| n),
                 anchor,
                 raw_lines,
                 fields,
                 clipped,
-                incomplete_block: ambiguous_identity,
+                incomplete_block,
                 gap_after: false,
             }
         }

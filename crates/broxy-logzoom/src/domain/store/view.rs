@@ -211,9 +211,8 @@ impl LogEntry {
         let mut next = 1;
         let mut incomplete_window = false;
         let handle = self.handle().as_str();
-        self.search(pattern, |first, last| {
+        self.search(pattern, from, |first, last| {
             let hit = self.map.source(first);
-            if hit < from.get() { return true; }
             if incomplete_window || seen == limit {
                 let mode = match output {
                     ViewFormat::Raw => "--raw".to_owned(),
