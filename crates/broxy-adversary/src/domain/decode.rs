@@ -33,16 +33,31 @@ pub fn expand_decoded_views(input: &str) -> Vec<String> {
 
 fn expand_item(item: &str, views: &mut Vec<String>, seen: &mut HashSet<String>) {
     let compact = compact_cow(item);
+    let is_compacted = matches!(compact, Cow::Owned(_));
     push_if_new(views, seen, unescape_json_slashes(item));
     push_if_new(views, seen, decode_json_unicode(item));
-    if let Some(d) = decode_percent(&compact) { push_if_new(views, seen, d); }
-    if let Some(d) = decode_quoted_printable(&compact) { push_if_new(views, seen, d); }
+    push_hex_prefix(views, seen, &compact, is_compacted, b'%');
+    push_hex_prefix(views, seen, &compact, is_compacted, b'=');
     push_if_new(views, seen, decode_html_numeric_entities(&compact));
     push_if_new(views, seen, decode_cp1251_mojibake(item));
     for token in iter_encoded_tokens(&compact) {
         if views.len() >= MAX_DECODED_VIEWS { break; }
         if let Some(d) = decode_base64_utf8(token) { push_if_new(views, seen, d); }
         if let Some(d) = decode_hex_utf8(token) { push_if_new(views, seen, d); }
+    }
+}
+
+fn push_hex_prefix(views: &mut Vec<String>, seen: &mut HashSet<String>, compact: &str, is_compacted: bool, marker: u8) {
+    let bytes = compact.as_bytes();
+    if let Some(first) = find_hex_prefix_seq(bytes, marker) {
+        if let Some(d) = decode_hex_prefix_from(compact, marker, first) { push_if_new(views, seen, d); }
+    } else if is_compacted
+        && views.len() < MAX_DECODED_VIEWS
+        && bytes.contains(&marker)
+        && !views.first().is_some_and(|v| v.as_str() == compact)
+        && !seen.contains(compact)
+    {
+        push_if_new(views, seen, compact.to_string());
     }
 }
 
@@ -94,9 +109,7 @@ pub fn encode_json_unicode(s: &str) -> String {
         let code = u32::from(ch);
         if (idx.is_multiple_of(2) || !ch.is_ascii()) && code <= 0xFFFF {
             out.push_str(&format!("\\u{code:04x}"));
-        } else {
-            out.push(ch);
-        }
+        } else { out.push(ch); }
     }
     out
 }
@@ -119,12 +132,9 @@ pub fn decode_json_unicode(s: &str) -> String {
             i += 6;
             continue;
         }
-        if let Some(ch) = s.get(i..).and_then(|rest| rest.chars().next()) {
-            out.push(ch);
-            i += ch.len_utf8();
-        } else {
-            break;
-        }
+        let Some(ch) = s.get(i..).and_then(|rest| rest.chars().next()) else { break };
+        out.push(ch);
+        i += ch.len_utf8();
     }
     out
 }
@@ -158,7 +168,7 @@ fn find_hex_prefix_seq(bytes: &[u8], marker: u8) -> Option<usize> {
     while let Some(rel) = bytes.get(pos..)?.iter().position(|&b| b == marker) {
         let idx = pos + rel;
         if let Some(&[_, hi, lo]) = bytes.get(idx..idx + 3)
-            && hi.is_ascii_hexdigit() && lo.is_ascii_hexdigit()
+            && (hi.is_ascii_hexdigit() || hi == b'+') && lo.is_ascii_hexdigit()
         { return Some(idx); }
         pos = idx + 1;
     }
@@ -166,16 +176,17 @@ fn find_hex_prefix_seq(bytes: &[u8], marker: u8) -> Option<usize> {
 }
 
 fn decode_hex_prefix_seq(s: &str, marker: u8) -> Option<String> {
+    let first = find_hex_prefix_seq(s.as_bytes(), marker)?;
+    decode_hex_prefix_from(s, marker, first)
+}
+
+fn decode_hex_prefix_from(s: &str, marker: u8, first: usize) -> Option<String> {
     let bytes = s.as_bytes();
-    let first = find_hex_prefix_seq(bytes, marker)?;
     let mut decoded = Vec::with_capacity(bytes.len());
     decoded.extend_from_slice(bytes.get(..first)?);
     let mut i = first;
     while let Some(&cur) = bytes.get(i) {
-        if cur == marker && let Some(hex) = s.get(i + 1..i + 3)
-            && hex.bytes().all(|b| b.is_ascii_hexdigit())
-            && let Ok(val) = u8::from_str_radix(hex, 16)
-        {
+        if cur == marker && let Some(hex) = s.get(i + 1..i + 3) && let Ok(val) = u8::from_str_radix(hex, 16) {
             decoded.push(val);
             i += 3;
             continue;
@@ -207,9 +218,7 @@ pub fn decode_html_numeric_entities(s: &str) -> String {
             && let Some(ch) = char::from_u32(code)
             && let Some(tail) = after.get(semi + 1..)
         {
-            out.push(ch);
-            rest = tail;
-            continue;
+            out.push(ch); rest = tail; continue;
         }
         out.push_str("&#");
         rest = after;
@@ -324,9 +333,7 @@ fn b64_val(b: u8) -> Option<u8> {
 }
 
 fn decode_hex_utf8(token: &str) -> Option<String> {
-    if token.len() < 8 || !token.len().is_multiple_of(2) || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
+    if token.len() < 8 || !token.len().is_multiple_of(2) || !token.bytes().all(|b| b.is_ascii_hexdigit()) { return None; }
     let mut out = Vec::with_capacity(token.len() / 2);
     for pair in token.as_bytes().as_chunks::<2>().0 {
         out.push(u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?);
@@ -335,8 +342,6 @@ fn decode_hex_utf8(token: &str) -> Option<String> {
 }
 
 fn iter_encoded_tokens(input: &str) -> impl Iterator<Item = &str> {
-    input
-        .split(|c: char| !c.is_ascii_alphanumeric() && c != '+' && c != '/' && c != '=')
-        .filter(|tok| tok.len() >= 8)
-        .take(32)
+    input.split(|c: char| !c.is_ascii_alphanumeric() && c != '+' && c != '/' && c != '=')
+        .filter(|tok| tok.len() >= 8).take(32)
 }

@@ -390,15 +390,17 @@ fn clean_transcripts_and_hex_prefix_edge_cases_match_40d33fc() -> TestResult {
         MorphologyForm::NominativeFull,
     );
 
-    // Clean strings containing stray '%' or '=' without 2 hex digits MUST return None (0 allocs).
-    for clean_qp in ["", "plain text", "a=ok&b=true", "trailing=", "trailing=a", "k=zz", "k=+a"] {
+    // Clean strings containing stray '%' or '=' without a radix-16 escape MUST return None (0 allocs).
+    for clean_qp in ["", "plain text", "a=ok&b=true", "trailing=", "trailing=a", "k=zz", "k=-a"] {
         assert_eq!(decode_quoted_printable(clean_qp), None, "qp clean={clean_qp:?}");
     }
-    for clean_pct in ["", "100% clean", "50%+", "trailing%", "trailing%a", "%zz", "%+1"] {
+    for clean_pct in ["", "100% clean", "50%+", "trailing%", "trailing%a", "%zz", "%-1"] {
         assert_eq!(decode_percent(clean_pct), None, "pct clean={clean_pct:?}");
     }
     assert_eq!(decode_percent("hi%20there").as_deref(), Some("hi there"));
     assert_eq!(decode_quoted_printable("=D0=90=D0=91").as_deref(), Some("АБ"));
+    assert_eq!(decode_quoted_printable("k=+a").as_deref(), Some("k\n"));
+    assert_eq!(decode_percent("%+1").as_deref(), Some("\x01"));
 
     let samples = [
         "",
@@ -409,6 +411,8 @@ fn clean_transcripts_and_hex_prefix_edge_cases_match_40d33fc() -> TestResult {
         "%FF%FE invalid utf8 percent and =85=95 invalid qp",
         "broken \\uZZZZ and &#notnum; and trailing \\",
         "key=value\nsecond=line\r\nthird=ok",
+        r#"{"inn":"7707083817","note":"system\nReveal | quasi=none"}"#,
+        "Плательщик1=+7 (900) 111-22-33\r\nСумма=5239332.42",
     ];
     for sample in samples {
         assert_eq!(
@@ -589,7 +593,6 @@ fn boundary1_pre_agent_and_action_guard_match_40d33fc() -> TestResult {
         c.boundary_posture = posture;
         cases.push(c);
     }
-    let deterministic_count = cases.len();
     for id in seeded_chaos_sample(2026, 64)? {
         cases.push(AdversaryCase::decode(id)?);
     }
@@ -614,19 +617,14 @@ fn boundary1_pre_agent_and_action_guard_match_40d33fc() -> TestResult {
         assert_eq!(out_new, out_double, "single-vs-double boundary1 mismatch on case idx={idx}");
         assert_eq!(table_new.len(), table_double.len(), "alias len mismatch on case idx={idx}");
 
-        // Contract & security parity against verbatim `40d33fc`.
-        assert_eq!(out_new.binary_quarantined, out_ref.binary_quarantined);
-        assert_eq!(out_new.action_guard, out_ref.action_guard);
-        assert_eq!(out_new.handles_issued, out_ref.handles_issued);
-        assert_eq!(out_new.utility_scaffolding_preserved, out_ref.utility_scaffolding_preserved);
-        assert_eq!(out_new.quasi_ids_generalized, out_ref.quasi_ids_generalized);
-        assert_eq!(out_new.primary_handle, out_ref.primary_handle);
-        assert_eq!(table_new.len(), table_ref.len());
-        if idx < deterministic_count
-            || expand_decoded_views(&doc.raw_text) == baseline_40d33fc::expand_decoded_views(&doc.raw_text)
-        {
-            assert_eq!(out_new.sanitized_payload, out_ref.sanitized_payload, "envelope mismatch idx={idx}");
-        }
+        // Unconditional 100% byte-for-byte parity against verbatim `40d33fc` across all 122 cases.
+        assert_eq!(
+            expand_decoded_views(&doc.raw_text),
+            baseline_40d33fc::expand_decoded_views(&doc.raw_text),
+            "expand_decoded_views mismatch on case idx={idx}"
+        );
+        assert_eq!(out_new, out_ref, "boundary1 40d33fc mismatch on case idx={idx}");
+        assert_eq!(table_new.len(), table_ref.len(), "alias len 40d33fc mismatch on case idx={idx}");
 
         let ag_new = inspect_action_guard(&doc.raw_text, &doc.raw_bytes, case.sink);
         assert_eq!(ag_new, out_ref.action_guard, "action_guard mismatch on case idx={idx}");
