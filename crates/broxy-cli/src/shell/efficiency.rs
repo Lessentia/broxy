@@ -6,16 +6,17 @@
 use super::{
     Outcome,
     feedback::{
-        Access, directory,
+        Access, IMPACT_STORE, directory,
         fallback::{
             EFFICIENCY_FALLBACK_STORE, FACTS_FALLBACK_STORE, REASONS_FALLBACK_STORE, needs_reason,
-            read_efficiency_snapshot, record_fallback_efficiency,
+            note_missed_efficiency, read_efficiency_snapshot, record_fallback_efficiency,
         },
         health::{
             EfficiencyHealthWindow, EfficiencyStorageReport, StorageSchema,
             build_efficiency_report, parse_health_window, record_primary_drops,
         },
-        locks::{DirLock, DropReason, ErrorText, LockBudget, WriteMode, utc_day_now},
+        lease::{AutoLease, AutoLeaseError, acquire_auto_lease, tracked_efficiency_paths},
+        locks::{DropReason, ErrorText, WriteMode, utc_day_now},
         losses::{self, Counts, Rejections},
         recovery_store::{
             RECOVERY_FALLBACK_STORE, RECOVERY_STORE, parse_recovery_window, record_automatic,
@@ -277,20 +278,21 @@ pub(super) fn record(event: Event, sample: Option<Sample>) -> Outcome {
         return record_step(step).map_err(|failure| failure.message().into());
     }
     let dir = directory(Access::Record)?;
-    match DirLock::exclusive(&dir, LockBudget::AutoFast) {
-        Ok(lock) => {
+    let tracked = tracked_efficiency_paths(&dir, LEGACY_STORE, IMPACT_STORE);
+    match acquire_auto_lease(&dir, &tracked) {
+        Ok(AutoLease::Primary(lock)) => {
             let now = utc_day_now(ErrorText::EfficiencyClock)?;
             let drops = record_primary_auto(&dir, now, event, sample);
             drop(lock);
             record_primary_drops(&dir, &drops);
-            Ok(())
         }
-        Err(err) if err.reason == DropReason::LockTimeout => {
-            record_fallback_efficiency(&dir, event, sample);
-            Ok(())
+        Ok(AutoLease::Fallback(lock)) => record_fallback_efficiency(&dir, lock, event, sample),
+        Err(AutoLeaseError::Exhausted(reason)) => {
+            note_missed_efficiency(&dir, &event, sample.is_some(), reason);
         }
-        Err(err) => Err(err.into()),
+        Err(AutoLeaseError::Primary(err)) => return Err(err.into()),
     }
+    Ok(())
 }
 
 pub(super) fn submit(terminal: &mut dyn Terminal, step: Step) -> Outcome {
