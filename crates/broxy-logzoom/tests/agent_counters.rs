@@ -77,6 +77,37 @@ fn counters_must_not_expand_an_oversized_literal_into_the_report() -> Result {
 }
 
 #[test]
+fn only_one_crlf_terminates_a_record() -> Result {
+    for (width, fits) in [(15_900, false), (239, true), (240, false)] {
+        let mut raw = String::from("E       assert 7432 == 5120\n");
+        for i in 0..100 {
+            raw.push_str(&format!("INFO stage job seq={i} pending\n"));
+        }
+        let payload = format!("x{}", "\r".repeat(width));
+        raw.push_str(&payload);
+        raw.push_str("\r\nproof ticket-lime offset=4321\n");
+        let mut store = LogStore::new();
+        let handle = RefHandle::build(RefKind::Log, "cafe", b"log")?;
+        let tx = RedactedTranscript {
+            capture: TranscriptCapture::Combined(raw),
+            outcome: ExitOutcome::ExitCode(1),
+            truncated: false,
+        };
+        let out = tx.report(
+            LineMap::default(),
+            Some((&mut store, handle, 1)),
+            ReportMode::Agent,
+        );
+        if width == 15_900 {
+            assert!(!out.contains(&payload));
+        }
+        assert_eq!(out.contains("seq=0..99"), fits);
+        assert!(out.contains("proof ticket-lime offset=4321"));
+    }
+    Ok(())
+}
+
+#[test]
 fn alternating_pairs_stay_literal_beside_a_complete_range() -> Result {
     let pair = "INFO row 0 queued\nINFO row 1 queued\n".repeat(10);
     let mut raw = String::from(pair.as_str());

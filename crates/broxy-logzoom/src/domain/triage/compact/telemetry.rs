@@ -20,7 +20,8 @@ impl CounterPolicy {
         // A new range must not make a long literal replace a short digest excerpt.
         let limit = DigestConfig::default().max_line_chars;
         for row in rows {
-            if row.len() > limit && row.trim_end_matches(['\r', '\n']).len() > limit {
+            // Each row came from split_inclusive. Only its final LF or CRLF is a delimiter.
+            if row.len() > limit && row.lines().next().is_some_and(|line| line.len() > limit) {
                 return Self::Preserve;
             }
         }
