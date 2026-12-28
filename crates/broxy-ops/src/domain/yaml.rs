@@ -1,5 +1,6 @@
 //! Compose canonical node IDs from parser events. A collection stores one ID per
 //! edge, so aliases need neither recursive expansion nor subtree cloning.
+mod integer;
 mod scalar;
 
 use saphyr_parser::{Event, Marker, Parser, Span, Tag};
@@ -41,6 +42,7 @@ struct Frame {
 struct Document {
     stack: Vec<Frame>,
     ids: HashMap<Node, Id>,
+    large: integer::LargeIntegers,
     anchors: HashMap<usize, Id>,
 }
 
@@ -87,7 +89,7 @@ fn tag_uri(tag: &Tag) -> String {
 
 impl Document {
     fn id(&mut self, node: Node) -> Id {
-        let fresh = self.ids.len();
+        let fresh = self.ids.len() + self.large.len();
         *self.ids.entry(node).or_insert(fresh)
     }
 
@@ -116,7 +118,19 @@ impl Document {
             Event::Scalar(value, style, anchor, tag) => {
                 let (tag, value) = scalar::resolve(&value, style, tag.as_deref().map(tag_uri))
                     .map_err(KeyError::Invalid)?;
-                let id = self.id(Node::Scalar(tag, value));
+                let id = if tag == "tag:yaml.org,2002:int"
+                    && (value.starts_with("0x")
+                        || (value.len() >= 39
+                            && !value.starts_with('-')
+                            && value.parse::<u128>().is_err()))
+                {
+                    let fresh = self.ids.len() + self.large.len();
+                    self.large
+                        .intern(value, fresh)
+                        .ok_or_else(|| KeyError::Invalid("invalid large integer".into()))?
+                } else {
+                    self.id(Node::Scalar(tag, value))
+                };
                 self.anchor(anchor, id);
                 return self.child(id, span);
             }
