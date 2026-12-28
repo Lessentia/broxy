@@ -1,5 +1,13 @@
 use super::*;
 
+// The retained row can be intact even when the command has more output.
+#[derive(Clone, Copy)]
+pub(super) enum LogExtent {
+    Complete,
+    CaptureCut,
+    RowCut,
+}
+
 impl History {
     pub(super) fn verify(&mut self) {
         let mut totals = [0; 4];
@@ -61,29 +69,47 @@ impl History {
             if log {
                 let expected = owner
                     .and_then(|map| map.logs.iter().find(|(k, _, _, _)| *k == h))
-                    .map(|(_, text, _, partial)| (text, *partial));
-                let expected_slice = expected.map(|(text, partial)| IpcResponse::Text {
-                    text: if partial {
+                    .map(|(_, text, _, extent)| (text, *extent));
+                let incomplete =
+                    expected.is_some_and(|(_, extent)| !matches!(extent, LogExtent::Complete));
+                let expected_slice = expected.map(|(text, extent)| IpcResponse::Text {
+                    text: if matches!(extent, LogExtent::RowCut) {
                         format!("1: {text}\n[broxy log truncated: retained lines 1..=1]\n")
                     } else {
                         format!("1: {text}\n")
                     },
                 });
-                let expected_grep = expected.map(|(text, _)| IpcResponse::GrepHits {
+                let expected_grep = expected.map(|(text, extent)| IpcResponse::GrepHits {
                     hits: vec![IpcGrepHit {
                         line_number: 1,
                         text: text.clone(),
                     }],
-                    notice: None,
+                    notice: (!matches!(extent, LogExtent::Complete))
+                        .then(|| "capture incomplete: searched retained lines only".to_owned()),
                 });
                 assert_eq!(
                     self.call(lane, slice(&h)),
                     expected_slice.unwrap_or_else(|| missing[1].clone())
                 );
-                assert_eq!(
-                    self.call(lane, grep(&h)),
-                    expected_grep.unwrap_or_else(|| missing[2].clone())
-                );
+                let disclosed = expected_grep.unwrap_or_else(|| missing[2].clone());
+                let legacy = self.call(lane, grep(&h));
+                if incomplete {
+                    assert_eq!(
+                        legacy,
+                        IpcResponse::error(
+                            IpcErrorCode::InvalidRequest,
+                            "partial log requires log_grep_notice.v1 or log grep with --from/-C/--max-bytes",
+                        )
+                    );
+                } else {
+                    assert_eq!(legacy, disclosed);
+                }
+                let request = IpcRequest::LogGrepDisclosed {
+                    handle: h,
+                    pattern: "event".into(),
+                    max_matches: 1,
+                };
+                assert_eq!(self.call(lane, request), disclosed);
             } else {
                 let expected = owner
                     .and_then(|map| {

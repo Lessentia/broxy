@@ -1,6 +1,7 @@
 //! Pure domain modules for LogZoom (zero I/O, clocks, or RNG).
 
 pub mod ansi;
+pub mod archive;
 pub mod command;
 mod diagnostics;
 pub mod digest;

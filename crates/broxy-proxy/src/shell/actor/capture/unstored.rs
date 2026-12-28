@@ -1,4 +1,11 @@
-use super::*;
+//! Presentation formatting for transcripts that are not stored in `LogStore`.
+
+use broxy_logzoom::{
+    ExitOutcome, RedactedTranscript, ReportMode, TranscriptCapture, domain::window::LineMap,
+};
+
+use super::super::IpcResponse;
+use crate::domain::ipc::IpcTermination;
 
 pub(super) fn render_unstored(
     text: String,

@@ -1,83 +1,33 @@
 mod pattern;
 #[cfg(test)]
 mod seek_tests;
-use pattern::pattern_error;
-
 use broxy_vault::RefHandle;
-use regex_automata::meta::Regex;
+pub(in crate::domain) use pattern::pattern_error;
 use std::num::NonZeroUsize;
 
+use super::super::archive::blocks::{BlockCursor, BlockLog};
 use super::super::window::LineMap;
+use super::pattern::{index_line_starts, search_plain};
+use super::slice_parse::{ArchiveNoticeKind, SliceEmitState, format_omission_notice};
 use super::{Extent, LogZoomError};
 
-/// Output formatting mode for log slice and grep views (P3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SliceFormat {
-    /// Prefix each line with its 1-based line number (`N: ...`).
-    Numbered,
-    /// Emit exact redacted line contents without `N: ` prefixes.
-    Raw,
+pub use super::slice_parse::{GrepMatch, RawSlice, SliceFormat, parse_numbered_slice};
+
+/// Backing storage for one [`LogEntry`]: uncompressed plain text or compressed RAM blocks.
+#[derive(Debug, Clone)]
+pub(super) enum LogBody {
+    Plain {
+        cleaned: String,
+        line_starts: Vec<usize>,
+    },
+    Blocked(BlockLog),
 }
 
-/// Raw log slice separating line contents from any truncation disclosure.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RawSlice {
-    pub text: String,
-    pub truncation_notice: Option<String>,
-}
-
-const TRUNCATION_NOTICE_PREFIX: &str = "[broxy log truncated: ";
-const INCOMPLETE_NOTICE_PREFIX: &str = "[broxy log incomplete: ";
-
-/// Decodes a numbered slice returned by [`LogEntry::slice`] into raw lines and any trailing
-/// truncation notice without altering literal log content.
-pub fn parse_numbered_slice(numbered: &str, start_line: usize) -> Result<RawSlice, LogZoomError> {
-    if start_line == 0 {
-        return Err(LogZoomError::InvalidRange { start: 0, end: 0 });
-    }
-    let mut text = String::with_capacity(numbered.len());
-    let mut truncation_notice = None;
-    let mut expected = start_line;
-    let mut rows = numbered.split_inclusive('\n').peekable();
-    while let Some(row) = rows.next() {
-        let prefix = format!("{expected}: ");
-        if let Some(body) = row.strip_prefix(&prefix) {
-            if !body.ends_with('\n') {
-                return Err(LogZoomError::InvalidSliceFormat);
-            }
-            text.push_str(body);
-            expected = expected
-                .checked_add(1)
-                .ok_or(LogZoomError::InvalidSliceFormat)?;
-        } else if rows.peek().is_none()
-            && (row.starts_with(TRUNCATION_NOTICE_PREFIX)
-                || row.starts_with(INCOMPLETE_NOTICE_PREFIX))
-            && row.ends_with("]\n")
-        {
-            truncation_notice = Some(row.trim_end_matches('\n').to_owned());
-        } else {
-            return Err(LogZoomError::InvalidSliceFormat);
-        }
-    }
-    Ok(RawSlice {
-        text,
-        truncation_notice,
-    })
-}
-
-/// One matching line returned by [`super::LogStore::grep`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GrepMatch {
-    pub line_number: usize,
-    pub text: String,
-}
-
-/// Indexed raw log stored in memory with O(1) line start offsets and single ANSI strip.
+/// Indexed raw or block-compressed log stored in memory with single ANSI strip.
 #[derive(Debug, Clone)]
 pub struct LogEntry {
     handle: RefHandle,
-    pub(super) cleaned: String,
-    line_starts: Vec<usize>,
+    pub(super) body: LogBody,
     pub(super) map: LineMap,
     pub(super) stderr_start: usize,
     pub(super) extent: Extent,
@@ -103,9 +53,31 @@ impl LogEntry {
         let stderr_start = cleaned.len();
         Self {
             handle,
-            cleaned,
-            line_starts,
+            body: LogBody::Plain {
+                cleaned,
+                line_starts,
+            },
             map: LineMap::default(),
+            stderr_start,
+            expires_at_ms,
+            outcome: None,
+            omitted_lines: 0,
+            extent,
+        }
+    }
+
+    pub(super) fn from_blocks(
+        handle: RefHandle,
+        blocks: BlockLog,
+        expires_at_ms: u64,
+        extent: Extent,
+    ) -> Self {
+        let map = blocks.line_map().clone();
+        let stderr_start = blocks.raw_bytes();
+        Self {
+            handle,
+            body: LogBody::Blocked(blocks),
+            map,
             stderr_start,
             expires_at_ms,
             outcome: None,
@@ -117,13 +89,26 @@ impl LogEntry {
     /// Returns the total number of lines indexed.
     #[must_use]
     pub fn line_count(&self) -> usize {
-        self.line_starts.len()
+        match &self.body {
+            LogBody::Plain { line_starts, .. } => line_starts.len(),
+            LogBody::Blocked(blocks) => blocks.line_count(),
+        }
     }
 
-    /// Returns the byte length of the stored cleaned log.
+    /// Returns the retained RAM byte length of the stored log entry.
     #[must_use]
     pub fn byte_len(&self) -> usize {
-        self.cleaned.len()
+        match &self.body {
+            LogBody::Plain { cleaned, .. } => cleaned.len(),
+            LogBody::Blocked(blocks) => blocks.ram_bytes(),
+        }
+    }
+
+    pub(super) fn capacity_bytes(&self) -> usize {
+        match &self.body {
+            LogBody::Plain { cleaned, .. } => cleaned.capacity(),
+            LogBody::Blocked(blocks) => blocks.capacity_bytes(),
+        }
     }
 
     /// Returns the handle associated with this log entry.
@@ -159,21 +144,37 @@ impl LogEntry {
             return Err(LogZoomError::InvalidRange { start, end });
         }
         let (start_line, end_line) = self.map.bounds(start, end, self.line_count());
-        let mut text = String::new();
-        for (offset, line) in self.rows(start_line, end_line).lines().enumerate() {
-            let line_no = start_line + offset;
-            if format == SliceFormat::Numbered {
-                text.push_str(&format!("{}: ", self.map.source(line_no)));
-            }
-            text.push_str(line.trim_end_matches('\r'));
-            text.push('\n');
-        }
         let available = end_line + 1 - start_line;
-        let truncation_notice = self.truncation_notice(start, end, available);
-        Ok(RawSlice {
-            text,
-            truncation_notice,
-        })
+        let archive = self.archive_notice_kind(start, end, available);
+        let mut state = SliceEmitState::new(format);
+        match &self.body {
+            LogBody::Plain { .. } => {
+                self.append_plain_view(start_line, end_line, &mut state)?;
+            }
+            LogBody::Blocked(blocks) => {
+                blocks.for_each_row_in_range(start_line, end_line, |line_no, line| {
+                    let body = line.trim_end_matches(['\r', '\n']);
+                    state.try_push_row(self.map.source(line_no), body)
+                })?;
+            }
+        }
+        state.finish(self, &archive, start_line, end)
+    }
+
+    fn append_plain_view(
+        &self,
+        start_line: usize,
+        end_line: usize,
+        state: &mut SliceEmitState,
+    ) -> Result<(), LogZoomError> {
+        let rows = self.rows(start_line, end_line)?;
+        for (offset, line) in rows.lines().enumerate() {
+            let line_no = start_line + offset;
+            if !state.try_push_row(self.map.source(line_no), line.trim_end_matches('\r')) {
+                break;
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn missing(&self, start_line: usize, end_line: usize, available: usize) -> bool {
@@ -187,163 +188,125 @@ impl LogEntry {
         gap || needs_notice
     }
 
-    pub(super) fn omission_notice(&self) -> Option<String> {
-        if self.omitted_lines == 0 {
-            return None;
-        }
-        let unit = if self.omitted_lines == 1 {
-            "line"
-        } else {
-            "lines"
-        };
-        Some(format!(
-            "{INCOMPLETE_NOTICE_PREFIX}omitted {} malformed private JSON {unit}]",
-            self.omitted_lines
-        ))
+    pub(super) fn capture_notice(&self) -> Option<&'static str> {
+        (self.extent != Extent::Complete || self.map.has_gaps())
+            .then_some("capture incomplete: searched retained lines only")
     }
 
-    fn truncation_notice(
-        &self,
-        start_line: usize,
-        end_line: usize,
-        available: usize,
-    ) -> Option<String> {
-        let missing = self.missing(start_line, end_line, available);
-        if !missing {
-            return self.omission_notice();
+    pub(super) fn grep_notice(&self) -> Option<String> {
+        match (
+            format_omission_notice(self.omitted_lines),
+            self.capture_notice(),
+        ) {
+            (Some(note), Some(capture)) => Some(format!("{note} | {capture}")),
+            (None, Some(capture)) => Some(capture.to_owned()),
+            (note, None) => note,
         }
+    }
+
+    pub(super) fn archive_notice_kind(
+        &self,
+        start: usize,
+        end: usize,
+        available: usize,
+    ) -> ArchiveNoticeKind {
         let retained_end = self.map.source(self.line_count());
-        let bounds = if retained_end == 0 {
+        if self.missing(start, end, available) {
+            ArchiveNoticeKind::Missing {
+                bounds: self.retained_bounds(retained_end),
+            }
+        } else if self.extent == Extent::Complete && !self.map.has_gaps() {
+            ArchiveNoticeKind::CompleteArchive { retained_end }
+        } else {
+            ArchiveNoticeKind::TruncatedInRange {
+                bounds: self.retained_bounds(retained_end),
+            }
+        }
+    }
+
+    fn retained_bounds(&self, retained_end: usize) -> String {
+        if retained_end == 0 {
             "none".into()
         } else {
             self.map.ranges(self.line_count())
-        };
-        if self.omitted_lines > 0 {
-            let unit = if self.omitted_lines == 1 {
-                "line"
-            } else {
-                "lines"
-            };
-            return Some(format!(
-                "{TRUNCATION_NOTICE_PREFIX}retained lines {bounds}; omitted {} malformed private JSON {unit}]",
-                self.omitted_lines
-            ));
         }
-        Some(format!(
-            "{TRUNCATION_NOTICE_PREFIX}retained lines {bounds}]"
-        ))
     }
 
-    pub(super) fn rows(&self, first: usize, last: usize) -> &str {
-        let offset = |index| {
-            self.line_starts
-                .get(index)
-                .copied()
-                .unwrap_or(self.cleaned.len())
+    fn rows(&self, first: usize, last: usize) -> Result<&str, LogZoomError> {
+        let LogBody::Plain {
+            cleaned,
+            line_starts,
+        } = &self.body
+        else {
+            return Err(LogZoomError::InvalidSliceFormat);
         };
-        self.cleaned
+        if first == 0 || last > line_starts.len() {
+            return Err(LogZoomError::InvalidSliceFormat);
+        }
+        let offset = |index| line_starts.get(index).copied().unwrap_or(cleaned.len());
+        cleaned
             .get(offset(first - 1)..offset(last))
-            .unwrap_or("")
+            .ok_or(LogZoomError::InvalidSliceFormat)
     }
 
-    fn literal_suffix(&self, from: NonZeroUsize) -> &str {
-        if from == NonZeroUsize::MIN {
-            return &self.cleaned;
+    pub(super) fn row_str<'a>(
+        &'a self,
+        cursor: &'a mut BlockCursor,
+        row: usize,
+    ) -> Result<&'a str, LogZoomError> {
+        match &self.body {
+            LogBody::Plain { .. } => self.rows(row, row),
+            LogBody::Blocked(blocks) => cursor.row(blocks, row),
         }
-        let (first, last) = self.map.bounds(from.get(), usize::MAX, self.line_count());
-        self.rows(first, last)
     }
 
-    /// Single-line literals can skip earlier rows. Regexes still need the full segment
-    /// for anchors and non-overlapping matches. The caller filters their starting rows.
+    /// Visit unique matching rows before copying text. Returning false stops the scan.
     pub(super) fn search(
         &self,
         pattern: &str,
         from: NonZeroUsize,
-        mut visit: impl FnMut(usize, usize) -> bool,
+        mut visit: impl FnMut(usize, usize) -> Result<bool, LogZoomError>,
     ) -> Result<(), LogZoomError> {
-        let row = |at| self.line_starts.partition_point(|&s| s <= at);
-        // Each start row consumes one hit. Later alternatives starting on the
-        // same row can cross additional lines. Emit only after the row closes.
-        let mut pending: Option<(usize, usize)> = None;
-        let mut accept = |start: usize, end: usize| {
-            let line = row(start);
-            if line == 0 {
-                return true;
+        let mut result = Ok(());
+        let checked = |first, last| match visit(first, last) {
+            Ok(more) => more,
+            Err(error) => {
+                result = Err(error);
+                false
             }
-            let last = row(end.saturating_sub(1).max(start));
-            if let Some((first, furthest)) = &mut pending
-                && *first == line
-            {
-                *furthest = (*furthest).max(last);
-                return true;
-            }
-            pending
-                .replace((line, last))
-                .is_none_or(|(a, b)| visit(a, b))
         };
-        if !pattern.is_empty() && !pattern.bytes().any(|b| b"\n\r\\.+*?()|[]{}^$".contains(&b)) {
-            let suffix = self.literal_suffix(from);
-            let offset = self.cleaned.len() - suffix.len();
-            for (relative, text) in suffix.match_indices(pattern) {
-                let at = offset + relative;
-                if !accept(at, at + text.len()) {
-                    return Ok(());
-                }
-            }
-        } else {
-            let regex = Regex::new(pattern).map_err(|err| pattern_error(&err, pattern))?;
-            // Post-filtering a greedy match across a gap also discards valid
-            // hits inside it. A bounded span keeps whole-transcript anchors.
-            let mut start = 0;
-            for stop in self.map.segment_ends(self.line_count()) {
-                let end = self
-                    .line_starts
-                    .get(stop)
-                    .copied()
-                    .unwrap_or(self.cleaned.len());
-                let input = regex_automata::Input::new(&self.cleaned).span(start..end);
-                for hit in regex.find_iter(input) {
-                    if hit.start() == end && end < self.cleaned.len() {
-                        break;
-                    }
-                    if !accept(hit.start(), hit.end()) {
-                        return Ok(());
-                    }
-                }
-                start = end;
-            }
-        }
-        if let Some((first, last)) = pending {
-            visit(first, last);
-        }
-        Ok(())
+        // Literal pages may seek directly. Regexes still need the entire segment for anchors
+        // and earlier matches that consume later rows. The page visitor filters those hits.
+        let (first, _) = self.map.bounds(from.get(), usize::MAX, self.line_count());
+        match &self.body {
+            LogBody::Plain {
+                cleaned,
+                line_starts,
+            } => search_plain(cleaned, line_starts, &self.map, pattern, first, checked),
+            LogBody::Blocked(blocks) => blocks.search(pattern, first, checked),
+        }?;
+        result
     }
 
-    /// Search the full buffer for literals or regexes (`(?m)` for line anchors).
-    /// Resolve matching line numbers by binary search over `line_starts`.
+    /// Searches the full buffer in a single linear pass (literal substring search for plain
+    /// literals, SIMD-prefiltered `regex-automata` for regex patterns; use `(?m)` for
+    /// line-relative anchors) and resolves line numbers via O(log N) binary search.
     pub fn grep(&self, pattern: &str, max_matches: usize) -> Result<Vec<GrepMatch>, LogZoomError> {
         let mut matches = Vec::new();
+        let mut cursor = BlockCursor::default();
         self.search(pattern, NonZeroUsize::MIN, |line, _| {
             if matches.len() >= max_matches {
-                return false;
+                return Ok(false);
             }
             matches.push(GrepMatch {
                 line_number: self.map.source(line),
-                text: self.rows(line, line).trim_end_matches(['\r', '\n']).into(),
+                text: self
+                    .row_str(&mut cursor, line)?
+                    .trim_end_matches(['\r', '\n'])
+                    .into(),
             });
-            matches.len() < max_matches
+            Ok(matches.len() < max_matches)
         })?;
         Ok(matches)
     }
-}
-
-fn index_line_starts(text: &str) -> Vec<usize> {
-    let mut starts = Vec::new();
-    let mut offset = 0;
-    for row in text.split_inclusive('\n') {
-        starts.push(offset);
-        offset += row.len();
-    }
-    starts
 }

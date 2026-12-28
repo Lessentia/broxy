@@ -1,4 +1,5 @@
-//! Opt-in log views. Budgeting is a property of numbered output only.
+//! Opt-in log views. Raw grep has a transport ceiling in addition to numbered view budgets.
+use super::super::archive::blocks::BlockCursor;
 use super::{LogEntry, LogStore, LogZoomError, RawSlice};
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroUsize;
@@ -112,15 +113,16 @@ impl LogView {
             .text
             .get(keep..)
             .and_then(|s| s.split(['.', ':']).next())
-            .and_then(|n| n.parse::<NonZeroUsize>().ok());
+            .map(str::parse::<NonZeroUsize>);
         let last = page
             .text
             .lines()
             .next_back()
             .and_then(|row| row.split_once(": "))
-            .and_then(|(range, _)| range.rsplit('.').next()?.parse::<NonZeroUsize>().ok());
+            .and_then(|(range, _)| range.rsplit('.').next())
+            .map(str::parse::<NonZeroUsize>);
         let note = match first.zip(last) {
-            Some((n, end)) if n <= end => format!(
+            Some((Ok(n), Ok(end))) if n <= end => format!(
                 "agent byte limit at line {n} through {end}, next: broxy log slice --raw \"$log\" {n}..{n}"
             ),
             Some(_) | None => "agent byte limit, read a smaller range".to_owned(),
@@ -147,7 +149,7 @@ impl LogStore {
 impl LogEntry {
     pub(super) fn bounded_view(&self, view: LogView) -> Result<RawSlice, LogZoomError> {
         match view {
-            LogView::Slice { lines, budget } => Ok(self.slice_page(lines, budget)),
+            LogView::Slice { lines, budget } => self.slice_page(lines, budget),
             LogView::Grep {
                 pattern,
                 max_matches,
@@ -158,7 +160,7 @@ impl LogEntry {
         }
     }
 
-    fn slice_page(&self, lines: LineRange, budget: ByteBudget) -> RawSlice {
+    fn slice_page(&self, lines: LineRange, budget: ByteBudget) -> Result<RawSlice, LogZoomError> {
         let LineRange(start, end) = lines;
         let (mut first, last) = self.map.bounds(start, end, self.line_count());
         let mut notes = Vec::new();
@@ -177,15 +179,20 @@ impl LogEntry {
             notes.push("capture incomplete: requested lines missing or partial".to_owned());
         }
         let mut text = String::new();
+        let mut cursor = BlockCursor::default();
+        let mut first_row = String::new();
         while first <= last {
+            first_row.clear();
+            first_row.push_str(self.row_str(&mut cursor, first)?);
             let mut run = first;
             while run < last
                 && self.map.source(run + 1) - self.map.source(run) == 1
-                && self.rows(run + 1, run + 1) == self.rows(first, first)
+                && self.row_str(&mut cursor, run + 1)? == first_row.as_str()
             {
                 run += 1;
             }
-            if !self.append(&mut text, first, run, ViewFormat::Numbered(budget)) {
+            let body = first_row.trim_end_matches(['\r', '\n']);
+            if !self.append_body(&mut text, first, run, body, ViewFormat::Numbered(budget)) {
                 let n = self.map.source(first);
                 let handle = self.handle().as_str();
                 let next = if text.is_empty() {
@@ -201,10 +208,10 @@ impl LogEntry {
             }
             first = run + 1;
         }
-        RawSlice {
+        Ok(RawSlice {
             text,
             truncation_notice: (!notes.is_empty()).then(|| notes.join(" | ")),
-        }
+        })
     }
 
     fn grep_page(
@@ -227,19 +234,18 @@ impl LogEntry {
                 self.omitted_lines
             ));
         }
-        if self.extent != super::Extent::Complete
-            || self.map.source(self.line_count()) > self.line_count()
-        {
-            notes.push("capture incomplete: searched retained lines only".to_owned());
+        if let Some(note) = self.capture_notice() {
+            notes.push(note.to_owned());
         }
         let mut text = String::new();
         let mut seen = 0;
         let mut next = 1;
         let mut incomplete_window = false;
         let handle = self.handle().as_str();
+        let mut cursor = BlockCursor::default();
         self.search(pattern, from, |first, last| {
             let hit = self.map.source(first);
-            if hit < from.get() { return true; }
+            if hit < from.get() { return Ok(true); }
             if incomplete_window || seen == limit {
                 let mode = match output {
                     ViewFormat::Raw => "--raw".to_owned(),
@@ -250,12 +256,19 @@ impl LogEntry {
                     "{reason}, reuse pattern: broxy log grep --from {hit} -C {} {mode} --limit {} -- '{handle}' \"$pattern\"",
                     context.0, limit.max(1),
                 ));
-                return false;
+                return Ok(false);
             }
             seen += 1;
             let (left, right) = self.map.neighbors(first, last, context.0, self.line_count());
             for row in left.max(next)..=right {
-                if !self.append(&mut text, row, row, output) {
+                let body = self.row_str(&mut cursor, row)?.trim_end_matches(['\r', '\n']);
+                if !self.append_body(&mut text, row, row, body, output) {
+                    if output == ViewFormat::Raw && !text.is_empty() && context.0 == 0 && row == first {
+                        notes.push(format!(
+                            "response limit, reuse pattern: broxy log grep --from {hit} --raw --limit {limit} -- '{handle}' \"$pattern\""
+                        ));
+                        return Ok(false);
+                    }
                     let n = self.map.source(row);
                     let end = self.map.source(right);
                     let mode = match output {
@@ -268,11 +281,11 @@ impl LogEntry {
                     // Look ahead by one hit to offer an exact continuation,
                     // without consuming a hit from the next page.
                     incomplete_window = true;
-                    return true;
+                    return Ok(true);
                 }
                 next = row + 1;
             }
-            true
+            Ok(true)
         })?;
         Ok(RawSlice {
             text,
@@ -280,8 +293,14 @@ impl LogEntry {
         })
     }
 
-    fn append(&self, text: &mut String, first: usize, last: usize, output: ViewFormat) -> bool {
-        let body = self.rows(first, first).trim_end_matches(['\r', '\n']);
+    fn append_body(
+        &self,
+        text: &mut String,
+        first: usize,
+        last: usize,
+        body: &str,
+        output: ViewFormat,
+    ) -> bool {
         if let ViewFormat::Numbered(ByteBudget(limit)) = output {
             let start = self.map.source(first);
             let prefix = if first == last {
@@ -293,6 +312,8 @@ impl LogEntry {
                 return false;
             }
             text.push_str(&prefix);
+        } else if body.len() >= super::MAX_SLICE_RESPONSE_BYTES.saturating_sub(text.len()) {
+            return false;
         }
         text.push_str(body);
         text.push('\n');

@@ -3,18 +3,18 @@
 use std::collections::HashMap;
 
 use broxy_logzoom::{
-    ExitOutcome, RedactedTranscript, ReportMode, TranscriptCapture,
-    domain::window::{LineMap, Window},
+    BlockLog, CaptureArchive, RedactedTranscript, ReportMode, TranscriptCapture,
+    domain::window::LineMap,
 };
 use broxy_vault::Zeroizing;
+
+mod unstored;
+use unstored::render_unstored;
 
 use super::{ActorState, IpcResponse, ipc_error_coded};
 use crate::domain::ipc::{CaptureFinish, CaptureId, Diagnostic, IpcErrorCode, IpcTermination};
 use crate::domain::stream_redactor::{JsonRecovery, OversizedJsonPolicy, StreamRedactor};
 use crate::shell::redaction::Surface;
-
-mod unstored;
-use unstored::render_unstored;
 
 pub(super) const CAPTURE_TTL_MS: u64 = 60_000;
 pub(super) const MAX_CAPTURES_PER_SESSION: usize = 8;
@@ -22,7 +22,7 @@ pub(super) const MAX_CAPTURE_CHUNK_BYTES: usize = 1024 * 1024;
 
 pub(super) struct CaptureSession {
     redactor: StreamRedactor,
-    window: Window,
+    archive: CaptureArchive,
     expires_at_ms: u64,
 }
 
@@ -37,6 +37,7 @@ pub(super) struct FinalizeTranscript {
     spin: Option<(String, i32)>,
     mode: ReportMode,
     store_log: bool,
+    archive: Option<BlockLog>,
 }
 
 impl ActorState {
@@ -86,6 +87,7 @@ impl ActorState {
                 spin,
                 mode,
                 store_log,
+                archive: None,
             },
             now,
         )
@@ -160,17 +162,19 @@ impl ActorState {
             return ipc_error_coded(IpcErrorCode::from_proxy_error(&err), err);
         }
         let omitted_lines = session.redactor.omitted_lines();
-        let (text, jumps) = session.window.finish();
+        let captured = session.archive.finish();
+        let truncated = captured.truncated || mode == ReportMode::Triage;
         self.finalize_transcript(
             FinalizeTranscript {
-                text,
-                jumps,
-                truncated: true,
+                text: captured.excerpt,
+                jumps: captured.excerpt_jumps,
+                truncated,
                 omitted_lines,
                 termination,
                 spin,
                 mode,
                 store_log,
+                archive: Some(captured.block_log),
             },
             now,
         )
@@ -203,7 +207,7 @@ impl ActorState {
                     OversizedJsonPolicy::FailClosed,
                     JsonRecovery::IsolateMixedLines,
                 ),
-                window: Window::default(),
+                archive: CaptureArchive::new(),
                 expires_at_ms: now.saturating_add(CAPTURE_TTL_MS),
             },
         );
@@ -227,7 +231,7 @@ impl ActorState {
             &mut |vault, json| Surface::Local.content(engine, policy, vault, json, now),
         )?;
         if !out.is_empty() {
-            session.window.push(&out);
+            session.archive.push(&out);
         }
         Ok(())
     }
@@ -242,7 +246,9 @@ impl ActorState {
             spin,
             mode,
             store_log,
+            archive,
         } = input;
+        let has_gaps = !jumps.is_empty();
         let map = match LineMap::new(jumps, text.lines().count()) {
             Ok(map) => map,
             Err(err) => return ipc_error_coded(IpcErrorCode::InvalidRequest, err),
@@ -272,12 +278,17 @@ impl ActorState {
             return render_unstored(
                 text,
                 map,
-                truncated,
+                truncated || has_gaps,
                 omitted_lines,
                 termination,
                 mode,
                 notice,
             );
+        }
+        if let Some(block_log) = &archive
+            && !self.log_budget.admits(&self.logs, block_log.ram_bytes())
+        {
+            return ipc_error_coded(IpcErrorCode::LogCapacity, "daemon log capacity exceeded");
         }
         let handle = match self.reserve_log_handle(text.as_bytes()) {
             Ok(handle) => handle,
@@ -288,12 +299,21 @@ impl ActorState {
             outcome: termination.into(),
             truncated,
         };
-        let stored = transcript.report_partial_stored(
-            map,
-            omitted_lines,
-            Some((&mut self.logs, handle, now)),
-            mode,
-        );
+        let stored = match archive {
+            Some(block_log) => transcript.report_archived_stored(
+                block_log,
+                map,
+                omitted_lines,
+                (&mut self.logs, handle, now),
+                mode,
+            ),
+            None => transcript.report_partial_stored(
+                map,
+                omitted_lines,
+                Some((&mut self.logs, handle, now)),
+                mode,
+            ),
+        };
         IpcResponse::Presented {
             text: stored.text,
             notice,

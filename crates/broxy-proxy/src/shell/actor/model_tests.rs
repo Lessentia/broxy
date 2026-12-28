@@ -6,6 +6,7 @@ use super::*;
 use proptest::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 mod verification;
+use verification::LogExtent;
 
 const TTL: u64 = 10;
 const BYTES: usize = 192;
@@ -24,7 +25,7 @@ fn private(value: &dyn std::fmt::Debug) {
 #[derive(Default)]
 struct Namespace {
     values: BTreeMap<String, (String, u64, RefKind)>, // plaintext -> handle, deadline, kind
-    logs: VecDeque<(String, String, u64, bool)>,      // handle, retained text, deadline, partial
+    logs: VecDeque<(String, String, u64, LogExtent)>, // handle, retained text, deadline, extent
     burned: usize,
     sealed: bool,
 }
@@ -217,9 +218,12 @@ impl History {
                 owner.logs.pop_front().expect("oldest retained log");
             }
             self.handles.insert((lane, true, handle.clone()));
-            owner
-                .logs
-                .push_back((handle, kept, self.now + TTL, raw.len() > BYTES));
+            let extent = match (raw.len() > BYTES, command.is_some_and(|(_, cut)| cut)) {
+                (true, _) => LogExtent::RowCut,
+                (false, true) => LogExtent::CaptureCut,
+                (false, false) => LogExtent::Complete,
+            };
+            owner.logs.push_back((handle, kept, self.now + TTL, extent));
         }
     }
 

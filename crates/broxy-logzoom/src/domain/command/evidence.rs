@@ -1,6 +1,12 @@
 //! Preparing captured streams and preserving source coordinates for presentation.
 use super::super::{ansi::strip_ansi, triage::scrub_agent_stream};
-use super::{Evidence, ExitOutcome, Extent, LineMap};
+use super::{CommandLogInput, Evidence, ExitOutcome, Extent, LineMap};
+
+impl CommandLogInput {
+    pub(in super::super) fn evidence(&self) -> Evidence {
+        Evidence::new(&self.stdout, &self.stderr, self.outcome)
+    }
+}
 
 impl Evidence {
     pub(in super::super) fn with_omitted_lines(mut self, omitted: usize) -> Self {
