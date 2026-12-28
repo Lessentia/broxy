@@ -1,8 +1,11 @@
 mod pattern;
+#[cfg(test)]
+mod seek_tests;
 use pattern::pattern_error;
 
 use broxy_vault::RefHandle;
 use regex_automata::meta::Regex;
+use std::num::NonZeroUsize;
 
 use super::super::window::LineMap;
 use super::{Extent, LogZoomError};
@@ -243,10 +246,20 @@ impl LogEntry {
             .unwrap_or("")
     }
 
-    /// Visit unique matching rows before copying text. Returning false stops the scan.
+    fn literal_suffix(&self, from: NonZeroUsize) -> &str {
+        if from == NonZeroUsize::MIN {
+            return &self.cleaned;
+        }
+        let (first, last) = self.map.bounds(from.get(), usize::MAX, self.line_count());
+        self.rows(first, last)
+    }
+
+    /// Single-line literals can skip earlier rows. Regexes still need the full segment
+    /// for anchors and non-overlapping matches. The caller filters their starting rows.
     pub(super) fn search(
         &self,
         pattern: &str,
+        from: NonZeroUsize,
         mut visit: impl FnMut(usize, usize) -> bool,
     ) -> Result<(), LogZoomError> {
         let row = |at| self.line_starts.partition_point(|&s| s <= at);
@@ -270,7 +283,10 @@ impl LogEntry {
                 .is_none_or(|(a, b)| visit(a, b))
         };
         if !pattern.is_empty() && !pattern.bytes().any(|b| b"\n\r\\.+*?()|[]{}^$".contains(&b)) {
-            for (at, text) in self.cleaned.match_indices(pattern) {
+            let suffix = self.literal_suffix(from);
+            let offset = self.cleaned.len() - suffix.len();
+            for (relative, text) in suffix.match_indices(pattern) {
+                let at = offset + relative;
                 if !accept(at, at + text.len()) {
                     return Ok(());
                 }
@@ -304,12 +320,11 @@ impl LogEntry {
         Ok(())
     }
 
-    /// Searches the full buffer in a single linear pass (literal substring search for plain
-    /// literals, SIMD-prefiltered `regex-automata` for regex patterns; use `(?m)` for
-    /// line-relative anchors) and resolves line numbers via O(log N) binary search over `line_starts`.
+    /// Search the full buffer for literals or regexes (`(?m)` for line anchors).
+    /// Resolve matching line numbers by binary search over `line_starts`.
     pub fn grep(&self, pattern: &str, max_matches: usize) -> Result<Vec<GrepMatch>, LogZoomError> {
         let mut matches = Vec::new();
-        self.search(pattern, |line, _| {
+        self.search(pattern, NonZeroUsize::MIN, |line, _| {
             if matches.len() >= max_matches {
                 return false;
             }

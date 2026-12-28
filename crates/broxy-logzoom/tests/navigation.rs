@@ -9,6 +9,75 @@ type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 const KEY: &str = "log_cafe";
 
 #[test]
+fn literal_seek_preserves_context_continuations_and_gaps() -> Result {
+    let mut store = log(
+        "match\nprior\nmatch\nleft\nmatch match\nright\nmatch",
+        vec![(4, 96)],
+    )?;
+    for from in [1, 2, 3, 4, 98, 99, 100, 101, 102, 103, 104, usize::MAX] {
+        for output in [
+            ViewFormat::Raw,
+            ViewFormat::Numbered(ByteBudget::try_from(24)?),
+            ViewFormat::Numbered(ByteBudget::try_from(1024)?),
+        ] {
+            let mut page = |pattern: &str| -> Result<RawSlice> {
+                Ok(store.view_at(
+                    KEY,
+                    LogView::Grep {
+                        pattern: pattern.into(),
+                        max_matches: 1,
+                        from: NonZeroUsize::try_from(from)?,
+                        context: Context::try_from(1)?,
+                        output,
+                    },
+                    1,
+                )?)
+            };
+            // The equivalent regex uses the full segment and filters after matching.
+            let literal = page("match")?;
+            assert_eq!(literal, page("(?:match)")?);
+            if from == 101 && output == ViewFormat::Raw {
+                assert_eq!(literal.text, "left\nmatch match\nright\n");
+                let notice = literal.truncation_notice.ok_or("missing notice")?;
+                assert!(notice.contains("capture incomplete") && notice.contains("--from 103"));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_regex_can_consume_a_later_literal_before_the_requested_page() -> Result {
+    let mut store = log("a\nb\nc\n", vec![])?;
+    for pattern in [r"a\nb|b", r"a\nb|b\nc", r"\Ab"] {
+        for output in [
+            ViewFormat::Raw,
+            ViewFormat::Numbered(ByteBudget::try_from(1024)?),
+        ] {
+            let page = store.view_at(
+                KEY,
+                LogView::Grep {
+                    pattern: pattern.into(),
+                    max_matches: 20,
+                    from: NonZeroUsize::try_from(2usize)?,
+                    context: Context::try_from(0)?,
+                    output,
+                },
+                1,
+            )?;
+            assert_eq!(
+                page,
+                RawSlice {
+                    text: String::new(),
+                    truncation_notice: None
+                }
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn final_budget_keeps_whole_rows_and_prior_notices() -> Result {
     let mut page = RawSlice {
         text: "1: ok\n2..4: ёж\n9: end\n".into(),
