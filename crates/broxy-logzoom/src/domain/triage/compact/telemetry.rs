@@ -1,5 +1,6 @@
 //! Typed telemetry run folding with MAD duration outlier splitting and range summarization.
 
+use super::super::super::digest::DigestConfig;
 use super::fold::FoldedLine;
 use super::metrics::{DurationUnit, detect_duration_anomalies, format_duration_range};
 use super::telemetry_parse::{SlotTemplate, SlotValue, TelemetryRow, parse_telemetry_row};
@@ -7,6 +8,25 @@ use super::telemetry_parse::{SlotTemplate, SlotValue, TelemetryRow, parse_teleme
 mod counter;
 
 const TELEMETRY_ZERO_OUTLIER_NS: u64 = 50_000_000;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CounterPolicy {
+    Preserve,
+    Summarize,
+}
+
+impl CounterPolicy {
+    pub(super) fn for_rows(rows: &[&str]) -> Self {
+        // A new range must not make a long literal replace a short digest excerpt.
+        let limit = DigestConfig::default().max_line_chars;
+        for row in rows {
+            if row.len() > limit && row.trim_end_matches(['\r', '\n']).len() > limit {
+                return Self::Preserve;
+            }
+        }
+        Self::Summarize
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SeqMode {
@@ -23,7 +43,11 @@ pub(super) struct TelemetryEmission {
     pub items: Vec<FoldedLine>,
 }
 
-pub(super) fn fold_telemetry_run(rows: &[&str], start: usize) -> Option<TelemetryEmission> {
+pub(super) fn fold_telemetry_run(
+    rows: &[&str],
+    start: usize,
+    counters: CounterPolicy,
+) -> Option<TelemetryEmission> {
     let first = parse_telemetry_row(start, rows.get(start)?)?;
     let mut seq_mode = match first.seq {
         Some((val, _)) => SeqMode::Unknown(val),
@@ -53,7 +77,7 @@ pub(super) fn fold_telemetry_run(rows: &[&str], start: usize) -> Option<Telemetr
         cursor += 1;
     }
 
-    if collected.len() == 1 {
+    if collected.len() == 1 && counters == CounterPolicy::Summarize {
         return counter::fold_counter(rows, collected.first()?);
     }
     if collected.len() < 3 {

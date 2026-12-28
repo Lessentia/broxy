@@ -10,7 +10,7 @@ use super::classify::{
 use super::diff::{is_row_protected, protected_stream_rows};
 use super::metrics::{DurationUnit, detect_duration_anomalies, format_duration_range};
 use super::prefix::is_leveled_log_line;
-use super::telemetry::fold_telemetry_run;
+use super::telemetry::{CounterPolicy, fold_telemetry_run};
 
 const GO_ZERO_OUTLIER_NS: u64 = 250_000_000;
 
@@ -29,6 +29,7 @@ pub(super) struct FoldedOutput {
 }
 
 struct FoldAcc {
+    counters: CounterPolicy,
     lines: Vec<FoldedLine>,
     folded_lines: usize,
     folded_spans: usize,
@@ -49,6 +50,7 @@ pub(super) fn fold_online(text: &str, stderr_start: usize, failed: bool) -> Fold
     let stderr_row = row_index_at_byte(&rows, stderr_start);
     let protected = protected_stream_rows(&rows, stderr_row);
     let mut acc = FoldAcc {
+        counters: CounterPolicy::for_rows(&rows),
         lines: Vec::with_capacity(rows.len()),
         folded_lines: 0,
         folded_spans: 0,
@@ -129,7 +131,7 @@ fn fold_segment(rows: &[&str], start: usize, failed: bool, acc: &mut FoldAcc) {
             idx = end;
             continue;
         }
-        if let Some(emitted) = fold_telemetry_run(rows, idx) {
+        if let Some(emitted) = fold_telemetry_run(rows, idx, acc.counters) {
             acc.lines.extend(emitted.items);
             acc.folded_lines += emitted.folded_lines;
             acc.folded_spans += emitted.folded_spans;

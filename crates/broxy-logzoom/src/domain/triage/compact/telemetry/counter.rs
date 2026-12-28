@@ -43,7 +43,12 @@ pub(super) fn fold_counter(rows: &[&str], first: &TelemetryRow) -> Option<Teleme
         return None;
     }
     let start = first.row_idx;
-    let (prefix, initial, suffix) = counter_parts(rows.get(start)?)?;
+    // Three distinct rows are required. Reject short cycles before parsing a second time.
+    let raw = rows.get(start)?;
+    if rows.get(start + 2)? == raw {
+        return None;
+    }
+    let (prefix, initial, suffix) = counter_parts(raw)?;
     let (mut value, width) = parse_seq_token(initial)?;
     let mut end = start + 1;
     while let Some(&raw) = rows.get(end) {

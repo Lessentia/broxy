@@ -60,6 +60,36 @@ fn proof_between_two_runs_survives_the_first_report() -> Result {
 }
 
 #[test]
+fn counters_must_not_expand_an_oversized_literal_into_the_report() -> Result {
+    for width in [15_900, 16_100, 16_200] {
+        let mut raw = String::from("E       assert 7432 == 5120\n");
+        for i in 0..100 {
+            raw.push_str(&format!("INFO stage job seq={i} pending\n"));
+        }
+        raw.push_str(&"x".repeat(width));
+        raw.push_str("\nproof ticket-lime offset=4321\n");
+        let out = report(raw, "")?;
+        assert!(out.contains("assert 7432 == 5120"));
+        assert!(out.contains("proof ticket-lime offset=4321"));
+        assert!(!out.contains(&"x".repeat(width)));
+    }
+    Ok(())
+}
+
+#[test]
+fn alternating_pairs_stay_literal_beside_a_complete_range() -> Result {
+    let pair = "INFO row 0 queued\nINFO row 1 queued\n".repeat(10);
+    let mut raw = String::from(pair.as_str());
+    for i in 2..18 {
+        raw.push_str(&format!("INFO seq={i} stage pending\n"));
+    }
+    let out = report(raw, "")?;
+    assert!(out.contains(&pair));
+    assert!(out.contains("seq=2..17 stage pending"));
+    Ok(())
+}
+
+#[test]
 fn gaps_resets_and_streams_end_the_range() -> Result {
     let mut raw = String::new();
     for n in ["008", "009", "010", "012", "013", "8", "9", "10", "11"] {
