@@ -8,9 +8,11 @@
 //!   PII aliases.
 
 use std::collections::HashMap;
+use std::iter::Peekable;
+use std::ops::Range;
 
-use broxy_ru_pii::iter_semantic_tokens;
-use broxy_vault::iter_handles;
+use broxy_ru_pii::{SemanticTokenSpan, iter_semantic_tokens};
+use broxy_vault::{HandleSpan, iter_handles};
 use broxy_wire_opt::AliasKind;
 use zeroize::Zeroize;
 
@@ -77,56 +79,23 @@ impl SessionTokenAliaser {
 
     /// Compacts semantic tokens and handles into append-only `@O1`/`@I1`/`@P1`/`@M1`/`@A1`/`@H1`.
     /// Already-live micro-tokens from the same session are preserved verbatim without escaping.
+    ///
+    /// Both [`iter_semantic_tokens`] and [`iter_handles`] advance `cursor = end` on every match,
+    /// yielding strictly increasing, non-overlapping spans. Merging the two streams in lockstep
+    /// filters handles enclosed by a semantic token in `O(S + H)` time and `O(1)` extra space.
     pub fn encode(&mut self, text: &str) -> Result<String, ProxyError> {
-        let mut spans: Vec<(usize, usize, AliasKind, String)> = Vec::new();
-        for tok in iter_semantic_tokens(text) {
-            spans.push((
-                tok.start,
-                tok.end,
-                alias_kind_for_ru_entity(tok.token.kind()),
-                tok.token.as_str().to_owned(),
-            ));
-        }
-        for handle in iter_handles(text) {
-            let inside = spans
-                .iter()
-                .any(|(s, e, _, _)| handle.start >= *s && handle.end <= *e);
-            if !inside {
-                spans.push((
-                    handle.start,
-                    handle.end,
-                    alias_kind_for_ref(&handle.handle),
-                    handle.handle.as_str().to_owned(),
-                ));
-            }
-        }
-        spans.sort_by_key(|(start, _, _, _)| *start);
-
+        let mut sem_iter = iter_semantic_tokens(text).peekable();
+        let mut handle_iter = iter_handles(text).peekable();
         let mut out = String::with_capacity(text.len());
         let mut cursor = 0usize;
-        for (start, end, kind, canonical) in spans {
-            if start < cursor {
-                continue;
-            }
-            if let Some(gap) = text.get(cursor..start) {
-                self.push_gap_preserving_live(&mut out, gap);
-            }
-            let right_blocked = text
-                .get(end..)
-                .and_then(|s| s.as_bytes().first())
-                .is_some_and(|b| !is_right_boundary_byte(*b));
-            let left_blocked = out
-                .as_bytes()
-                .last()
-                .is_some_and(|b| !is_left_boundary_byte(*b));
-            if left_blocked || right_blocked {
-                out.push_str(&canonical);
-            } else {
-                let micro = self.assign(kind, canonical)?;
-                out.push_str(&micro);
-            }
-            cursor = end;
+        let mut active_sem_end = 0usize;
+
+        while let Some((range, kind)) =
+            next_merged_span(&mut sem_iter, &mut handle_iter, &mut active_sem_end)
+        {
+            self.emit_span(text, &mut out, &mut cursor, range, kind)?;
         }
+
         if let Some(tail) = text.get(cursor..) {
             self.push_gap_preserving_live(&mut out, tail);
         }
@@ -136,17 +105,54 @@ impl SessionTokenAliaser {
     /// Restores known `@<tag><n>` micro-tokens strictly at valid token boundaries and unescapes `@@`.
     #[must_use]
     pub fn decode(&self, text: &str) -> String {
-        self.decode_inner(text, false)
+        self.decode_inner(text, DecodeMode::PassThrough)
             .unwrap_or_else(|_| text.to_owned())
     }
 
     /// Strict sink decoding: restores known micro-tokens at valid token boundaries AND rejects
     /// unknown/burned `@[OIPMA]\d+` tokens at token boundaries (fail-closed after `burn`).
     pub fn decode_strict_for_sink(&self, text: &str) -> Result<String, ProxyError> {
-        self.decode_inner(text, true)
+        self.decode_inner(text, DecodeMode::FailClosedPii)
     }
 
-    fn decode_inner(&self, text: &str, fail_unknown_pii: bool) -> Result<String, ProxyError> {
+    fn emit_span(
+        &mut self,
+        text: &str,
+        out: &mut String,
+        cursor: &mut usize,
+        range: Range<usize>,
+        kind: AliasKind,
+    ) -> Result<(), ProxyError> {
+        if range.start < *cursor {
+            return Ok(());
+        }
+        let Some(canonical) = text.get(range.clone()) else {
+            return Ok(());
+        };
+        if let Some(gap) = text.get(*cursor..range.start) {
+            self.push_gap_preserving_live(out, gap);
+        }
+        let right_blocked = text
+            .get(range.end..)
+            .and_then(|s| s.as_bytes().first())
+            .is_some_and(|b| !is_right_boundary_byte(*b));
+        let left_blocked = out
+            .as_bytes()
+            .last()
+            .is_some_and(|b| !is_left_boundary_byte(*b));
+        if left_blocked || right_blocked {
+            out.push_str(canonical);
+        } else {
+            self.assign_into(kind, canonical, out)?;
+        }
+        *cursor = range.end;
+        Ok(())
+    }
+
+    fn decode_inner(&self, text: &str, mode: DecodeMode) -> Result<String, ProxyError> {
+        if !text.contains('@') {
+            return Ok(text.to_owned());
+        }
         let mut out = String::with_capacity(text.len());
         let bytes = text.as_bytes();
         let mut i = 0usize;
@@ -173,7 +179,7 @@ impl SessionTokenAliaser {
                     i += consumed;
                     continue;
                 }
-                if fail_unknown_pii && prefix != 'H' {
+                if matches!(mode, DecodeMode::FailClosedPii) && prefix != 'H' {
                     return Err(ProxyError::InvalidHttp(
                         "unknown or burned session reference cannot be resolved for sink".into(),
                     ));
@@ -186,35 +192,45 @@ impl SessionTokenAliaser {
     }
 
     fn push_gap_preserving_live(&self, out: &mut String, segment: &str) {
-        let bytes = segment.as_bytes();
         let mut i = 0usize;
-        while i < bytes.len() {
-            if bytes.get(i) == Some(&b'@') {
-                if let Some((consumed, _, candidate)) = parse_bounded_alias_at(segment, i)
-                    && self.by_micro.contains_key(candidate)
-                {
-                    out.push_str(candidate);
-                    i += consumed;
-                    continue;
+        while let Some(&byte) = segment.as_bytes().get(i) {
+            if byte != b'@' {
+                let start = i;
+                while segment.as_bytes().get(i).is_some_and(|b| *b != b'@') {
+                    i += 1;
                 }
-                out.push_str("@@");
-                i += 1;
-            } else {
-                let len = segment
-                    .get(i..)
-                    .and_then(|s| s.chars().next())
-                    .map_or(1, char::len_utf8);
-                if let Some(ch) = segment.get(i..i + len) {
-                    out.push_str(ch);
+                if let Some(clean) = segment.get(start..i) {
+                    out.push_str(clean);
                 }
-                i += len;
+                continue;
             }
+            // Neither marker can start a live alias. The second has '@' on its left.
+            if segment.as_bytes().get(i + 1) == Some(&b'@') {
+                out.push_str("@@@@");
+                i += 2;
+                continue;
+            }
+            if let Some((consumed, _, candidate)) = parse_bounded_alias_at(segment, i)
+                && self.by_micro.contains_key(candidate)
+            {
+                out.push_str(candidate);
+                i += consumed;
+                continue;
+            }
+            out.push_str("@@");
+            i += 1;
         }
     }
 
-    fn assign(&mut self, kind: AliasKind, canonical: String) -> Result<String, ProxyError> {
-        if let Some(existing) = self.by_canonical.get(&canonical) {
-            return Ok(existing.clone());
+    fn assign_into(
+        &mut self,
+        kind: AliasKind,
+        canonical: &str,
+        out: &mut String,
+    ) -> Result<(), ProxyError> {
+        if let Some(existing) = self.by_canonical.get(canonical) {
+            out.push_str(existing);
+            return Ok(());
         }
         if self.by_micro.len() >= self.max_entries {
             return Err(ProxyError::InvalidHttp(format!(
@@ -240,9 +256,48 @@ impl SessionTokenAliaser {
             })
             .ok_or_else(|| ProxyError::InvalidHttp("session alias counter exhausted".into()))?;
         let micro = format!("@{}{next}", kind.prefix());
-        self.by_canonical.insert(canonical.clone(), micro.clone());
-        self.by_micro.insert(micro.clone(), canonical);
-        Ok(micro)
+        out.push_str(&micro);
+        self.by_canonical
+            .insert(canonical.to_owned(), micro.clone());
+        self.by_micro.insert(micro, canonical.to_owned());
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+enum DecodeMode {
+    PassThrough,
+    FailClosedPii,
+}
+
+fn next_merged_span<S, H>(
+    sem_iter: &mut Peekable<S>,
+    handle_iter: &mut Peekable<H>,
+    active_sem_end: &mut usize,
+) -> Option<(Range<usize>, AliasKind)>
+where
+    S: Iterator<Item = SemanticTokenSpan>,
+    H: Iterator<Item = HandleSpan>,
+{
+    loop {
+        let sem_first = match (sem_iter.peek(), handle_iter.peek()) {
+            (Some(s), Some(h)) => s.start <= h.start,
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (None, None) => return None,
+        };
+        if sem_first {
+            let tok = sem_iter.next()?;
+            *active_sem_end = (*active_sem_end).max(tok.end);
+            return Some((
+                tok.start..tok.end,
+                alias_kind_for_ru_entity(tok.token.kind()),
+            ));
+        }
+        let handle = handle_iter.next()?;
+        if handle.end > *active_sem_end {
+            return Some((handle.start..handle.end, alias_kind_for_ref(&handle.handle)));
+        }
     }
 }
 
@@ -278,3 +333,6 @@ pub(crate) fn is_left_boundary_byte(b: u8) -> bool {
 pub(crate) fn is_right_boundary_byte(b: u8) -> bool {
     !(b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-' | 0x80..=0xFF))
 }
+
+#[cfg(test)]
+mod tests;
