@@ -153,7 +153,9 @@ pub fn restore_visual_aliases(text: &str, aliases: &[(&str, &str)]) -> String {
 /// paired HTTP/SSE response. Never stored in global/session state; zeroized immediately on drop.
 #[derive(Default)]
 pub struct VisualReplyContext {
+    // Stable longest-first order preserves the first mapping on equal lengths.
     aliases: Vec<VisualAlias>,
+    starts: [u64; 4],
 }
 
 impl std::fmt::Debug for VisualReplyContext {
@@ -174,14 +176,44 @@ impl Drop for VisualReplyContext {
             }
         }
         self.aliases.clear();
+        self.starts.zeroize();
     }
 }
 
 impl VisualReplyContext {
     /// Creates a request-scoped reply context from validated aliases.
     #[must_use]
-    pub fn from_aliases(aliases: Vec<VisualAlias>) -> Self {
-        Self { aliases }
+    pub fn from_aliases(mut aliases: Vec<VisualAlias>) -> Self {
+        let mut starts = [0; 4];
+        for alias in &aliases {
+            Self::record_start(&mut starts, &alias.placeholder);
+        }
+        aliases.sort_by_key(|a| std::cmp::Reverse(a.placeholder.len()));
+        Self { aliases, starts }
+    }
+
+    fn record_start(starts: &mut [u64; 4], placeholder: &str) {
+        if let Some(&byte) = placeholder.as_bytes().first()
+            && let Some(word) = starts.get_mut(usize::from(byte / 64))
+        {
+            *word |= 1u64 << (byte % 64);
+        }
+    }
+
+    pub(super) fn ordered_aliases(&self) -> &[VisualAlias] {
+        &self.aliases
+    }
+
+    // The first byte of a nonempty UTF-8 placeholder cannot be a continuation
+    // byte. Every hit is therefore a safe boundary, even for non-ASCII aliases.
+    pub(super) fn clean_prefix_len(&self, text: &str) -> usize {
+        text.bytes()
+            .position(|byte| {
+                self.starts
+                    .get(usize::from(byte / 64))
+                    .is_some_and(|word| word & (1u64 << (byte % 64)) != 0)
+            })
+            .unwrap_or(text.len())
     }
 
     #[must_use]
@@ -211,7 +243,12 @@ impl VisualReplyContext {
             if self.aliases.len() >= MAX_SESSION_ALIASES {
                 return Err("visual alias request capacity exceeded");
             }
-            self.aliases.push(alias);
+            // Keep each successful insertion usable even if a later entry conflicts.
+            let at = self
+                .aliases
+                .partition_point(|a| a.placeholder.len() >= alias.placeholder.len());
+            Self::record_start(&mut self.starts, &alias.placeholder);
+            self.aliases.insert(at, alias);
         }
         Ok(())
     }
