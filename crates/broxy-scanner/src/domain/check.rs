@@ -152,8 +152,9 @@ pub fn check_parsed_diff(
         skipped_binaries: diff.skipped_binaries,
     };
     for hunk in &diff.hunks {
+        let mut added_line = hunk.added_line_lookup();
         collect_findings(engine, &hunk.post_text, privacy, |start, end, kind| {
-            if let Some(file_line) = hunk.added_line_for_span(start..end) {
+            if let Some(file_line) = added_line(start..end) {
                 report.findings.push(CheckFinding {
                     path: Some(hunk.path.clone()),
                     line: file_line,
