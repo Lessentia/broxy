@@ -104,7 +104,8 @@ struct WordSlice {
 
 /// Scans `text` for spoken Russian numeral-word sequences immediately after explicit PII anchors.
 pub(super) fn scan(text: &str, out: &mut Vec<DetectedRuSpan>) {
-    if text.len() < 9 {
+    // Even after an ASCII anchor like CVC, every supported numeral needs Cyrillic.
+    if text.len() < 9 || text.is_ascii() {
         return;
     }
     let words = collect_words(text);
@@ -113,11 +114,11 @@ pub(super) fn scan(text: &str, out: &mut Vec<DetectedRuSpan>) {
     }
     let mut i = 0usize;
     while let Some(w) = words.get(i) {
-        let Some((kind, min_digits)) = classify_prefix(text, w.start) else {
+        let Some(first_kind) = classify_numeral(&w.folded) else {
             i += 1;
             continue;
         };
-        let Some(first_kind) = classify_numeral(&w.folded) else {
+        let Some((kind, min_digits)) = classify_prefix(text, w.start) else {
             i += 1;
             continue;
         };
