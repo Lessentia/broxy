@@ -95,79 +95,54 @@ pub fn common_byte_prefix_len(a: &str, b: &str) -> usize {
 /// Token count of the longest common prefix of two token sequences.
 #[must_use]
 pub fn common_token_prefix_len(a: &[String], b: &[String]) -> usize {
+    common_prefix_len(a, b)
+}
+
+fn common_prefix_len<T: PartialEq>(a: &[T], b: &[T]) -> usize {
     a.iter().zip(b.iter()).take_while(|(x, y)| x == y).count()
 }
 
 /// Returns the calibrated token count for `text` under `profile`.
 #[must_use]
 pub fn estimate_tokens(text: &str, profile: TokenizationProfile) -> usize {
-    tokenize_calibrated(text, profile).len()
+    token_slices(text, profile).count()
 }
 
 /// Tokenizes `text` into deterministic pseudo-tokens whose concatenation equals `text`.
 #[must_use]
 pub fn tokenize_calibrated(text: &str, profile: TokenizationProfile) -> Vec<String> {
-    let mut tokens = Vec::new();
-    let mut idx = 0;
-    while idx < text.len() {
-        let Some(rest) = text.get(idx..) else {
-            break;
-        };
-        let Some(ch) = rest.chars().next() else {
-            break;
-        };
-        if ch == ' ' {
-            let space_run = count_while(rest, |c| c == ' ');
-            if space_run == 1 && rest.len() > 1 {
-                let next_idx = idx + 1;
-                if let Some(after) = text.get(next_idx..) {
-                    let next_len = next_token_byte_len(after, profile);
-                    if let Some(tok) = text.get(idx..next_idx + next_len) {
-                        tokens.push(tok.to_string());
-                        idx = next_idx + next_len;
-                        continue;
-                    }
-                }
-            }
-            if let Some(tok) = text.get(idx..idx + space_run) {
-                tokens.push(tok.to_string());
-            }
-            idx += space_run;
-            continue;
-        }
-        let step = next_token_byte_len(rest, profile);
-        if let Some(tok) = text.get(idx..idx + step) {
-            tokens.push(tok.to_string());
-        }
-        idx += step;
-    }
-    tokens
+    token_slices(text, profile).map(str::to_owned).collect()
 }
 
-fn next_token_byte_len(rest: &str, profile: TokenizationProfile) -> usize {
+fn token_slices(mut text: &str, profile: TokenizationProfile) -> impl Iterator<Item = &str> {
+    let mut run = AlnumRun::default();
+    std::iter::from_fn(move || {
+        if text.is_empty() {
+            return None;
+        }
+        let spaces = text.bytes().take_while(|&b| b == b' ').count();
+        let step = if spaces == 0 {
+            next_token_byte_len(text, profile, &mut run)
+        } else if spaces == 1 && text.len() > 1 {
+            1 + next_token_byte_len(text.get(1..)?, profile, &mut run)
+        } else {
+            spaces
+        };
+        let (token, tail) = text.split_at_checked(step)?;
+        text = tail;
+        Some(token)
+    })
+}
+
+fn next_token_byte_len(rest: &str, profile: TokenizationProfile, run: &mut AlnumRun) -> usize {
     let Some(ch) = rest.chars().next() else {
         return 0;
     };
-    if ch == '\n' || ch == '\r' || ch == '\t' {
-        return ch.len_utf8();
-    }
-    if ch == '{' && rest.starts_with("{{") {
-        return 2;
-    }
-    if ch == '}' && rest.starts_with("}}") {
+    if (ch == '{' && rest.starts_with("{{")) || (ch == '}' && rest.starts_with("}}")) {
         return 2;
     }
     if ch.is_ascii_alphanumeric() {
-        let run_len = count_while(rest, |c| c.is_ascii_alphanumeric());
-        let run = rest.get(..run_len).unwrap_or("");
-        if is_hex_shatter_run(run) {
-            return run_len.min(2);
-        }
-        if ch.is_ascii_digit() {
-            return count_while(rest, |c| c.is_ascii_digit()).min(3);
-        }
-        return count_while(rest, |c| c.is_ascii_alphabetic())
-            .min(profile.ascii_word_chunk_chars());
+        return run.next_len(rest, ch, profile);
     }
     if is_cyrillic(ch) {
         return take_chars_byte_len(rest, is_cyrillic, profile.cyrillic_chunk_chars());
@@ -175,21 +150,61 @@ fn next_token_byte_len(rest: &str, profile: TokenizationProfile) -> usize {
     ch.len_utf8()
 }
 
-fn is_hex_shatter_run(run: &str) -> bool {
-    if run.len() < 8 || !run.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return false;
+// An ASCII run can become hexadecimal after a non-hex prefix is consumed.
+// Track its trailing hex length once, even when the first token includes a space.
+#[derive(Default)]
+struct AlnumRun {
+    remaining: usize,
+    hex_suffix: usize,
+}
+
+impl AlnumRun {
+    fn scan(text: &str) -> Self {
+        let mut run = Self::default();
+        for byte in text.bytes().take_while(u8::is_ascii_alphanumeric) {
+            run.remaining += 1;
+            if byte.is_ascii_hexdigit() {
+                run.hex_suffix += 1;
+            } else {
+                run.hex_suffix = 0;
+            }
+        }
+        run
     }
-    let has_digit = run.bytes().any(|b| b.is_ascii_digit());
-    let has_hex_letter = run.bytes().any(|b| matches!(b, b'a'..=b'f' | b'A'..=b'F'));
-    (has_digit && has_hex_letter) || run.len() >= 24
+
+    fn shatters(&self, rest: &str) -> bool {
+        if self.remaining < 8 || self.remaining > self.hex_suffix {
+            return false;
+        }
+        if self.remaining >= 24 {
+            return true;
+        }
+        // Only the final 8..=23 bytes require a mixed letter/digit check.
+        let bytes = || rest.bytes().take(self.remaining);
+        bytes().any(|b| b.is_ascii_digit()) && bytes().any(|b| b.is_ascii_alphabetic())
+    }
+
+    fn next_len(&mut self, rest: &str, ch: char, profile: TokenizationProfile) -> usize {
+        if self.remaining == 0 {
+            *self = Self::scan(rest);
+        }
+        let step = if self.shatters(rest) {
+            2
+        } else if ch.is_ascii_digit() {
+            rest.bytes().take(3).take_while(u8::is_ascii_digit).count()
+        } else {
+            rest.bytes()
+                .take(profile.ascii_word_chunk_chars())
+                .take_while(u8::is_ascii_alphabetic)
+                .count()
+        };
+        self.remaining -= step;
+        step
+    }
 }
 
 fn is_cyrillic(ch: char) -> bool {
     ('\u{0400}'..='\u{04FF}').contains(&ch)
-}
-
-fn count_while(s: &str, pred: impl Fn(char) -> bool) -> usize {
-    s.chars().take_while(|c| pred(*c)).map(char::len_utf8).sum()
 }
 
 fn take_chars_byte_len(s: &str, pred: impl Fn(char) -> bool, max_chars: usize) -> usize {
@@ -210,7 +225,7 @@ pub fn compute_prefix_cache_metrics(
     }
     let mut per_turn = Vec::with_capacity(turn_prompts.len());
     let mut prev_text: Option<&str> = None;
-    let mut prev_tokens: Vec<String> = Vec::new();
+    let mut prev_tokens: Vec<&str> = Vec::new();
     let mut total_wire_bytes = 0usize;
     let mut total_tokens = 0usize;
     let mut total_cached_tokens = 0usize;
@@ -221,11 +236,11 @@ pub fn compute_prefix_cache_metrics(
     let mut followup_cached = 0usize;
 
     for (idx, prompt) in turn_prompts.iter().enumerate() {
-        let tokens = tokenize_calibrated(prompt, profile);
+        let tokens: Vec<_> = token_slices(prompt, profile).collect();
         let (byte_lcp, cached_tokens) = match prev_text {
             Some(prev) => (
                 common_byte_prefix_len(prev, prompt),
-                common_token_prefix_len(&prev_tokens, &tokens),
+                common_prefix_len(&prev_tokens, &tokens),
             ),
             None => (0, 0),
         };
