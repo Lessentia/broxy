@@ -1,4 +1,5 @@
 use super::*;
+use std::borrow::Cow;
 
 impl AstGuard {
     pub(super) fn command(
@@ -9,14 +10,14 @@ impl AstGuard {
         report: &mut Report,
         io: &mut Io,
     ) -> bool {
-        let mut child_env = env.clone();
+        let mut child_env = Cow::Borrowed(env);
         let mut prefix = false;
         let mut words = Vec::new();
         let mut cursor = node.walk();
         for child in node.named_children(&mut cursor) {
             match child.kind() {
                 "variable_assignment" => {
-                    prefix |= self.assign(child, src, &mut child_env, report, true)
+                    prefix |= self.assign(child, src, child_env.to_mut(), report, true)
                 }
                 "command_name" => {
                     words.push(self.word(child.named_child(0).unwrap_or(child), src, env, report))

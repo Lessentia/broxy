@@ -4,6 +4,7 @@
 
 use super::analyzer::{Options, command_basename, executable};
 use super::eval::{TaintEnv, Word, evaluate, node_text};
+use std::borrow::Cow;
 use std::path::PathBuf;
 use tree_sitter::{Node, Parser};
 
@@ -146,12 +147,12 @@ impl Collector {
     }
 
     fn command(&mut self, node: Node<'_>, src: &str, env: &TaintEnv) {
-        let mut child_env = env.clone();
+        let mut child_env = Cow::Borrowed(env);
         let mut words = Vec::new();
         let mut cursor = node.walk();
         for child in node.named_children(&mut cursor) {
             match child.kind() {
-                "variable_assignment" => self.assign(child, src, &mut child_env, true),
+                "variable_assignment" => self.assign(child, src, child_env.to_mut(), true),
                 "command_name" => {
                     let target = child.named_child(0).unwrap_or(child);
                     words.push(self.eval_word(target, src, env));
