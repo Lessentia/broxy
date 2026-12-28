@@ -230,6 +230,8 @@ fn invalid_and_limit_inputs_match_oracle_across_cadences() {
     oversized_trailer.extend(std::iter::repeat_n(b'z', 8193));
     oversized_trailer.extend_from_slice(b"\r\n\r\n");
 
+    // The largest valid size fits the target's usize, but exceeds the body budget.
+    let max_size = format!("{:x}\r\n", usize::MAX);
     let bad_cases: &[(&[u8], usize, OracleError)] = &[
         (b"", 64, OracleError::InvalidHttp),
         (b"\r\n", 64, OracleError::InvalidHttp),
@@ -246,7 +248,7 @@ fn invalid_and_limit_inputs_match_oracle_across_cadences() {
             64,
             OracleError::InvalidHttp,
         ),
-        (b"ffffffffffffffff\r\n", 64, OracleError::BodyTooLarge(64)),
+        (max_size.as_bytes(), 64, OracleError::BodyTooLarge(64)),
         (b"5\r\nhello\n\n0\r\n\r\n", 64, OracleError::InvalidHttp),
         (b"5\r\nhelloXX0\r\n\r\n", 64, OracleError::InvalidHttp),
         (b"5\r\nhello\rX0\r\n\r\n", 64, OracleError::InvalidHttp),
