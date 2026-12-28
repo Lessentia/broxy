@@ -23,7 +23,49 @@ pub struct DiffHunk {
     pub added_lines: Vec<AddedLine>,
 }
 
+// Only a repeated search on the same immutable hunk can amortize checking order.
+enum SpanSearch {
+    Sampling(u8),
+    Linear,
+    Ordered,
+}
+
 impl DiffHunk {
+    /// Reuses a checked ordering only while the added lines are immutably borrowed.
+    pub(super) fn added_line_lookup(&self) -> impl FnMut(Range<usize>) -> Option<usize> + '_ {
+        let lines = &self.added_lines;
+        let mut search = if lines.len() <= 32 {
+            SpanSearch::Linear
+        } else {
+            SpanSearch::Sampling(4)
+        };
+        move |span| {
+            if let SpanSearch::Sampling(0) = search {
+                search = if lines.is_sorted_by(|a, b| {
+                    a.range.start <= b.range.start && a.range.end <= b.range.end
+                }) {
+                    SpanSearch::Ordered
+                } else {
+                    SpanSearch::Linear
+                };
+            }
+            match &mut search {
+                SpanSearch::Sampling(left) => {
+                    *left -= 1;
+                    self.added_line_for_span(span)
+                }
+                SpanSearch::Linear => self.added_line_for_span(span),
+                SpanSearch::Ordered => {
+                    let pos = lines.partition_point(|line| line.range.end <= span.start);
+                    lines
+                        .get(pos)
+                        .filter(|line| line.range.start < span.end)
+                        .map(|line| line.file_line)
+                }
+            }
+        }
+    }
+
     /// Returns the first added destination file line whose byte range intersects `span`,
     /// or `None` when `span` lies strictly within untouched context lines.
     #[must_use]
