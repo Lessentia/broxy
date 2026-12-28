@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use super::command::{Evidence, ExitOutcome, Extent};
+use super::command::{Evidence, ExitOutcome, Extent, Retrieval};
 use super::diagnostics::is_error_line;
 use super::window::LineMap;
 
@@ -82,7 +82,7 @@ pub fn build_digest_from_cleaned(
 
 enum RenderTarget {
     Plain,
-    Agent { budget: usize },
+    Agent { budget: usize, retrieval: Retrieval },
 }
 
 impl<T: AsRef<str>> Evidence<T> {
@@ -95,8 +95,9 @@ impl<T: AsRef<str>> Evidence<T> {
         handle: &str,
         config: &DigestConfig,
         budget: usize,
+        retrieval: Retrieval,
     ) -> DigestResult {
-        self.render_with_target(handle, config, RenderTarget::Agent { budget })
+        self.render_with_target(handle, config, RenderTarget::Agent { budget, retrieval })
     }
 
     fn render_with_target(
@@ -160,8 +161,9 @@ impl<T: AsRef<str>> Evidence<T> {
                     digest.insert_str(index_at, sec);
                 }
             }
-            RenderTarget::Agent { budget } => {
+            RenderTarget::Agent { budget, retrieval } => {
                 let spec = AgentSpec {
+                    retrieval,
                     boundary,
                     has_stderr: !stderr.is_empty(),
                     is_failure: failure.is_some(),

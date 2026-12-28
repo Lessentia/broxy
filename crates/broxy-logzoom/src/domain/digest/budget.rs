@@ -7,10 +7,11 @@
 use std::collections::HashMap;
 
 use super::super::window::LineMap;
-use super::DigestConfig;
 use super::causal::ErrorBlock;
 use super::salience::LineTier;
+use super::{DigestConfig, Retrieval};
 
+mod numbered;
 mod plan;
 mod secondary;
 use plan::BlockPlan;
@@ -24,6 +25,7 @@ const AGENT_STDERR_CAP: usize = 4 * 1024;
 /// Owned configuration for one bounded `Agent` digest pass (P5: no borrowed fields).
 #[derive(Clone, Copy)]
 pub(super) struct AgentSpec {
+    pub retrieval: Retrieval,
     pub boundary: usize,
     pub has_stderr: bool,
     pub is_failure: bool,
@@ -45,6 +47,10 @@ pub(super) fn render_agent_body(
     sections: Option<&str>,
     out: &mut String,
 ) {
+    if let Some(body) = numbered::summary(spec, map, lines, errors) {
+        out.push_str(&body);
+        return;
+    }
     let mut plans: Vec<BlockPlan> = errors
         .iter()
         .filter_map(|b| BlockPlan::from_block(b, map, lines, spec.config.max_line_chars))
