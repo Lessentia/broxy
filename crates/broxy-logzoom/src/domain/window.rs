@@ -8,6 +8,7 @@ pub const CAPTURE_BYTES: usize = 512 * 1024;
 pub(super) const LINE_CLIPPED_MARKER: &str = "… [line clipped]";
 const MAX_BLOCK_CONTEXT: usize = 10;
 const MAX_FOLLOW_UP: usize = 3;
+const MAX_SEEN_ERRORS: usize = 512;
 
 #[derive(Default)]
 pub struct Window {
@@ -92,9 +93,15 @@ impl Window {
             self.follow_up = self.follow_up.saturating_sub(1);
             return;
         }
+        // At the limit an error would be dropped. Only a plain follow-up can still fit.
+        let full = self.seen.len() >= MAX_SEEN_ERRORS;
+        if full && self.follow_up == 0 {
+            self.reset_block();
+            return;
+        }
         if is_error_line(text) {
             let key = self.dedup_key(number, text);
-            if self.seen.len() < 512 && self.seen.insert(key) {
+            if !full && self.seen.insert(key) {
                 self.start_block(number, text);
                 self.keep(number, text);
             } else {
