@@ -1,5 +1,6 @@
 //! High-entropy token load analyzer quantifying raw hex/UUID/account exposure to LLM attention.
 
+use broxy_vault::{HANDLE_PREFIX, HANDLE_SUFFIX, MAX_HANDLE_BYTES, RefHandle};
 use serde::{Deserialize, Serialize};
 
 use super::tokenizer::{TokenizationProfile, estimate_tokens};
@@ -30,14 +31,13 @@ pub fn estimate_entropy_load(text: &str, profile: TokenizationProfile) -> Entrop
     let mut i = 0usize;
     while i < bytes.len() {
         if let Some(rest) = text.get(i..)
-            && rest.starts_with("{{ref:")
-            && let Some(close) = rest.find("}}")
-            && let Some(handle_str) = rest.get(..close + 2)
-            && broxy_vault::RefHandle::parse(handle_str).is_ok()
+            && rest.starts_with(HANDLE_PREFIX)
+            && let Some(handle_str) = bounded_candidate(rest)
+            && RefHandle::parse(handle_str).is_ok()
         {
             if let Some(body) = handle_str
-                .strip_prefix("{{ref:")
-                .and_then(|s| s.strip_suffix("}}"))
+                .strip_prefix(HANDLE_PREFIX)
+                .and_then(|s| s.strip_suffix(HANDLE_SUFFIX))
                 && let Some((_, id_and_meta)) = body.split_once('_')
             {
                 let hex_id = id_and_meta.split('|').next().unwrap_or("");
@@ -45,7 +45,7 @@ pub fn estimate_entropy_load(text: &str, profile: TokenizationProfile) -> Entrop
                     .handle_hex_tokens
                     .saturating_add(estimate_tokens(hex_id, profile));
             }
-            i += close + 2;
+            i += handle_str.len();
             continue;
         }
         if let Some(uuid_str) = match_uuid_at(text, i) {
@@ -75,6 +75,14 @@ pub fn estimate_entropy_load(text: &str, profile: TokenizationProfile) -> Entrop
             .map_or(1, char::len_utf8);
     }
     load
+}
+
+// A later terminator would exceed RefHandle::parse's byte limit. A Unicode
+// character straddling that limit cannot contain the ASCII terminator.
+fn bounded_candidate(rest: &str) -> Option<&str> {
+    let window = rest.get(..rest.floor_char_boundary(MAX_HANDLE_BYTES))?;
+    let close = window.find(HANDLE_SUFFIX)?;
+    window.get(..close + HANDLE_SUFFIX.len())
 }
 
 fn classify_hex_or_digit_run(run: &str, profile: TokenizationProfile, load: &mut EntropyLoad) {
