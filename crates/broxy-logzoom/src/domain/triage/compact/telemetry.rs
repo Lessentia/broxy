@@ -4,6 +4,8 @@ use super::fold::FoldedLine;
 use super::metrics::{DurationUnit, detect_duration_anomalies, format_duration_range};
 use super::telemetry_parse::{SlotTemplate, SlotValue, TelemetryRow, parse_telemetry_row};
 
+mod counter;
+
 const TELEMETRY_ZERO_OUTLIER_NS: u64 = 50_000_000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -51,6 +53,9 @@ pub(super) fn fold_telemetry_run(rows: &[&str], start: usize) -> Option<Telemetr
         cursor += 1;
     }
 
+    if collected.len() == 1 {
+        return counter::fold_counter(rows, collected.first()?);
+    }
     if collected.len() < 3 {
         return None;
     }

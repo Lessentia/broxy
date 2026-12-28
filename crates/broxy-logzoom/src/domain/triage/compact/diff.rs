@@ -10,12 +10,20 @@ enum HunkState {
 /// Returns a per-row protection mask when `rows` contains at least one unified or combined diff
 /// hunk header, or `None` when no diff hunk headers are present (zero-allocation fast path).
 pub(super) fn protected_diff_rows(rows: &[&str]) -> Option<Vec<bool>> {
+    protected_stream_rows(rows, rows.len())
+}
+
+pub(super) fn protected_stream_rows(rows: &[&str], stderr_row: usize) -> Option<Vec<bool>> {
     if !rows.iter().any(|row| row.starts_with("@@")) {
         return None;
     }
     let mut protected = vec![false; rows.len()];
     let mut state = HunkState::Outside;
     for (idx, &raw) in rows.iter().enumerate() {
+        // An unfinished stdout hunk cannot exempt stderr diagnostics from scrubbing.
+        if idx == stderr_row {
+            state = HunkState::Outside;
+        }
         let line = strip_line_ending(raw);
         let (keep, next_state) = step_state(state, line);
         if keep && let Some(slot) = protected.get_mut(idx) {

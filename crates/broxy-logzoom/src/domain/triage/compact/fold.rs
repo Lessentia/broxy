@@ -7,7 +7,7 @@ use super::super::scrub::{has_diagnostic_substance, scrub_prose};
 use super::classify::{
     ParsedProgress, ProgressKind, classify_progress, go_pass_duration_ns, go_run_name,
 };
-use super::diff::{is_row_protected, protected_diff_rows};
+use super::diff::{is_row_protected, protected_stream_rows};
 use super::metrics::{DurationUnit, detect_duration_anomalies, format_duration_range};
 use super::prefix::is_leveled_log_line;
 use super::telemetry::fold_telemetry_run;
@@ -46,8 +46,8 @@ struct FoldCommit {
 
 pub(super) fn fold_online(text: &str, stderr_start: usize, failed: bool) -> FoldedOutput {
     let rows: Vec<&str> = text.split_inclusive('\n').collect();
-    let protected = protected_diff_rows(&rows);
     let stderr_row = row_index_at_byte(&rows, stderr_start);
+    let protected = protected_stream_rows(&rows, stderr_row);
     let mut acc = FoldAcc {
         lines: Vec::with_capacity(rows.len()),
         folded_lines: 0,

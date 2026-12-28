@@ -79,7 +79,7 @@ pub(super) fn parse_telemetry_row(row_idx: usize, raw: &str) -> Option<Telemetry
     })
 }
 
-fn parse_seq_token(tok: &str) -> Option<(u64, usize)> {
+pub(super) fn parse_seq_token(tok: &str) -> Option<(u64, usize)> {
     if tok.is_empty() || tok.len() > 10 || !tok.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
