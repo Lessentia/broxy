@@ -6,7 +6,10 @@ use crate::domain::detectors::scan_ru_pii;
 use crate::domain::dictionary::SessionDictionary;
 use crate::domain::encoding::{BinaryKind, DecodedInput, DecodedText, decode_bytes};
 use crate::domain::error::RuPiiError;
-use crate::domain::homoglyph::{normalize_for_match, strip_invisibles};
+use crate::domain::homoglyph::{
+    fold_confusable_to_cyrillic, is_invisible, normalize_for_match, normalize_space,
+    strip_invisibles,
+};
 use crate::domain::types::DetectedRuSpan;
 use crate::shell::session::{PseudonymizeOutput, RuPiiSession};
 
@@ -47,8 +50,10 @@ pub(super) fn collect_normalized_spans(
     dictionary: &SessionDictionary,
     out: &mut Vec<DetectedRuSpan>,
 ) {
-    let stripped = strip_invisibles(text);
-    if stripped.stripped_invisibles > 0 {
+    // Build the byte maps only when the corresponding normalized scan would run.
+    let invisible = text.chars().any(is_invisible);
+    if invisible {
+        let stripped = strip_invisibles(text);
         for mut span in scan_ru_pii(&stripped.text) {
             if let Some((orig_start, orig_end)) = stripped.map_span(span.start, span.end) {
                 span.start = orig_start;
@@ -58,8 +63,13 @@ pub(super) fn collect_normalized_spans(
         }
     }
 
-    let folded = normalize_for_match(text);
-    if folded.obfuscated_chars > 0 || folded.stripped_invisibles > 0 {
+    if dictionary.pattern_count() > 0
+        && (invisible
+            || text
+                .chars()
+                .any(|ch| fold_confusable_to_cyrillic(normalize_space(ch)).1))
+    {
+        let folded = normalize_for_match(text);
         for mut span in dictionary.find_matches(&folded.text) {
             if let Some((orig_start, orig_end)) = folded.map_span(span.start, span.end) {
                 span.start = orig_start;
