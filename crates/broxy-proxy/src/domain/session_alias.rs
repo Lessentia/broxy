@@ -204,6 +204,12 @@ impl SessionTokenAliaser {
                 }
                 continue;
             }
+            // Neither marker can start a live alias. The second has '@' on its left.
+            if segment.as_bytes().get(i + 1) == Some(&b'@') {
+                out.push_str("@@@@");
+                i += 2;
+                continue;
+            }
             if let Some((consumed, _, candidate)) = parse_bounded_alias_at(segment, i)
                 && self.by_micro.contains_key(candidate)
             {
