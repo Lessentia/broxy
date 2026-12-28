@@ -9,6 +9,7 @@ pub(super) fn scan(text: &str, out: &mut Vec<DetectedRuSpan>) {
         return;
     }
     let bytes = text.as_bytes();
+    let mut authority = AuthorityCursor::default();
     for (at, _) in text.match_indices('@') {
         let Some(start) = scan_local_start(bytes, at) else {
             continue;
@@ -19,7 +20,7 @@ pub(super) fn scan(text: &str, out: &mut Vec<DetectedRuSpan>) {
         if !is_left_email_boundary(text, start) || !is_right_boundary(text, end) {
             continue;
         }
-        if inside_url_authority(text, start) {
+        if authority.inside_at(text, start) {
             continue;
         }
         let Some(local) = text.get(start..at) else {
@@ -83,18 +84,33 @@ fn is_left_email_boundary(text: &str, pos: usize) -> bool {
             .is_some_and(|ch| !matches!(ch, '/' | '@'))
 }
 
-fn inside_url_authority(text: &str, start: usize) -> bool {
-    let Some(before) = text.get(..start) else {
-        return false;
-    };
-    let token_head = before
-        .rsplit(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '(' | '<' | '[' | ','))
-        .next()
-        .unwrap_or("");
-    let Some((_, after_scheme)) = token_head.rsplit_once("://") else {
-        return false;
-    };
-    !after_scheme.contains(['/', '?', '#'])
+// Candidate starts advance because a local part cannot contain the preceding '@'.
+// Both offsets are UTF-8 boundaries in the same input for the duration of scan.
+#[derive(Default)]
+struct AuthorityCursor {
+    scanned: usize,
+    last_break_end: usize,
+}
+
+impl AuthorityCursor {
+    fn inside_at(&mut self, text: &str, start: usize) -> bool {
+        let Some(chunk) = text.get(self.scanned..start) else {
+            return false;
+        };
+        if let Some((offset, mark)) = chunk.rmatch_indices(is_authority_break).next() {
+            self.last_break_end = self.scanned + offset + mark.len();
+        }
+        self.scanned = start;
+
+        // Only the second slash of a scheme opens an authority. All other
+        // breaks end it. A semicolon is deliberately not a break.
+        text.get(..self.last_break_end)
+            .is_some_and(|prefix| prefix.ends_with("://"))
+    }
+}
+
+fn is_authority_break(ch: char) -> bool {
+    ch.is_whitespace() || matches!(ch, '"' | '\'' | '(' | '<' | '[' | ',' | '/' | '?' | '#')
 }
 
 fn valid_local(local: &str) -> bool {
