@@ -167,7 +167,8 @@ pub(super) fn scan_unquoted_end(slice: &str, allow_multiword: bool) -> UnquotedS
                 let stop = matches!(ch, ',' | ';' | '|' | '}' | ']' | ')')
                     || (ch.is_whitespace()
                         && (!allow_multiword
-                            || next_token_starts_field(slice.get(pos..).unwrap_or(""))));
+                            || (!prev_ch.is_some_and(char::is_whitespace)
+                                && next_token_starts_field(slice.get(pos..).unwrap_or("")))));
                 if stop {
                     return UnquotedScan {
                         end: pos,
