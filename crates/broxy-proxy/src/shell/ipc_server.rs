@@ -26,7 +26,7 @@ use crate::shell::actor::SessionClient;
 use broxy_vault::{SessionId, SessionScope, Zeroizing};
 use serde::{Serialize, de::DeserializeOwned};
 
-const MAX_IPC_LINE_BYTES: u64 = 4 * 1024 * 1024;
+pub(crate) const MAX_IPC_LINE_BYTES: u64 = 4 * 1024 * 1024;
 const IPC_IO_TIMEOUT: Duration = Duration::from_secs(5);
 const BUSY_REPLY_TIMEOUT: Duration = Duration::from_millis(50);
 const MAX_IPC_WORKERS: usize = 32;

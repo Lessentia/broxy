@@ -1,6 +1,10 @@
 //! Execution evidence supplied by callers after redaction.
 
+use broxy_vault::RefHandle;
+
+use super::archive::BlockLog;
 use super::digest::{DigestConfig, DigestResult};
+use super::store::LogStore;
 use super::window::LineMap;
 
 mod evidence;
@@ -143,18 +147,18 @@ pub enum ReportMode {
     Triage,
 }
 
-/// Rendered command presentation paired with the proven log handle retained in [`super::store::LogStore`].
+/// Rendered command presentation paired with the proven log handle retained in [`LogStore`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredReport {
     pub text: String,
-    pub log_ref: Option<broxy_vault::RefHandle>,
+    pub log_ref: Option<RefHandle>,
 }
 
 impl RedactedTranscript {
     pub fn report(
         &self,
         map: LineMap,
-        store: Option<(&mut super::store::LogStore, broxy_vault::RefHandle, u64)>,
+        store: Option<(&mut LogStore, RefHandle, u64)>,
         mode: ReportMode,
     ) -> String {
         self.report_partial(map, 0, store, mode)
@@ -164,7 +168,7 @@ impl RedactedTranscript {
         &self,
         map: LineMap,
         omitted_lines: usize,
-        store: Option<(&mut super::store::LogStore, broxy_vault::RefHandle, u64)>,
+        store: Option<(&mut LogStore, RefHandle, u64)>,
         mode: ReportMode,
     ) -> String {
         self.report_partial_stored(map, omitted_lines, store, mode)
@@ -172,12 +176,12 @@ impl RedactedTranscript {
     }
 
     /// Renders the transcript and returns the proven stored handle if and only if
-    /// [`super::store::LogStore`] retained a readable entry for this invocation.
+    /// [`LogStore`] retained a readable entry for this invocation.
     pub fn report_partial_stored(
         &self,
         map: LineMap,
         omitted_lines: usize,
-        store: Option<(&mut super::store::LogStore, broxy_vault::RefHandle, u64)>,
+        store: Option<(&mut LogStore, RefHandle, u64)>,
         mode: ReportMode,
     ) -> StoredReport {
         let mut evidence = self.evidence().with_omitted_lines(omitted_lines);
@@ -190,44 +194,63 @@ impl RedactedTranscript {
                 .push_str(&format!(" | capture truncated (omitted {gap_lines} lines)"));
         }
         evidence.map = map;
-        let render = |e: &Evidence, h: &str| {
-            let ctx = super::triage::TriageContext {
-                outcome: e.outcome,
-                stderr_start: e.stderr_start,
-                extent: e.extent,
-                omitted_lines: e.omitted_lines,
-            };
-            if let Some(report) =
-                super::triage::diagnose(&e.text, (!h.is_empty()).then_some(h), &e.map, ctx, mode)
-            {
-                return report;
-            }
-            if mode == ReportMode::Agent {
-                return self.render_agent_fallback(e, h);
-            }
-            let digest = e.digest(h, &DigestConfig::default());
-            match self.present(e, digest) {
-                Presentation::Plain(text) => text,
-                Presentation::Digest(d) => d.digest,
-            }
+        let render = |e: &Evidence, h: &str| self.render_evidence(e, h, mode);
+        let (text, log_ref) = match store {
+            Some((logs, handle, now)) => logs.record_with_ref(handle, evidence, now, render),
+            None => (render(&evidence, ""), None),
         };
-        match store {
-            Some((logs, handle, now)) => {
-                let (text, log_ref) = logs.record_with_ref(handle, evidence, now, render);
-                StoredReport { text, log_ref }
+        StoredReport { text, log_ref }
+    }
+
+    /// Renders a bounded excerpt while storing a compressed [`BlockLog`] in [`LogStore`].
+    pub fn report_archived_stored(
+        &self,
+        archive: BlockLog,
+        excerpt_map: LineMap,
+        omitted_lines: usize,
+        (logs, handle, now): (&mut LogStore, RefHandle, u64),
+        mode: ReportMode,
+    ) -> StoredReport {
+        let mut evidence = self.evidence().with_omitted_lines(omitted_lines);
+        evidence.raw_bytes = evidence.raw_bytes.max(archive.raw_bytes());
+        if !self.truncated {
+            if archive.is_truncated() {
+                evidence = evidence.with_capture_truncation(true);
+            } else if excerpt_map.has_gaps() {
+                evidence
+                    .note
+                    .push_str(" | summary excerpt (full archive retained)");
             }
-            None => StoredReport {
-                text: render(&evidence, ""),
-                log_ref: None,
-            },
+        }
+        evidence.map = excerpt_map;
+        let render = |e: &Evidence, h: &str| self.render_evidence(e, h, mode);
+        let (text, log_ref) = logs.record_archived_with_ref(handle, archive, evidence, now, render);
+        StoredReport { text, log_ref }
+    }
+
+    fn render_evidence(&self, e: &Evidence, h: &str, mode: ReportMode) -> String {
+        let ctx = super::triage::TriageContext {
+            outcome: e.outcome,
+            stderr_start: e.stderr_start,
+            extent: e.extent,
+            omitted_lines: e.omitted_lines,
+        };
+        if let Some(report) =
+            super::triage::diagnose(&e.text, (!h.is_empty()).then_some(h), &e.map, ctx, mode)
+        {
+            return report;
+        }
+        if mode == ReportMode::Agent {
+            return self.render_agent_fallback(e, h);
+        }
+        let digest = e.digest(h, &DigestConfig::default());
+        match self.present(e, digest) {
+            Presentation::Plain(text) => text,
+            Presentation::Digest(d) => d.digest,
         }
     }
 
-    pub fn render(
-        &self,
-        map: LineMap,
-        store: Option<(&mut super::store::LogStore, broxy_vault::RefHandle, u64)>,
-    ) -> String {
+    pub fn render(&self, map: LineMap, store: Option<(&mut LogStore, RefHandle, u64)>) -> String {
         self.report(map, store, ReportMode::Plain)
     }
 
@@ -322,11 +345,5 @@ impl RedactedTranscript {
         }
         plain.push_str(body);
         plain
-    }
-}
-
-impl CommandLogInput {
-    pub(super) fn evidence(&self) -> Evidence {
-        Evidence::new(&self.stdout, &self.stderr, self.outcome)
     }
 }

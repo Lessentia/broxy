@@ -1,5 +1,7 @@
 //! Apply retention limits and return the handle confirmed by the store.
-use super::{Evidence, Extent, LogStore, RefHandle};
+
+use super::super::archive::BlockLog;
+use super::{Evidence, Extent, LogEntry, LogStore, RefHandle};
 
 impl LogStore {
     pub(in super::super) fn record<T>(
@@ -33,7 +35,7 @@ impl LogStore {
             let range = if count == 0 {
                 "none".into()
             } else {
-                format!("1..={count}")
+                evidence.map.ranges(count)
             };
             evidence
                 .note
@@ -58,5 +60,74 @@ impl LogStore {
             .then(|| self.entries.get(&key).map(|entry| entry.handle().clone()))
             .flatten();
         (result, stored)
+    }
+
+    pub(in super::super) fn record_archived_with_ref<T>(
+        &mut self,
+        handle: RefHandle,
+        archive: BlockLog,
+        mut excerpt_evidence: Evidence,
+        now_ms: u64,
+        present: impl FnOnce(&Evidence, &str) -> T,
+    ) -> (T, Option<RefHandle>) {
+        let cap = if self.config.max_entries == 0 {
+            0
+        } else {
+            self.config.max_total_bytes
+        };
+        let expires_at_ms = now_ms.saturating_add(self.config.ttl_ms);
+        if cap == 0 || archive.ram_bytes() > cap || expires_at_ms <= now_ms {
+            if excerpt_evidence.map.has_gaps() && excerpt_evidence.extent == Extent::Complete {
+                excerpt_evidence.note = excerpt_evidence
+                    .note
+                    .replace(" | summary excerpt (full archive retained)", "");
+                excerpt_evidence.extent = Extent::Truncated;
+                excerpt_evidence.note.push_str(" | store truncated");
+            }
+            if expires_at_ms <= now_ms {
+                return (present(&excerpt_evidence, ""), None);
+            }
+            return self.record_with_ref(handle, excerpt_evidence, now_ms, present);
+        }
+        let key = handle.lookup_key();
+        let result = present(&excerpt_evidence, handle.as_str());
+        let extent = if archive.is_truncated() {
+            Extent::Truncated
+        } else {
+            Extent::Complete
+        };
+        let mut entry = LogEntry::from_blocks(handle, archive, expires_at_ms, extent);
+        entry.outcome = excerpt_evidence.outcome;
+        entry.omitted_lines = excerpt_evidence.omitted_lines;
+        self.insert_entry(entry, now_ms);
+        let stored = self.entries.get(&key).map(|e| e.handle().clone());
+        (result, stored)
+    }
+
+    fn retain(&mut self, handle: RefHandle, evidence: Evidence, now_ms: u64) {
+        let expires_at_ms = now_ms.saturating_add(self.config.ttl_ms);
+        let mut entry = LogEntry::indexed(handle, evidence.text, expires_at_ms, evidence.extent);
+        entry.map = evidence.map.retained(entry.line_count());
+        entry.stderr_start = evidence.stderr_start.min(entry.byte_len());
+        entry.outcome = evidence.outcome;
+        entry.omitted_lines = evidence.omitted_lines;
+        self.insert_entry(entry, now_ms);
+    }
+
+    fn insert_entry(&mut self, entry: LogEntry, now_ms: u64) {
+        let _evicted = self.evict_expired(now_ms);
+        let key = entry.handle().lookup_key();
+        if let Some(prev) = self.entries.remove(&key) {
+            self.total_bytes = self.total_bytes.saturating_sub(prev.byte_len());
+            self.order.retain(|k| k != &key);
+        }
+        if self.config.max_total_bytes == 0 || self.config.max_entries == 0 {
+            return;
+        }
+        let entry_bytes = entry.byte_len();
+        self.evict_for_budget(entry_bytes);
+        self.total_bytes = self.total_bytes.saturating_add(entry_bytes);
+        self.entries.insert(key.clone(), entry);
+        self.order.push_back(key);
     }
 }

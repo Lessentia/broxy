@@ -4,6 +4,9 @@
 pub mod domain;
 
 pub use domain::ansi::strip_ansi;
+pub use domain::archive::{
+    BLOCK_RAW_TARGET, BlockLog, CaptureArchive, CapturedArchive, MAX_ARCHIVE_RAW_BYTES,
+};
 pub use domain::command::{
     CommandLogInput, ExitOutcome, Presentation, RedactedTranscript, ReportMode, StoredReport,
     TranscriptCapture, build_command_digest, select_presentation, should_compress_output,
@@ -18,7 +21,7 @@ pub use domain::fold_diagnostics;
 pub use domain::json::{COMPACT_JSON_PASSTHROUGH_MAX_BYTES, is_compact_json_line};
 pub use domain::store::{
     ByteBudget, Context, FactKey, FactLimit, FactQuery, FieldName, GrepMatch, LineRange, LogEntry,
-    LogStore, LogStoreConfig, LogView, RawSlice, SliceFormat, ViewFormat, facts_from_view_page,
-    parse_numbered_slice,
+    LogStore, LogStoreConfig, LogView, MAX_SLICE_RESPONSE_BYTES, RawSlice, SliceFormat, ViewFormat,
+    facts_from_view_page, parse_numbered_slice,
 };
 pub use domain::triage::triage_transcript;
