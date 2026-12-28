@@ -170,11 +170,15 @@ fn record_id_pair(
             *slot = Some(format!("{}={key}", pair.key));
         }
         summary.same_key_conflict |= foreign_keys.contains(&norm);
-        matched_keys.push(norm);
+        if !matched_keys.contains(&norm) {
+            matched_keys.push(norm);
+        }
     } else {
         summary.same_key_conflict |= summary.matched_primary_keys.contains(&norm)
             || summary.matched_meta_keys.contains(&norm);
-        foreign_keys.push(norm);
+        if !foreign_keys.contains(&norm) {
+            foreign_keys.push(norm);
+        }
         if is_meta {
             summary.foreign_meta_kv = true;
         } else {
