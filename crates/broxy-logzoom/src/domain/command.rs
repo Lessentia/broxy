@@ -127,6 +127,13 @@ pub(super) struct Evidence<T = String> {
     pub omitted_lines: usize,
 }
 
+/// A sequence may refer back to the stored lines only if they match the rendered input.
+#[derive(Clone, Copy)]
+pub(super) enum Retrieval {
+    Complete,
+    Limited,
+}
+
 /// Plain keeps the established LogZoom contract. Agent can fold complete diagnostic runs.
 #[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -272,7 +279,17 @@ impl RedactedTranscript {
         if !incomplete && plain_len <= super::triage::BUDGET {
             return self.plain(active, body);
         }
-        let digest = active.agent_digest(handle, &DigestConfig::default(), super::triage::BUDGET);
+        let retrieval = if !incomplete && !handle.is_empty() && scrubbed.is_none() {
+            Retrieval::Complete
+        } else {
+            Retrieval::Limited
+        };
+        let digest = active.agent_digest(
+            handle,
+            &DigestConfig::default(),
+            super::triage::BUDGET,
+            retrieval,
+        );
         if plain_len > super::triage::BUDGET || should_use_digest(baseline, digest.digest.len()) {
             return digest.digest;
         }
