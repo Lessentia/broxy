@@ -192,33 +192,27 @@ impl SessionTokenAliaser {
     }
 
     fn push_gap_preserving_live(&self, out: &mut String, segment: &str) {
-        if !segment.contains('@') {
-            out.push_str(segment);
-            return;
-        }
-        let bytes = segment.as_bytes();
         let mut i = 0usize;
-        while i < bytes.len() {
-            if bytes.get(i) == Some(&b'@') {
-                if let Some((consumed, _, candidate)) = parse_bounded_alias_at(segment, i)
-                    && self.by_micro.contains_key(candidate)
-                {
-                    out.push_str(candidate);
-                    i += consumed;
-                    continue;
+        while let Some(&byte) = segment.as_bytes().get(i) {
+            if byte != b'@' {
+                let start = i;
+                while segment.as_bytes().get(i).is_some_and(|b| *b != b'@') {
+                    i += 1;
                 }
-                out.push_str("@@");
-                i += 1;
-            } else {
-                let len = segment
-                    .get(i..)
-                    .and_then(|s| s.chars().next())
-                    .map_or(1, char::len_utf8);
-                if let Some(ch) = segment.get(i..i + len) {
-                    out.push_str(ch);
+                if let Some(clean) = segment.get(start..i) {
+                    out.push_str(clean);
                 }
-                i += len;
+                continue;
             }
+            if let Some((consumed, _, candidate)) = parse_bounded_alias_at(segment, i)
+                && self.by_micro.contains_key(candidate)
+            {
+                out.push_str(candidate);
+                i += consumed;
+                continue;
+            }
+            out.push_str("@@");
+            i += 1;
         }
     }
 
