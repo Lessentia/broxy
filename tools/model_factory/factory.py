@@ -22,6 +22,7 @@ SRC_DIR = FACTORY_DIR / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+from model_factory.domain.autopilot import AutopilotMode
 from model_factory.domain.colab_policy import recommend_backend, validate_sha256_hex
 from model_factory.domain.cycle_planner import plan_closed_loop_cycle
 from model_factory.domain.cycle_spec import (
@@ -48,6 +49,7 @@ from model_factory.domain.types import (
     require_mapping,
     require_str,
 )
+from model_factory.shell.autopilot_daemon import AutopilotDaemon
 from model_factory.shell.colab_runner import ColabRunner
 from model_factory.shell.cycle_runner import (
     ClosedLoopCycleRunner,
@@ -59,6 +61,14 @@ from model_factory.shell.cycle_runner import (
 )
 from model_factory.shell.seed_history import seed_store, sync_external_sources
 from model_factory.shell.store import FactoryStore
+from model_factory.shell.systemd_units import (
+    SERVICE_NAME,
+    TIMER_NAME,
+    install_systemd_units,
+    render_systemd_units,
+    uninstall_systemd_units,
+    verify_systemd_units_syntax,
+)
 from model_factory.shell.verifier import verify_and_write_report
 from model_factory.shell.web_server import (
     ALLOWED_BIND_HOST,
@@ -355,11 +365,49 @@ def _cmd_eval(args: argparse.Namespace) -> int:
     return 0
 
 
+def _build_autopilot_daemon(data_dir: Path, repo_root: Path) -> AutopilotDaemon:
+    return AutopilotDaemon(
+        data_dir / "autopilot",
+        allowed_write_roots=[data_dir],
+        repo_root=repo_root,
+    )
+
+
+def _list_serialized_cycles(data_dir: Path) -> list[dict[str, Any]]:
+    cycles_dir = data_dir / "cycles"
+    if not cycles_dir.exists():
+        return []
+    return [record.to_dict() for record in list_cycle_records(cycles_dir)]
+
+
+def _autopilot_snapshot_for_store(
+    daemon: AutopilotDaemon,
+    store: FactoryStore,
+    runner: ColabRunner,
+) -> dict[str, Any]:
+    return daemon.get_snapshot(
+        store.get_latest_quota(),
+        has_unconfirmed_release=bool(store.has_unconfirmed_release() or runner.has_unconfirmed_release()),
+        backlog_items=store.list_backlog(),
+    )
+
+
 def _cmd_snapshot(args: argparse.Namespace) -> int:
+    repo_root = Path(args.repo_root).resolve()
     data_dir = Path(args.data_dir).resolve()
     store = _build_store(data_dir)
+    runner = _build_colab_runner(
+        data_dir=data_dir,
+        repo_root=repo_root,
+        colab_bin=Path(args.colab_bin),
+    )
+    daemon = _build_autopilot_daemon(data_dir, repo_root)
     output_path = Path(args.output).resolve() if args.output else (data_dir / "dashboard_snapshot.html")
-    html_text = render_static_snapshot_html(store)
+    html_text = render_static_snapshot_html(
+        store,
+        cycles=_list_serialized_cycles(data_dir),
+        autopilot_snapshot=_autopilot_snapshot_for_store(daemon, store, runner),
+    )
     digest = _atomic_write_text_verified(output_path, html_text, [data_dir, output_path.parent])
     print(json.dumps({"snapshot_path": str(output_path), "sha256": digest, "bytes": len(html_text.encode("utf-8"))}, ensure_ascii=False, indent=2))
     return 0
@@ -530,6 +578,148 @@ def _cmd_backup(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_autopilot_status(args: argparse.Namespace) -> int:
+    repo_root = Path(args.repo_root).resolve()
+    data_dir = Path(args.data_dir).resolve()
+    store = _build_store(data_dir)
+    runner = _build_colab_runner(data_dir=data_dir, repo_root=repo_root, colab_bin=Path(args.colab_bin))
+    daemon = _build_autopilot_daemon(data_dir, repo_root)
+    if args.probe_colab:
+        snap = runner.probe_usage()
+        store.record_quota_snapshot(snap)
+    print(json.dumps(_autopilot_snapshot_for_store(daemon, store, runner), ensure_ascii=False, indent=2))
+    return 0
+
+
+def _cmd_autopilot_arm(args: argparse.Namespace) -> int:
+    repo_root = Path(args.repo_root).resolve()
+    data_dir = Path(args.data_dir).resolve()
+    daemon = _build_autopilot_daemon(data_dir, repo_root)
+    mode = AutopilotMode.ARMED_LIVE if args.mode == "live" else AutopilotMode.ARMED_DRY_RUN
+    config = daemon.arm(
+        mode,
+        owner_approved_steps_1_2=bool(args.owner_approved_steps_1_2),
+        day_cu_cap=args.day_cu_cap,
+        night_cu_cap=args.night_cu_cap,
+        daily_cu_cap=args.daily_cu_cap,
+        day_usd_cap=args.day_usd_cap,
+        night_usd_cap=args.night_usd_cap,
+        daily_usd_cap=args.daily_usd_cap,
+        min_reserve_cu=args.min_reserve_cu,
+    )
+    print(json.dumps({"status": "ok", "config": config.to_dict()}, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _cmd_autopilot_disarm(args: argparse.Namespace) -> int:
+    repo_root = Path(args.repo_root).resolve()
+    data_dir = Path(args.data_dir).resolve()
+    daemon = _build_autopilot_daemon(data_dir, repo_root)
+    config = daemon.disarm(reason_ru=args.reason)
+    print(json.dumps({"status": "ok", "config": config.to_dict()}, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _cmd_autopilot_reset_breaker(args: argparse.Namespace) -> int:
+    repo_root = Path(args.repo_root).resolve()
+    data_dir = Path(args.data_dir).resolve()
+    daemon = _build_autopilot_daemon(data_dir, repo_root)
+    state = daemon.reset_circuit_breaker(reason_ru=args.reason)
+    print(json.dumps({"status": "ok", "state": state.to_dict()}, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _cmd_autopilot_tick(args: argparse.Namespace) -> int:
+    repo_root = Path(args.repo_root).resolve()
+    data_dir = Path(args.data_dir).resolve()
+    store = _build_store(data_dir)
+    runner = _build_colab_runner(data_dir=data_dir, repo_root=repo_root, colab_bin=Path(args.colab_bin))
+    daemon = _build_autopilot_daemon(data_dir, repo_root)
+
+    def _probe_quota() -> ColabQuotaSnapshot:
+        if args.probe_colab:
+            snap = runner.probe_usage()
+            store.record_quota_snapshot(snap)
+            return snap
+        cached = store.get_latest_quota()
+        if cached is not None:
+            return cached
+        return ColabQuotaSnapshot(
+            captured_at_utc=_utc_now_iso(),
+            balance_cu=0.0,
+            usage_rate_cu_hr=0.0,
+            active_assignments=0,
+            source="unavailable",
+        )
+
+    def _exec_cycle(*, backlog_id: str | None, dry_run: bool) -> dict[str, Any]:
+        if dry_run:
+            return {"status": "dry_run", "backlog_id": backlog_id}
+        return {
+            "outcome": "aborted",
+            "cycle_id": f"autopilot-unconfigured-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}",
+            "cu_spent": 0.0,
+            "usd_spent": 0.0,
+        }
+
+    result = daemon.run_tick(
+        store=store,
+        quota_probe_fn=_probe_quota,
+        cycle_executor_fn=_exec_cycle,
+        force_dry_run=bool(args.dry_run),
+    )
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _cmd_autopilot_install_timer(args: argparse.Namespace) -> int:
+    repo_root = Path(args.repo_root).resolve()
+    data_dir = Path(args.data_dir).resolve()
+    unit_dir = Path(args.unit_dir).resolve()
+    inhibit_path = Path(args.inhibit_bin).resolve() if args.inhibit_bin else None
+    if inhibit_path is not None and not inhibit_path.exists():
+        inhibit_path = None
+    service_text, timer_text = render_systemd_units(
+        factory_script=Path(__file__).resolve(),
+        repo_root=repo_root,
+        data_dir=data_dir,
+        python_bin=Path(args.python_bin).resolve(),
+        inhibit_bin=inhibit_path,
+        interval_minutes=int(args.interval_minutes),
+        slice_name=str(args.slice),
+        wall_timeout_s=int(args.wall_timeout_s),
+    )
+    digests = install_systemd_units(
+        unit_dir,
+        service_text=service_text,
+        timer_text=timer_text,
+        allowed_write_roots=[data_dir, unit_dir],
+    )
+    verify_result = verify_systemd_units_syntax(unit_dir / SERVICE_NAME, unit_dir / TIMER_NAME)
+    print(
+        json.dumps(
+            {
+                "status": "installed_disabled",
+                "unit_dir": str(unit_dir),
+                "digests": digests,
+                "verify": verify_result,
+                "note": "Units written without daemon-reload/enable/start; enable explicitly after owner sign-off.",
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+    return 0
+
+
+def _cmd_autopilot_uninstall_timer(args: argparse.Namespace) -> int:
+    data_dir = Path(args.data_dir).resolve()
+    unit_dir = Path(args.unit_dir).resolve()
+    removed = uninstall_systemd_units(unit_dir, allowed_write_roots=[data_dir, unit_dir])
+    print(json.dumps({"status": "ok", "unit_dir": str(unit_dir), "removed": removed}, ensure_ascii=False, indent=2))
+    return 0
+
+
 def _cmd_serve(args: argparse.Namespace) -> int:
     repo_root = Path(args.repo_root).resolve()
     data_dir = Path(args.data_dir).resolve()
@@ -543,6 +733,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         repo_root=repo_root,
         colab_bin=Path(args.colab_bin),
     )
+    daemon = _build_autopilot_daemon(data_dir, repo_root)
 
     def _refresh_colab():
         snap = runner.probe_usage()
@@ -552,12 +743,64 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     def _sync_sources():
         return sync_external_sources(store, repo_root, synced_at_utc=_utc_now_iso())
 
+    def _cycles_provider():
+        return _list_serialized_cycles(data_dir)
+
+    def _autopilot_provider():
+        return _autopilot_snapshot_for_store(daemon, store, runner)
+
+    def _autopilot_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
+        tick_result = None
+        if action == "arm_dry_run":
+            daemon.arm(AutopilotMode.ARMED_DRY_RUN)
+        elif action == "arm_live":
+            daemon.arm(
+                AutopilotMode.ARMED_LIVE,
+                owner_approved_steps_1_2=bool(payload.get("owner_approved_steps_1_2") is True),
+            )
+        elif action == "disarm":
+            daemon.disarm(reason_ru="Остановлено владельцем через дашборд")
+        elif action == "reset_breaker":
+            daemon.reset_circuit_breaker(reason_ru="Сброшено владельцем через дашборд")
+        elif action == "dry_tick":
+            def _cached_quota() -> ColabQuotaSnapshot:
+                cached = store.get_latest_quota()
+                if cached is not None:
+                    return cached
+                return ColabQuotaSnapshot(
+                    captured_at_utc=_utc_now_iso(),
+                    balance_cu=0.0,
+                    usage_rate_cu_hr=0.0,
+                    active_assignments=0,
+                    source="unavailable",
+                )
+
+            tick_result = daemon.run_tick(
+                store=store,
+                quota_probe_fn=_cached_quota,
+                cycle_executor_fn=lambda *, backlog_id, dry_run: {"status": "dry_run", "backlog_id": backlog_id},
+                force_dry_run=True,
+            )
+        else:
+            raise ValidationError(f"Unsupported autopilot action: {action}")
+        out: dict[str, Any] = {
+            "status": "ok",
+            "action": action,
+            "autopilot": _autopilot_provider(),
+        }
+        if tick_result is not None:
+            out["tick"] = tick_result
+        return out
+
     server = create_dashboard_server(
         store,
         host=args.host,
         port=int(args.port),
         on_refresh_colab=_refresh_colab,
         on_sync_sources=_sync_sources,
+        cycles_provider=_cycles_provider,
+        autopilot_provider=_autopilot_provider,
+        autopilot_action_cb=_autopilot_action,
     )
     print(f"Broxy Model Factory dashboard listening on {server.url} (loopback-only Zero-Trace)", flush=True)
     try:
@@ -656,6 +899,51 @@ def build_parser() -> argparse.ArgumentParser:
     p_cst.add_argument("--cycle-id", default=None)
     p_cst.add_argument("--limit", type=int, default=20)
     p_cst.set_defaults(func=_cmd_cycle_status)
+
+    p_auto = sub.add_parser("autopilot", help="Step 3 24/7 budgeted autopilot controls and systemd user timer", allow_abbrev=False)
+    auto_sub = p_auto.add_subparsers(dest="autopilot_command", required=True)
+
+    p_as = auto_sub.add_parser("status", help="Show autopilot status, budgets, and recent ticks")
+    p_as.add_argument("--probe-colab", action="store_true")
+    p_as.set_defaults(func=_cmd_autopilot_status)
+
+    p_aa = auto_sub.add_parser("arm", help="Arm autopilot in dry_run or live mode", allow_abbrev=False)
+    p_aa.add_argument("--mode", required=True, choices=["dry_run", "live"])
+    p_aa.add_argument("--owner-approved-steps-1-2", action="store_true")
+    p_aa.add_argument("--day-cu-cap", type=float, default=None)
+    p_aa.add_argument("--night-cu-cap", type=float, default=None)
+    p_aa.add_argument("--daily-cu-cap", type=float, default=None)
+    p_aa.add_argument("--day-usd-cap", type=float, default=None)
+    p_aa.add_argument("--night-usd-cap", type=float, default=None)
+    p_aa.add_argument("--daily-usd-cap", type=float, default=None)
+    p_aa.add_argument("--min-reserve-cu", type=float, default=None)
+    p_aa.set_defaults(func=_cmd_autopilot_arm)
+
+    p_ad = auto_sub.add_parser("disarm", help="Disarm 24/7 autopilot immediately")
+    p_ad.add_argument("--reason", default="Остановлено владельцем")
+    p_ad.set_defaults(func=_cmd_autopilot_disarm)
+
+    p_ar = auto_sub.add_parser("reset-breaker", help="Reset tripped autopilot circuit breaker")
+    p_ar.add_argument("--reason", default="Сброшено владельцем")
+    p_ar.set_defaults(func=_cmd_autopilot_reset_breaker)
+
+    p_at = auto_sub.add_parser("tick", help="Run one bounded overlap-safe autopilot tick", allow_abbrev=False)
+    p_at.add_argument("--dry-run", action="store_true")
+    p_at.add_argument("--probe-colab", action="store_true")
+    p_at.set_defaults(func=_cmd_autopilot_tick)
+
+    p_ai = auto_sub.add_parser("install-timer", help="Write hardened systemd user service/timer (opt-in, not auto-enabled)", allow_abbrev=False)
+    p_ai.add_argument("--unit-dir", default=str(Path.home() / ".config/systemd/user"))
+    p_ai.add_argument("--interval-minutes", type=int, default=30)
+    p_ai.add_argument("--slice", default="vintcheck.slice")
+    p_ai.add_argument("--wall-timeout-s", type=int, default=2400)
+    p_ai.add_argument("--python-bin", default="/usr/bin/python3.13")
+    p_ai.add_argument("--inhibit-bin", default=str(DEFAULT_INHIBIT_BIN))
+    p_ai.set_defaults(func=_cmd_autopilot_install_timer)
+
+    p_au = auto_sub.add_parser("uninstall-timer", help="Remove installed systemd user service/timer files", allow_abbrev=False)
+    p_au.add_argument("--unit-dir", default=str(Path.home() / ".config/systemd/user"))
+    p_au.set_defaults(func=_cmd_autopilot_uninstall_timer)
 
     p_bak = sub.add_parser("backup", help="Create crash-consistent SQLite backup")
     p_bak.add_argument("backup_path")

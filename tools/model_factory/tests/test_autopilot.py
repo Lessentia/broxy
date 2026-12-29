@@ -8,9 +8,12 @@ from datetime import UTC, datetime, timedelta
 import fcntl
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import stat
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -417,6 +420,57 @@ class TestUserUnits(TempCase):
         self.assertTrue(result["available"])
         self.assertTrue(result["ok"], result)
         self.assertEqual(result["returncode"], 0)
+
+    def test_cli_autopilot_lifecycle_timer_and_snapshot_integration(self):
+        factory_script = Path(__file__).resolve().parents[1] / "factory.py"
+        data_dir = self.root / "cli_state"
+        unit_dir = self.root / "systemd_user"
+        data_dir.mkdir()
+        env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"))
+
+        def run_cli(*cli_args: str, expected_rc: int = 0) -> dict:
+            proc = subprocess.run(
+                [sys.executable, "-OB", str(factory_script), "--data-dir", str(data_dir), *cli_args],
+                capture_output=True, text=True, env=env, timeout=25,
+            )
+            self.assertEqual(proc.returncode, expected_rc, proc.stderr or proc.stdout)
+            return json.loads(proc.stdout) if proc.returncode == 0 else json.loads(proc.stderr)
+
+        run_cli("seed")
+        st = run_cli("autopilot", "status")
+        self.assertEqual(st["config"]["mode"], "DISARMED")
+        self.assertEqual(st["decision"]["status"], "DISARMED")
+
+        # Live arm without --owner-approved-steps-1-2 must fail closed.
+        run_cli("autopilot", "arm", "--mode", "live", expected_rc=2)
+
+        # Dry-run arm + tick must succeed without spending CU or USD.
+        armed = run_cli("autopilot", "arm", "--mode", "dry_run")
+        self.assertEqual(armed["config"]["mode"], "ARMED_DRY_RUN")
+        tick = run_cli("autopilot", "tick", "--dry-run")
+        self.assertFalse(tick["skipped_overlap"])
+        self.assertEqual(tick["cu_spent"], 0.0)
+        self.assertEqual(tick["usd_spent"], 0.0)
+
+        # Disarm + install/verify/uninstall systemd user units in isolated temp dir.
+        dis = run_cli("autopilot", "disarm")
+        self.assertEqual(dis["config"]["mode"], "DISARMED")
+        inst = run_cli("autopilot", "install-timer", "--unit-dir", str(unit_dir))
+        self.assertEqual(inst["status"], "installed_disabled")
+        self.assertIn(SERVICE_NAME, inst["digests"])
+        self.assertIn(TIMER_NAME, inst["digests"])
+        if shutil.which("systemd-analyze"):
+            self.assertTrue(inst["verify"]["ok"], inst["verify"])
+        uninst = run_cli("autopilot", "uninstall-timer", "--unit-dir", str(unit_dir))
+        self.assertTrue(uninst["removed"][SERVICE_NAME])
+        self.assertTrue(uninst["removed"][TIMER_NAME])
+
+        # Static snapshot includes cycles + autopilot + preserves short-duration formatting helper.
+        snap_path = data_dir / "snap.html"
+        snap = run_cli("snapshot", "--output", str(snap_path))
+        self.assertGreater(snap["bytes"], 20000)
+        app_js = (Path(__file__).resolve().parents[1] / "src/model_factory/web/app.js").read_text(encoding="utf-8")
+        self.assertIn("function formatTrainingDurationPill", app_js)
 
     def test_zero_assert_statements_in_all_four_files(self):
         src = Path(__file__).resolve().parents[1] / "src" / "model_factory"
