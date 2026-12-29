@@ -111,7 +111,7 @@ fn classify_pump_io(err: io::Error, eof_reached: bool) -> PumpError {
         .and_then(|e| e.downcast_ref::<FilterFailure>())
     {
         return PumpError::Fault {
-            failure: FilterFailure::new(fault.stage, fault.reason, fault.offset),
+            failure: FilterFailure::new(fault.stage, fault.reason),
             eof_reached,
         };
     }
@@ -158,9 +158,9 @@ fn pump_until(
         return Ok(());
     }
     let status = status.map_err(|err| classify_pump_io(err, false))?;
-    if let Err(at) = status {
+    if status.is_err() {
         return Err(PumpError::Fault {
-            failure: FilterFailure::new(Stage::InvalidUtf8, FailureReason::InvalidUtf8, Some(at)),
+            failure: FilterFailure::new(Stage::InvalidUtf8, FailureReason::InvalidUtf8),
             eof_reached: true,
         });
     }

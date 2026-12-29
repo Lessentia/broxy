@@ -44,7 +44,6 @@ pub(super) enum Utf8Salvage {
 pub(super) enum DrainOutcome {
     Complete(Captured),
     InvalidUtf8 {
-        offset: u64,
         salvage: Utf8Salvage,
     },
     Fault {
@@ -94,8 +93,8 @@ fn extract_filter_failure(error: &io::Error) -> FilterFailure {
         .get_ref()
         .and_then(|e| e.downcast_ref::<FilterFailure>())
         .map_or(
-            FilterFailure::new(Stage::Capture, FailureReason::CaptureError, None),
-            |fault| FilterFailure::new(fault.stage, fault.reason, fault.offset),
+            FilterFailure::new(Stage::Capture, FailureReason::CaptureError),
+            |fault| FilterFailure::new(fault.stage, fault.reason),
         )
 }
 
@@ -199,10 +198,10 @@ pub(super) fn drain(reader: impl Read, ep: Option<&Endpoint>) -> DrainOutcome {
     });
     match status {
         Err(error) => return drain_fault(&error, false, overflow, ep),
-        Ok(Err(offset)) => {
+        Ok(Err(_)) => {
             let clean = line_buf.discard_incomplete();
             let salvage = build_utf8_salvage(overflow, prefix, clean, ep);
-            return DrainOutcome::InvalidUtf8 { offset, salvage };
+            return DrainOutcome::InvalidUtf8 { salvage };
         }
         Ok(Ok(())) => (),
     }
@@ -229,7 +228,7 @@ fn finish_overflow(
         }) => {
             let Some(endpoint) = ep else {
                 return DrainOutcome::Fault {
-                    failure: FilterFailure::new(Stage::Ipc, FailureReason::IpcError, None),
+                    failure: FilterFailure::new(Stage::Ipc, FailureReason::IpcError),
                     eof_reached: true,
                     salvage_window: None,
                 };

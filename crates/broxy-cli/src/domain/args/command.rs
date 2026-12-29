@@ -181,7 +181,7 @@ pub(super) fn parse_proxy(raw: RawProxyOpts) -> Result<Command, String> {
 }
 
 fn parse_session_scope(raw: broxy_vault::Zeroizing<String>) -> Result<SessionId, String> {
-    SessionId::parse(&raw).map_err(|err| format!("invalid --session-scope: {err}"))
+    SessionId::parse(&raw).map_err(|_| "invalid --session-scope".to_owned())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -216,11 +216,7 @@ pub(super) fn parse_contour(raw: RawContourOpts) -> Result<Command, String> {
     let profile = match raw.mode.as_deref().unwrap_or("draft-only") {
         "draft-only" => broxy_contour::GuardProfile::DraftOnly,
         "read-only" => broxy_contour::GuardProfile::ReadOnly,
-        other => {
-            return Err(format!(
-                "unknown --mode `{other}` (expected draft-only|read-only)"
-            ));
-        }
+        _ => return Err("unknown --mode (expected draft-only|read-only)".to_owned()),
     };
     let max_rows = match raw.max_rows {
         Some(v) => v.parse::<u32>().map_err(|_| "invalid --max-rows integer")?,

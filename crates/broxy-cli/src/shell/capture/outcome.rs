@@ -175,7 +175,7 @@ pub(super) fn finalize_outcome(
                 capture_lease: captured.capture_lease,
             })
         }
-        CaptureOutcome::InvalidUtf8 { offset, salvage } => {
+        CaptureOutcome::InvalidUtf8 { salvage } => {
             let summary = exit_info.and_then(|(term, _)| resolve_utf8_salvage(salvage, ep, term));
             let (availability, safe_summary_json) = summary_fields(summary, None);
             terminal.recovery().record_refusal(
@@ -185,7 +185,7 @@ pub(super) fn finalize_outcome(
             );
             Err(format_refusal_with_stop(
                 &RefusalReceipt {
-                    prefix: format!("non-UTF-8 child output at byte offset {offset}"),
+                    prefix: "non-UTF-8 child output".to_owned(),
                     child: child_state,
                     code,
                     include_status_in_parens,
@@ -220,10 +220,8 @@ pub(super) fn finalize_outcome(
             terminal
                 .recovery()
                 .record_refusal(failure.stage, failure.reason, availability);
-            let (prefix, include_description) = if failure.reason == FailureReason::InvalidUtf8
-                && let Some(at) = failure.offset
-            {
-                (format!("non-UTF-8 child output at byte offset {at}"), false)
+            let (prefix, include_description) = if failure.reason == FailureReason::InvalidUtf8 {
+                ("non-UTF-8 child output".to_owned(), false)
             } else {
                 ("capture refused".to_owned(), true)
             };

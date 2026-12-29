@@ -19,28 +19,34 @@ pub struct ParsedUpstream {
 impl ParsedUpstream {
     /// Parses an upstream base URL such as `https://api.openai.com` or `http://127.0.0.1:9000`.
     pub fn parse(raw: &str) -> Result<Self, ProxyError> {
-        let trimmed = raw.trim().trim_end_matches('/');
+        let trimmed = raw.trim();
         let (scheme, rest, default_port) = if let Some(r) = trimmed.strip_prefix("https://") {
             (Scheme::Https, r, 443u16)
         } else if let Some(r) = trimmed.strip_prefix("http://") {
             (Scheme::Http, r, 80u16)
         } else {
-            return Err(ProxyError::InvalidUpstream(raw.to_string()));
+            return Err(ProxyError::InvalidUpstream(String::new()));
         };
 
-        let (authority, base_path) = match rest.find('/') {
-            Some(slash) => (
-                rest.get(..slash).unwrap_or(""),
-                rest.get(slash..).unwrap_or("").to_string(),
-            ),
-            None => (rest, String::new()),
+        let (authority, tail) = match rest.find(['/', '?', '#']) {
+            Some(idx) => (rest.get(..idx).unwrap_or(""), rest.get(idx..).unwrap_or("")),
+            None => (rest, ""),
+        };
+        let base_path = if tail.starts_with('/') {
+            let path_end = tail.find(['?', '#']).unwrap_or(tail.len());
+            tail.get(..path_end)
+                .unwrap_or("")
+                .trim_end_matches('/')
+                .to_string()
+        } else {
+            String::new()
         };
 
         if authority.is_empty() {
-            return Err(ProxyError::InvalidUpstream(raw.to_string()));
+            return Err(ProxyError::InvalidUpstream(String::new()));
         }
         let (host, port) = parse_host_port(authority, default_port)
-            .ok_or_else(|| ProxyError::InvalidUpstream(raw.to_string()))?;
+            .ok_or_else(|| ProxyError::InvalidUpstream(String::new()))?;
 
         Ok(Self {
             scheme,
@@ -83,21 +89,40 @@ impl ParsedUpstream {
 }
 
 fn parse_host_port(authority: &str, default_port: u16) -> Option<(String, u16)> {
+    if authority.is_empty()
+        || authority.chars().any(|c| {
+            c.is_whitespace() || c.is_control() || matches!(c, '@' | '?' | '#' | '/' | '\\')
+        })
+    {
+        return None;
+    }
     if let Some(rest) = authority.strip_prefix('[') {
         let (host, tail) = rest.split_once(']')?;
         host.parse::<core::net::Ipv6Addr>().ok()?;
         let port = match tail.strip_prefix(':') {
-            Some(p) => p.parse::<u16>().ok()?,
+            Some(p) => p.parse::<u16>().ok().filter(|&n| n > 0)?,
             None if tail.is_empty() => default_port,
             None => return None,
         };
         return Some((host.to_string(), port));
     }
+    if authority.contains(['[', ']']) {
+        return None;
+    }
     match authority.rsplit_once(':') {
-        Some((host, port_str)) if !host.is_empty() => {
-            let port = port_str.parse::<u16>().ok()?;
+        Some((host, port_str)) if is_valid_host(host) && !host.contains(':') => {
+            let port = port_str.parse::<u16>().ok().filter(|&n| n > 0)?;
             Some((host.to_string(), port))
         }
-        _ => Some((authority.to_string(), default_port)),
+        Some(_) => None,
+        None if is_valid_host(authority) => Some((authority.to_string(), default_port)),
+        None => None,
     }
+}
+
+fn is_valid_host(host: &str) -> bool {
+    !host.is_empty()
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
 }

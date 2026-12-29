@@ -27,14 +27,72 @@ pub(crate) fn is_patronymic_word(low: &str) -> bool {
     })
 }
 
-/// Returns `true` for Turkic/Caucasian/Tajik space-separated patronymic suffix particles.
+const EXTENDED_POSTPOSITIVE_PARTICLES: &[&str] = &[
+    "гызы",
+    "уола",
+    "кыыха",
+    "кыыса",
+    "ывале",
+    "хере",
+    "заде",
+    "хаджи",
+    "фырт",
+    "ogly",
+    "ogli",
+    "ugli",
+    "kyzy",
+    "qyzy",
+    "gyzy",
+    "kizi",
+    "zade",
+    "uulu",
+    "uolu",
+    "ulu",
+    "hadji",
+    "hajji",
+];
+
+const EXTENDED_HYPHEN_NAME_SUFFIXES: &[&str] = &[
+    "хаджи",
+    "гызы",
+    "хоо",
+    "ogly",
+    "ogli",
+    "ugli",
+    "kyzy",
+    "qyzy",
+    "gyzy",
+    "zade",
+    "uulu",
+    "hadji",
+];
+
+const SHORT_ASIAN_CAPS: &[&str] = &[
+    "КИМ", "ЛИ", "ПАК", "ЦОЙ", "ХАН", "АН", "ЮН", "ТЕН", "ХЕ", "САТ",
+];
+
+const SHORT_ASIAN_TITLE: &[&str] = &[
+    "Ким", "Ли", "Пак", "Цой", "Хан", "Ан", "Юн", "Тен", "Хе", "Сат",
+];
+
+/// Returns `true` for short 2–3 letter Asian ALL-CAPS surnames that must not be treated as acronyms.
+pub(crate) fn is_short_asian_caps(word: &str) -> bool {
+    SHORT_ASIAN_CAPS.contains(&word)
+}
+
+/// Returns `true` for short 2–3 letter Asian TitleCase surnames.
+pub(crate) fn is_short_asian_title(word: &str) -> bool {
+    SHORT_ASIAN_TITLE.contains(&word)
+}
+
+/// Returns `true` for Turkic/Caucasian/Tajik/Volga-Ural/Sakha space-separated patronymic particles.
 pub(crate) fn is_postpositive_patronymic_particle(low: &str) -> bool {
-    POSTPOSITIVE_PARTICLES.contains(&low)
+    POSTPOSITIVE_PARTICLES.contains(&low) || EXTENDED_POSTPOSITIVE_PARTICLES.contains(&low)
 }
 
 /// Returns `true` for hyphen-attached surname/patronymic particles (`Али-заде`, `Кара-оол`).
 pub(crate) fn is_hyphen_name_suffix(low: &str) -> bool {
-    HYPHEN_NAME_SUFFIXES.contains(&low)
+    HYPHEN_NAME_SUFFIXES.contains(&low) || EXTENDED_HYPHEN_NAME_SUFFIXES.contains(&low)
 }
 
 /// Returns `true` for FP-safe sentence-initial surnames and unambiguous regional/historical names.
@@ -104,7 +162,7 @@ pub(crate) fn extend_trailing_name_suffix(text: &str, range: &mut std::ops::Rang
     let Some(sep) = rest.chars().next() else {
         return;
     };
-    if matches!(sep, '-' | '‑' | '–') {
+    if matches!(sep, '-' | '‑' | '–' | '—') {
         let tail_start = sep.len_utf8();
         let word_len: usize = rest.get(tail_start..).map_or(0, |s| {
             s.chars()
@@ -116,7 +174,7 @@ pub(crate) fn extend_trailing_name_suffix(text: &str, range: &mut std::ops::Rang
             .then(|| rest.get(tail_start..tail_start + word_len))
             .flatten()
         {
-            let low = suffix.to_lowercase().replace('ё', "е");
+            let low = fold_particle_p1(suffix);
             if is_hyphen_name_suffix(&low) {
                 range.end += tail_start + word_len;
             }
@@ -143,7 +201,7 @@ pub(crate) fn extend_trailing_name_suffix(text: &str, range: &mut std::ops::Rang
     else {
         return;
     };
-    let low = suffix.to_lowercase().replace('ё', "е");
+    let low = fold_particle_p1(suffix);
     if suffix.chars().all(char::is_lowercase) {
         let span = text.get(range.clone()).unwrap_or("");
         let multi_word = span.contains(char::is_whitespace);
@@ -154,4 +212,15 @@ pub(crate) fn extend_trailing_name_suffix(text: &str, range: &mut std::ops::Rang
             range.end += space_len + word_len;
         }
     }
+}
+
+fn fold_particle_p1(suffix: &str) -> String {
+    suffix
+        .to_lowercase()
+        .chars()
+        .map(|c| {
+            let mapped = crate::domain::canonview::republic_p1_map(c).unwrap_or(c);
+            if mapped == 'ё' { 'е' } else { mapped }
+        })
+        .collect()
 }

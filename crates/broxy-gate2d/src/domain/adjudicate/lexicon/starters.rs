@@ -128,6 +128,10 @@ pub(super) const SENTENCE_STARTERS: &[&str] = &[
     "раздел",
     "глава",
     "таблица",
+    "форма",
+    "номер",
+    "упаковка",
+    "условия",
     "справка",
     "отчет",
     "документ",
@@ -232,12 +236,11 @@ pub(super) const SENTENCE_STARTERS: &[&str] = &[
     "договором",
 ];
 
-pub(super) const NON_NAME_SUFFIXES: &[&str] = &[
+/// Exact executable `B_surgical` safe subset (`chars >= 6`) matching `gate2_mirror.py:1098-1109`:
+/// removes short colliding suffixes (`-ания/-анию/-анием/-ании`, `-ция/-ции/-цию/-цией`,
+/// `-ости/-асти`, `-ое/-ее/-ые/-ие`) that dropped names like Дания/Сания/Зульфие/Кварция/Сергее/Насти/Белые.
+pub(super) const SAFE_NON_NAME_SUFFIXES: &[&str] = &[
     "ание",
-    "ания",
-    "анию",
-    "анием",
-    "ании",
     "ление",
     "ления",
     "лению",
@@ -273,24 +276,14 @@ pub(super) const NON_NAME_SUFFIXES: &[&str] = &[
     "щению",
     "щением",
     "щении",
-    "ция",
-    "ции",
-    "цию",
-    "цией",
     "ость",
-    "ости",
     "остью",
     "асть",
-    "асти",
     "ство",
     "ства",
     "ству",
     "ством",
     "стве",
-    "ое",
-    "ее",
-    "ые",
-    "ие",
     "ыми",
     "ими",
     "ать",
@@ -303,3 +296,30 @@ pub(super) const NON_NAME_SUFFIXES: &[&str] = &[
     "ится",
     "ятся",
 ];
+
+/// Exact executable `B_surgical` long abstract noun suffixes (`chars >= 9`) matching
+/// `gate2_mirror.py:1110-1116` (`Информация`, `Организация`, `Требования`, `Особенности`).
+pub(super) const LONG_ABSTRACT_SUFFIXES_9: &[&str] = &[
+    "ация",
+    "ации",
+    "ацию",
+    "ацией",
+    "иция",
+    "иции",
+    "ицию",
+    "ицией",
+    "еция",
+    "еции",
+    "ецию",
+    "ецией",
+    "ования",
+    "евания",
+    "вания",
+    "ости",
+    "остей",
+];
+
+/// Exact executable `B_surgical` long plural adjectival suffixes (`chars >= 8`, deduplicated)
+/// matching `gate2_mirror.py:1117` (`Денежные`, `Медицинские`, `Федеральные`).
+pub(super) const LONG_ADJ_SUFFIXES_8: &[&str] =
+    &["жные", "льные", "нные", "чные", "ские", "овые", "ивные"];

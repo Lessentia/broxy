@@ -156,6 +156,8 @@ pub struct ProxySettings {
     pub max_body_bytes: usize,
     pub mitm: MitmSettings,
     pub routes: Vec<RouteConfig>,
+    #[serde(skip)]
+    explicit: policy::ProxyExplicit,
 }
 
 impl ProxySettings {
@@ -204,7 +206,6 @@ pub struct BroxyConfig {
     pub compliance: ComplianceConfig,
     pub experimental: ExperimentalConfig,
 }
-
 impl Default for BroxyConfig {
     fn default() -> Self {
         Self {
@@ -218,6 +219,7 @@ impl Default for BroxyConfig {
                 mitm: MitmSettings::default(),
                 routes: Vec::new(),
                 max_body_bytes: 16 * 1024 * 1024,
+                explicit: policy::ProxyExplicit::default(),
             },
             vault: VaultSettings {
                 ttl_seconds: 1800,
@@ -247,7 +249,6 @@ impl fmt::Display for ConfigError {
         }
     }
 }
-
 impl std::error::Error for ConfigError {}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -269,7 +270,6 @@ impl Default for MitmSettings {
         }
     }
 }
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged, try_from = "raw::RawRoute")]
 pub enum RouteConfig {

@@ -214,7 +214,7 @@ impl HttpResponseHead {
             .ok_or_else(|| ProxyError::InvalidHttp("missing status code".to_string()))?;
         let status_code = code_str
             .parse::<u16>()
-            .map_err(|_| ProxyError::InvalidHttp(format!("invalid status code `{code_str}`")))?;
+            .map_err(|_| ProxyError::InvalidHttp("invalid status code".to_string()))?;
         let reason = parts.next().unwrap_or("OK").to_string();
 
         let headers = parse_header_lines(lines)?;

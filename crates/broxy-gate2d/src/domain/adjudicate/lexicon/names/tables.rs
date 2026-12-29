@@ -40,7 +40,6 @@ pub(super) const IRREGULAR_ICH_MASC: &[&str] = &[
     "антипич",
     "силич",
 ];
-
 pub(super) const IRREGULAR_ICH_FEM: &[&str] = &[
     "ильиничн",
     "кузьминичн",
@@ -155,7 +154,6 @@ pub(super) const UNAMBIGUOUS_SURNAME_SUFFIXES: &[&str] = &[
     "лькут",
     "янто",
     "льды",
-    "джер",
 ];
 
 pub(super) const OSSETIAN_SUFFIXES: &[&str] = &[
@@ -254,6 +252,11 @@ pub(super) const NON_SURNAME_OSSETIAN: &[&str] = &[
     "гигабайты",
     "терабайты",
     "килобайты",
+    "таймауты",
+    "локауты",
+    "нокауты",
+    "бэкауты",
+    "дропауты",
 ];
 
 /// Unambiguous common Russian and pharmacological `-ин`/`-ина` nouns that are not surnames.

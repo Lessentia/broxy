@@ -1,5 +1,9 @@
 //! Pure 1C BSL syntactic helpers for Gate 2 `Genre::Code` classification.
 
+mod query;
+
+pub(crate) use query::is_clean_1c_query_snippet;
+
 const BSL_KEYWORDS: &[&str] = &[
     "возврат",
     "новый",
@@ -86,8 +90,12 @@ pub(crate) fn is_bsl_keyword(word: &str) -> bool {
 }
 
 /// Detects genuine 1C BSL syntactic structure without matching Russian prose.
-pub(super) fn has_bsl_code_syntax(text: &str) -> bool {
-    has_bsl_metadata_dot_access(text) || has_bsl_camel_statement(text)
+pub(crate) fn has_bsl_code_syntax(text: &str) -> bool {
+    has_bsl_metadata_dot_access(text)
+        || has_bsl_camel_statement(text)
+        || query::has_1c_query_syntax(text)
+        || query::has_bsl_object_dot_statement(text)
+        || query::has_bsl_control_header(text)
 }
 
 fn has_bsl_metadata_dot_access(text: &str) -> bool {

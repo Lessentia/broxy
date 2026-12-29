@@ -18,11 +18,17 @@ pub(super) fn run(terminal: &mut dyn Terminal, args: ProxyArgs) -> Result<ExitCo
     let scope = cfg.proxy.resolve_session_scope(args.session_scope);
     let sock_path = socket_path(&cfg.proxy.ipc_socket, args.socket);
     let listen = args.listen.as_deref().unwrap_or(&cfg.proxy.listen);
+    if let Some(cli_up) = args.upstream.as_deref()
+        && cfg.proxy.is_upstream_locked_by_baseline()
+        && cli_up != cfg.proxy.upstream.as_str()
+    {
+        return Err("armored lock violation: proxy.upstream is locked by policy".into());
+    }
     let upstream = args.upstream.as_deref().unwrap_or(&cfg.proxy.upstream);
     ParsedUpstream::parse(upstream).map_err(|err| err.to_string())?;
     listen
         .to_socket_addrs()
-        .map_err(|err| format!("listen address: {err}"))?
+        .map_err(|_| "invalid listen address".to_owned())?
         .next()
         .ok_or("listen address did not resolve")?;
 

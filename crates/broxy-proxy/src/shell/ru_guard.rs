@@ -89,7 +89,7 @@ impl RuGuardActor {
         let mut sinks = Vec::with_capacity(cfg.authorized_sinks.len());
         for raw in &cfg.authorized_sinks {
             let sink = SinkId::parse(raw)
-                .map_err(|e| ProxyError::InvalidHttp(format!("invalid sink id `{raw}`: {e}")))?;
+                .map_err(|_| ProxyError::InvalidHttp("invalid sink id".into()))?;
             sinks.push(sink);
         }
         let vault = Vault::new(vault_cfg)?.with_sink_policy(SinkPolicy::from_allowed(sinks));

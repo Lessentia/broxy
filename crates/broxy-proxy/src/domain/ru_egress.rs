@@ -63,8 +63,8 @@ impl fmt::Display for EgressDenial {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "egress to `{}` blocked by {}: switch compliance.ru_152fz.egress to `ru_deidentified_cloud` or add to `sovereign_allow_hosts` in policy config",
-            self.host, self.reason
+            "egress blocked by {}: switch compliance.ru_152fz.egress to `ru_deidentified_cloud` or add to `sovereign_allow_hosts` in policy config",
+            self.reason
         )
     }
 }
@@ -86,10 +86,18 @@ impl RuEgressPolicy {
         match self {
             Self::Standard | Self::RuDeidentifiedCloud => Ok(()),
             Self::RuSovereign { allow_hosts } => {
+                if host.chars().any(|c| {
+                    c.is_whitespace() || c.is_control() || matches!(c, '?' | '#' | '/' | '\\' | '@')
+                }) {
+                    return Err(EgressDenial {
+                        host: String::new(),
+                        reason: "ru-sovereign egress policy (invalid host)",
+                    });
+                }
                 let normalized = normalize_host(host);
                 if normalized.is_empty() {
                     return Err(EgressDenial {
-                        host: host.to_owned(),
+                        host: String::new(),
                         reason: "ru-sovereign egress policy (empty host)",
                     });
                 }

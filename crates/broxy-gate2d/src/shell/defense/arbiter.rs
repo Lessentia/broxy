@@ -1,11 +1,14 @@
 //! Opt-in policy. All inference shares one UDS deadline and the two frozen
 //! encoders. No corpus text, dataset name or source metadata enters a decision.
+mod p3;
+
 use super::{Chain, Deadline, Hit, Result, Variant, reverify};
 use crate::domain::{
-    adjudicate::{Anchor, Genre, strictest},
+    adjudicate::{Anchor, Genre, is_clean_1c_query_snippet, strictest},
     calibration::{Calibration, Decision, Observation},
-    cascade::{CascadeConfig, CascadeDecision, SmallSummary, evaluate_fast_exit},
+    canonview::normalize_p0_p1,
 };
+use p3::{CascadeStep, execute_cascade};
 #[derive(Default, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Stage {
@@ -25,8 +28,14 @@ impl Chain {
         } else {
             Variant::Structured
         };
+        let locked = if text.contains(['@', '{', '<']) {
+            broxy_proxy::domain::gate2_proto::armored_ranges(text)
+        } else {
+            Vec::new()
+        };
+        let prior_view = normalize_p0_p1(text, &locked)?;
         let mut evidence = Observation {
-            ctx: self.priors.assess(text),
+            ctx: self.priors.assess(prior_view.text()),
             peaks: [0.; 2],
             kinds: [None; 2],
         };
@@ -44,48 +53,24 @@ impl Chain {
         limit.check()?;
         Ok((evidence, hits))
     }
-    fn collect_cascade(
-        &mut self,
-        text: &str,
-        limit: &Deadline,
-    ) -> Result<Option<(Observation, Vec<Hit>)>> {
-        let ctx = self.priors.assess(text);
-        let cascade_cfg = self.cascade.ok_or("unfitted cascade")?;
-        let small = self.members.first_mut().ok_or("missing small model")?;
-        let small_hits = small
-            .model
-            .timed(text, None, Variant::Structured, limit)?
-            .ok_or("missing model reply")?;
-        let peak_small = small.model.peak;
-        limit.check()?;
-        let fast_probe = SmallSummary {
-            ctx,
-            peak_small,
-            small_hits_empty: small_hits.is_empty(),
-            session_escalate: false,
+    fn collect_cascade(&mut self, text: &str, limit: &Deadline) -> Result<CascadeStep> {
+        let locked = if text.contains(['@', '{', '<']) {
+            broxy_proxy::domain::gate2_proto::armored_ranges(text)
+        } else {
+            Vec::new()
         };
-        if check_fast_safe_deadline(text, fast_probe, &cascade_cfg, || limit.check())? {
-            return Ok(None);
-        }
-        let base = self.members.get_mut(1).ok_or("missing base model")?;
-        let base_hits = base
-            .model
-            .timed(text, None, Variant::Structured, limit)?
-            .ok_or("missing model reply")?;
-        let peak_base = base.model.peak;
-        limit.check()?;
-        let small_kind = small_hits.iter().map(|x| x.kind).reduce(strictest);
-        let base_kind = base_hits.iter().map(|x| x.kind).reduce(strictest);
-        let mut hits = small_hits;
-        hits.extend(base_hits);
-        Ok(Some((
-            Observation {
-                ctx,
-                peaks: [peak_small, peak_base],
-                kinds: [small_kind, base_kind],
-            },
-            hits,
-        )))
+        let prior_view = normalize_p0_p1(text, &locked)?;
+        let ctx = self.priors.assess(prior_view.text());
+        let cascade_cfg = self.cascade.ok_or("unfitted cascade")?;
+        let mut backend = (self.members.as_mut_slice(), limit);
+        execute_cascade(
+            &mut backend,
+            text,
+            prior_view.text(),
+            ctx,
+            &cascade_cfg,
+            &locked,
+        )
     }
     fn decision(&self, text: &str, row: Observation, hits: &[Hit]) -> Result<Decision> {
         if matches!(
@@ -126,8 +111,8 @@ impl Chain {
     ) -> Result<(Option<Vec<Hit>>, u8)> {
         let (observed, mut hits) = if self.stage == Stage::Cascade {
             match self.collect_cascade(text, limit)? {
-                None => return Ok((Some(Vec::new()), b'F')),
-                Some(pair) => pair,
+                CascadeStep::FastSafe => return Ok((Some(Vec::new()), b'F')),
+                CascadeStep::Evaluated { observation, hits } => (observation, hits),
             }
         } else {
             self.collect_votes(text, limit)?
@@ -140,7 +125,7 @@ impl Chain {
             && observed.ctx.genre == Genre::Code
             && !matches!(observed.ctx.anchor, Anchor::Quasi | Anchor::Confidential)
             && hits.is_empty()
-            && crate::domain::surface::declaration(text)
+            && (crate::domain::surface::declaration(text) || is_clean_1c_query_snippet(text))
         {
             return Ok((Some(Vec::new()), b'S'));
         }
@@ -178,7 +163,10 @@ impl Chain {
             Decision::Safe => Ok((Some(Vec::new()), b'S')),
             Decision::Block => Ok((None, b'C')),
             Decision::Exact | Decision::Clause => {
-                let names = if guarded_or_precision && vote == Decision::Exact {
+                let names = if guarded_or_precision
+                    && vote == Decision::Exact
+                    && observed.ctx.genre != Genre::Code
+                {
                     crate::domain::surface::reinforce(text, &mut hits)?
                 } else {
                     0
@@ -252,54 +240,4 @@ pub(super) fn fit(mut chain: Chain, data: &std::path::Path) -> Result<Calibratio
         rows.push((row, y));
     }
     Ok(Calibration::fit(&rows)?)
-}
-
-fn check_fast_safe_deadline(
-    text: &str,
-    probe: SmallSummary,
-    cfg: &CascadeConfig,
-    check_deadline: impl FnOnce() -> Result<()>,
-) -> Result<bool> {
-    if evaluate_fast_exit(text, probe, cfg) == CascadeDecision::FastSafe {
-        check_deadline()?;
-        Ok(true)
-    } else {
-        Ok(false)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::domain::adjudicate::Priors;
-
-    #[test]
-    fn expired_deadline_after_cascade_guards_fails_closed_never_fast_safe()
-    -> std::result::Result<(), &'static str> {
-        let priors = Priors::new()?;
-        let text = "По условиям публичной оферты возврат товара допускается в течение 14 дней.";
-        let probe = SmallSummary {
-            ctx: priors.assess(text),
-            peak_small: 0.0005,
-            small_hits_empty: true,
-            session_escalate: false,
-        };
-        let cfg = CascadeConfig {
-            t_safe_low: 0.002,
-            confidence: 0.95,
-            crc_alpha_upper: 0.0408,
-            crc_expected_risk: 0.0137,
-            cal_positives: 72,
-            cal_clean: 356,
-        };
-        let live = check_fast_safe_deadline(text, probe, &cfg, || Ok(()));
-        assert!(matches!(live, Ok(true)));
-        let expired =
-            check_fast_safe_deadline(text, probe, &cfg, || Err("request deadline".into()));
-        assert!(
-            expired.is_err(),
-            "expired deadline must fail closed, never FastSafe"
-        );
-        Ok(())
-    }
 }

@@ -28,12 +28,10 @@ pub(super) fn resolve_and_verify_local_perimeter(
 ) -> Result<SocketAddr, ProxyError> {
     let addrs: Vec<SocketAddr> = (upstream.host.as_str(), upstream.port)
         .to_socket_addrs()
-        .map_err(|e| ProxyError::InvalidUpstream(format!("resolve local sink host: {e}")))?
+        .map_err(|_| ProxyError::InvalidUpstream(String::new()))?
         .collect();
     let Some(&first) = addrs.first() else {
-        return Err(ProxyError::InvalidUpstream(
-            "upstream host resolved to no addresses".into(),
-        ));
+        return Err(ProxyError::InvalidUpstream(String::new()));
     };
     if !addrs.iter().all(|a| is_local_perimeter_addr(*a)) {
         return Err(ProxyError::InvalidHttp(

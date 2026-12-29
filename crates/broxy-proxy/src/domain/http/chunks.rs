@@ -265,5 +265,5 @@ fn parse_chunk_size(line_bytes: &[u8]) -> Result<usize, ProxyError> {
         return Err(ProxyError::InvalidHttp("empty chunk size".to_string()));
     }
     usize::from_str_radix(hex_part, 16)
-        .map_err(|_| ProxyError::InvalidHttp(format!("invalid hex chunk size `{hex_part}`")))
+        .map_err(|_| ProxyError::InvalidHttp("invalid hex chunk size".to_string()))
 }

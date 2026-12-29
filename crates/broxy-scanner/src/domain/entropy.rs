@@ -1,9 +1,11 @@
 //! Stack-allocated Shannon entropy detector for unlabeled high-entropy secrets.
 
+mod metadata;
 use super::lex::{Left, Rules};
 use super::patterns::{DetectedSpan, extract_handles_if_present, gaps};
 use super::syntax::{Resume, Syntax};
 use broxy_vault::RefKind;
+use metadata::{is_camel_case_words, is_metadata_slug};
 use std::ops::Range;
 
 /// Maximum token length inspected by the entropy scanner.
@@ -101,12 +103,13 @@ pub(super) fn collect_entropy_spans(
     for window in gaps(0..text.len(), separators) {
         let source = &text[window.clone()];
         for run in super::runs::candidates(source.as_bytes(), min_len, is_token_byte) {
-            let at = window.start + run.start;
-            let Some(token) = source.as_bytes().get(run) else {
+            let full = trim_comment_edges(text, window.start + run.start..window.start + run.end);
+            let Some(token) = text.as_bytes().get(full.clone()) else {
                 continue;
             };
             for part in super::lex::assignment_parts(token) {
-                let range = at + part.start..at + part.end;
+                let range =
+                    trim_comment_edges(text, full.start + part.start..full.start + part.end);
                 if range.len() >= min_len {
                     visit_components(&text[range.clone()], range.start, &mut score);
                 }
@@ -114,6 +117,38 @@ pub(super) fn collect_entropy_spans(
         }
     }
     spans
+}
+
+fn trim_comment_edges(text: &str, mut range: Range<usize>) -> Range<usize> {
+    let bytes = text.as_bytes();
+    loop {
+        let prev = range.clone();
+        if text
+            .get(range.clone())
+            .is_some_and(|s| s.starts_with("//") || s.starts_with("--"))
+        {
+            range.start += 2;
+        } else if range.start > 0
+            && bytes.get(range.start - 1) == Some(&b'*')
+            && bytes.get(range.start) == Some(&b'/')
+        {
+            range.start += 1;
+        }
+        if range.len() >= 2
+            && bytes.get(range.end) == Some(&b'>')
+            && text.get(range.clone()).is_some_and(|s| s.ends_with("--"))
+        {
+            range.end -= 2;
+        } else if !range.is_empty()
+            && bytes.get(range.end) == Some(&b'*')
+            && bytes.get(range.end - 1) == Some(&b'/')
+        {
+            range.end -= 1;
+        }
+        if range == prev || range.is_empty() {
+            return range;
+        }
+    }
 }
 
 fn visit_components(token: &str, start: usize, mut visit: impl FnMut(Range<usize>)) {
@@ -215,82 +250,6 @@ fn is_padded_encoding(token: &str) -> bool {
         && body
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'_' | b'-'))
-}
-
-/// A sequence of words, dates or version components is evidence of metadata.
-/// An opaque component or encoding punctuation removes that evidence.
-fn is_metadata_slug(token: &str) -> bool {
-    let separators = ['/', '-', '_', '.'];
-    let filename = token.ends_with("-LICENSE")
-        || token.rsplit_once('.').is_some_and(|(_, ext)| {
-            (2..=8).contains(&ext.len()) && ext.bytes().all(|b| b.is_ascii_lowercase())
-        });
-    let dotted = token.contains('.') && !token.contains(['/', '-', '_']);
-    token.contains(separators)
-        && token.split(separators).all(|part| {
-            if (dotted || filename) && is_camel_case_words(part) {
-                return true;
-            }
-            if part.len() >= 24 {
-                return false;
-            }
-            let letters = part.trim_end_matches(|c: char| c.is_ascii_digit());
-            if letters.bytes().all(|b| b.is_ascii_lowercase()) {
-                return true;
-            }
-            if filename
-                && !letters.is_empty()
-                && (letters.bytes().all(|b| b.is_ascii_uppercase()) || is_camel_case_words(part))
-            {
-                return true;
-            }
-            // Platform/standard identifiers such as mips64el, s390x and w3c contain
-            // one internal digit group, with short lowercase names on either side.
-            let Some(digit) = part.find(|c: char| c.is_ascii_digit()) else {
-                return false;
-            };
-            let suffix = part
-                .get(digit..)
-                .unwrap_or("")
-                .trim_start_matches(|c: char| c.is_ascii_digit());
-            (1..=6).contains(&digit)
-                && part
-                    .get(..digit)
-                    .is_some_and(|head| head.bytes().all(|b| b.is_ascii_lowercase()))
-                && (1..=3).contains(&suffix.len())
-                && suffix.bytes().all(|b| b.is_ascii_lowercase())
-        })
-}
-
-/// Pure ASCII-letter camelCase or PascalCase identifier words (e.g. `reportDetailByPeriod`),
-/// rejecting digits, uppercase runs, and dense alternating case used by random tokens.
-fn is_camel_case_words(part: &str) -> bool {
-    let bytes = part.as_bytes();
-    if bytes.len() < 4 || !bytes.iter().all(u8::is_ascii_alphabetic) {
-        return false;
-    }
-    let mut upper_count = 0usize;
-    let mut prev_upper = false;
-    let mut current_word_len = 0usize;
-    let mut min_word_len = usize::MAX;
-    for &b in bytes {
-        if b.is_ascii_uppercase() {
-            if prev_upper {
-                return false;
-            }
-            if current_word_len > 0 {
-                min_word_len = min_word_len.min(current_word_len);
-            }
-            upper_count += 1;
-            prev_upper = true;
-            current_word_len = 1;
-        } else {
-            prev_upper = false;
-            current_word_len += 1;
-        }
-    }
-    min_word_len = min_word_len.min(current_word_len);
-    !prev_upper && upper_count > 0 && min_word_len >= 2 && upper_count * 3 <= bytes.len()
 }
 
 fn is_screaming_snake(token: &str) -> bool {

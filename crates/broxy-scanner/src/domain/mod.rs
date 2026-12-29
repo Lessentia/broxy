@@ -12,3 +12,4 @@ mod pem;
 mod runs;
 pub mod stream;
 mod syntax;
+pub(crate) mod unicode;

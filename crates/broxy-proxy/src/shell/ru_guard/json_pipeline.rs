@@ -6,12 +6,14 @@
 use std::collections::HashSet;
 
 use broxy_medical::{QuasiIdDecision, scrub_clinical_json};
-use broxy_ru_pii::{FieldClassification, classify_field_name, is_valid_safe_field_value};
+use broxy_ru_pii::{FieldClassification, classify_field_name};
 use serde_json::{Map, Value, json};
 
 use crate::domain::cloud_envelope::{is_untrusted_free_text_key, is_valid_llm_protocol_value};
 use crate::domain::error::ProxyError;
-use crate::domain::ru_guard::is_free_text_danger_key;
+use crate::domain::ru_guard::{
+    is_free_text_danger_key, is_strict_safe_field_value, normalize_nbsp_and_cf,
+};
 use crate::domain::visual_proto::VisualReplyContext;
 
 use super::envelope_walk::{current_utc_audit_day, inject_cached_primer, parse_unique_json_value};
@@ -68,8 +70,8 @@ impl ActorState {
             inject_cached_primer(&mut transformed);
         }
         self.flush_durable_audit();
-        let wire =
-            serde_json::to_vec(&transformed).map_err(|e| ProxyError::InvalidHttp(e.to_string()))?;
+        let wire = serde_json::to_vec(&transformed)
+            .map_err(|_| ProxyError::InvalidHttp("failed to encode RU JSON".into()))?;
         Ok((wire, approved_visual, visual_ctx))
     }
 
@@ -85,9 +87,9 @@ impl ActorState {
             stash_approved_visual_strings(&mut value, approved_visual)
         };
         let sanitized_str = serde_json::to_string(&value)
-            .map_err(|e| ProxyError::InvalidHttp(format!("clinical json encode failed: {e}")))?;
+            .map_err(|_| ProxyError::InvalidHttp("clinical json encode failed".into()))?;
         let report = scrub_clinical_json(&sanitized_str, anchor)
-            .map_err(|e| ProxyError::InvalidHttp(format!("clinical scrub failed: {e}")))?;
+            .map_err(|_| ProxyError::InvalidHttp("clinical scrub failed".into()))?;
         if matches!(report.risk.decision, QuasiIdDecision::Blocked) {
             return Err(ProxyError::InvalidHttp(
                 "blocked high-risk clinical quasi-identifier combination under 323-FZ / 152-FZ"
@@ -95,7 +97,7 @@ impl ActorState {
             ));
         }
         let mut scrubbed: Value = serde_json::from_str(&report.scrubbed)
-            .map_err(|e| ProxyError::InvalidHttp(e.to_string()))?;
+            .map_err(|_| ProxyError::InvalidHttp("invalid scrubbed clinical JSON".into()))?;
         if !stashed.is_empty() {
             restore_stashed_strings(&mut scrubbed, &stashed);
         }
@@ -209,11 +211,15 @@ impl ActorState {
         now: u64,
         day: broxy_ru_pii::AuditDay,
     ) -> Result<String, ProxyError> {
-        let masked = self
-            .session
-            .pseudonymize_for_cloud(key, now, day)
-            .map_err(|e| ProxyError::InvalidHttp(e.to_string()))?;
-        if masked.replacements > 0 && self.cfg.wire_micro_tokens.is_on() {
+        let masked = match normalize_nbsp_and_cf(key) {
+            Some(norm) => self.session.pseudonymize_for_cloud(&norm, now, day),
+            None => self.session.pseudonymize_for_cloud(key, now, day),
+        }
+        .map_err(|_| ProxyError::InvalidHttp("RU key redaction failed".into()))?;
+        if masked.replacements == 0 {
+            return Ok(key.to_owned());
+        }
+        if self.cfg.wire_micro_tokens.is_on() {
             return self.aliaser.encode(&masked.text);
         }
         Ok(masked.text)
@@ -229,14 +235,14 @@ impl ActorState {
         let wrapped = if let Some(k) = key {
             self.session
                 .pseudonymize_json(&json!({ k: num }), now, day)
-                .map_err(|e| ProxyError::InvalidHttp(e.to_string()))?
+                .map_err(|_| ProxyError::InvalidHttp("RU number redaction failed".into()))?
                 .get(k)
                 .cloned()
                 .unwrap_or_else(|| Value::Number(num.clone()))
         } else {
             self.session
                 .pseudonymize_json(&Value::Number(num.clone()), now, day)
-                .map_err(|e| ProxyError::InvalidHttp(e.to_string()))?
+                .map_err(|_| ProxyError::InvalidHttp("RU number redaction failed".into()))?
         };
         if let Value::String(tok) = wrapped {
             let wire = if self.cfg.wire_micro_tokens.is_on() {
@@ -261,7 +267,7 @@ impl ActorState {
             && let Some(handle) = self
                 .session
                 .pseudonymize_secret_field(k, raw, now)
-                .map_err(|err| ProxyError::InvalidHttp(err.to_string()))?
+                .map_err(|_| ProxyError::InvalidHttp("RU secret field redaction failed".into()))?
         {
             return Ok(handle);
         }
@@ -286,7 +292,7 @@ impl ActorState {
             let no_visual = HashSet::new();
             let walked = self.walk_json_value(&nested, None, surface, depth + 1, &no_visual)?;
             return serde_json::to_string(&walked)
-                .map_err(|e| ProxyError::InvalidHttp(e.to_string()));
+                .map_err(|_| ProxyError::InvalidHttp("failed to encode nested RU JSON".into()));
         }
 
         let day = current_utc_audit_day()?;
@@ -299,19 +305,15 @@ impl ActorState {
             self.handle_free_text(raw, now)?
         } else if let Some(k) = key {
             match classify_field_name(k) {
-                FieldClassification::SafePreserved(reason)
-                    if is_valid_safe_field_value(reason, raw) =>
-                {
+                FieldClassification::SafePreserved(r) if is_strict_safe_field_value(r, raw) => {
                     raw.to_owned()
                 }
                 FieldClassification::Pii(_) => self.seal_named_pii(k, raw, now, day)?,
-                FieldClassification::SafePreserved(_) | FieldClassification::Unknown => {
-                    if matches!(surface, RedactSurface::CloudEgress) {
-                        self.handle_free_text(raw, now)?
-                    } else {
-                        self.redact_plain_str(raw, now)?
-                    }
+                FieldClassification::SafePreserved(_) => self.handle_free_text(raw, now)?,
+                FieldClassification::Unknown if matches!(surface, RedactSurface::CloudEgress) => {
+                    self.handle_free_text(raw, now)?
                 }
+                FieldClassification::Unknown => self.redact_plain_str(raw, now)?,
             }
         } else if matches!(surface, RedactSurface::CloudEgress) {
             self.handle_free_text(raw, now)?
@@ -339,7 +341,7 @@ impl ActorState {
         let masked_obj = self
             .session
             .pseudonymize_json(&single, now, day)
-            .map_err(|e| ProxyError::InvalidHttp(e.to_string()))?;
+            .map_err(|_| ProxyError::InvalidHttp("RU named PII redaction failed".into()))?;
         Ok(masked_obj
             .get(key)
             .and_then(Value::as_str)

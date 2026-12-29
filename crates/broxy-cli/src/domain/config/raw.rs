@@ -9,30 +9,10 @@ use serde::{Deserialize, Serialize, Serializer};
 impl BroxyConfig {
     /// Parses `broxy.toml` text into a validated [`BroxyConfig`].
     pub fn parse_toml(toml_text: &str) -> Result<Self, ConfigError> {
-        let raw: RawBroxyConfig =
-            toml::from_str(toml_text).map_err(|err| sanitize_toml_error(toml_text, &err))?;
+        let raw: RawBroxyConfig = toml::from_str(toml_text)
+            .map_err(|_| ConfigError::Toml("invalid TOML config".into()))?;
         Self::try_from(raw)
     }
-}
-
-fn sanitize_toml_error(toml_text: &str, err: &toml::de::Error) -> ConfigError {
-    let Some(span) = err.span() else {
-        return ConfigError::Toml("invalid TOML config".into());
-    };
-    let start = span.start.min(toml_text.len());
-    let Some(prefix) = toml_text.as_bytes().get(..start) else {
-        return ConfigError::Toml("invalid TOML config".into());
-    };
-    let line = prefix
-        .iter()
-        .filter(|&&b| b == b'\n')
-        .count()
-        .saturating_add(1);
-    let col = prefix
-        .rsplit(|&b| b == b'\n')
-        .next()
-        .map_or(1, |row| row.len().saturating_add(1));
-    ConfigError::Toml(format!("invalid TOML config at line {line}, column {col}"))
 }
 
 #[derive(Default, Deserialize)]
@@ -221,10 +201,20 @@ fn parse_proxy_settings(
     defaults: ProxySettings,
 ) -> Result<ProxySettings, ConfigError> {
     let session_scope = match rp.session_scope {
-        Some(raw_scope) => SessionScope::Scoped(SessionId::parse(&raw_scope).map_err(|err| {
-            ConfigError::InvalidValue(format!("invalid proxy.session_scope: {err}"))
-        })?),
+        Some(raw_scope) => SessionScope::Scoped(
+            SessionId::parse(&raw_scope)
+                .map_err(|_| ConfigError::InvalidValue("invalid proxy.session_scope".into()))?,
+        ),
         None => defaults.session_scope,
+    };
+    let explicit = super::policy::ProxyExplicit {
+        upstream: if rp.upstream.is_some() {
+            super::policy::UpstreamState::Configured
+        } else {
+            super::policy::UpstreamState::Defaulted
+        },
+        listen: super::policy::FieldPresence::from_present(rp.listen.is_some()),
+        ipc_socket: super::policy::FieldPresence::from_present(rp.ipc_socket.is_some()),
     };
     let proxy = ProxySettings {
         listen: rp.listen.unwrap_or(defaults.listen),
@@ -234,11 +224,12 @@ fn parse_proxy_settings(
         mitm: rp.mitm,
         routes: rp.routes,
         max_body_bytes: rp.max_body_bytes.unwrap_or(defaults.max_body_bytes),
+        explicit,
     };
     proxy
         .listen
         .parse::<core::net::SocketAddr>()
-        .map_err(|err| ConfigError::InvalidValue(format!("invalid proxy.listen: {err}")))?;
+        .map_err(|_| ConfigError::InvalidValue("invalid proxy.listen".into()))?;
     broxy_proxy::ParsedUpstream::parse(&proxy.upstream)
         .map_err(|error| ConfigError::InvalidValue(error.to_string()))?;
     if proxy.max_body_bytes == 0 {

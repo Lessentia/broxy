@@ -24,14 +24,10 @@ use crate::domain::args::ContourArgs;
 pub fn run(terminal: &mut dyn Terminal, args: ContourArgs) -> Outcome {
     let cfg = load_config(args.config_path.as_deref(), None)?;
     let ru_cfg = &cfg.compliance.ru_152fz;
-    let sink_id = SinkId::parse(&args.sink)?;
+    let sink_id = SinkId::parse(&args.sink).map_err(|_| "invalid sink identifier")?;
     // P0-06: Validate CLI --sink against policy-owner authorized_sinks allowlist.
     if ru_cfg.enabled.is_on() && !ru_cfg.authorized_sinks.iter().any(|s| s == &args.sink) {
-        return Err(format!(
-            "sink `{}` is not authorized in compliance.ru_152fz.authorized_sinks",
-            args.sink
-        )
-        .into());
+        return Err("sink is not authorized in compliance.ru_152fz.authorized_sinks".into());
     }
     // P2-06: Owner-constrained effective profile & row budget (CLI can only tighten).
     let profile = if ru_cfg.contour_read_only.is_on() {
@@ -164,24 +160,20 @@ fn build_backend(
 fn load_dictionary_tsv(path: &Path) -> Outcome<Vec<(RuEntityKind, String)>> {
     let raw = fs::read_to_string(path)?;
     let mut entries = Vec::new();
-    for (idx, line) in raw.lines().enumerate() {
+    for line in raw.lines() {
         if line.trim().is_empty() {
             continue;
         }
-        let line_no = idx + 1;
-        // P2-05: Report line number & category only — never print raw PII lines in errors.
+        // P2-05: Static error without line numbers or raw PII lines.
         let Some((tag, value)) = line.split_once('\t') else {
-            return Err(format!(
-                "invalid dict TSV format at line {line_no} (expected `<kind>\\t<value>`)"
-            )
-            .into());
+            return Err("invalid dict TSV format (expected `<kind>\\t<value>`)".into());
         };
         let kind = match tag.trim() {
             "person" | "employee" => RuEntityKind::EmployeeName,
             "patient" => RuEntityKind::PatientName,
             "org" | "ooo" => RuEntityKind::OrgOoo,
             "ip" => RuEntityKind::OrgIp,
-            _ => return Err(format!("unknown dict entity kind at line {line_no}").into()),
+            _ => return Err("unknown dict entity kind".into()),
         };
         entries.push((kind, value.trim().to_owned()));
     }

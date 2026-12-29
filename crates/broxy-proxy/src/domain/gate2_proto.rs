@@ -109,20 +109,50 @@ pub fn verify_gate2_v1_response(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LockScope {
+    Redaction,
+    Reverify,
+}
+
+/// Reverification rewrites the original for a second opinion. Preserve even a
+/// truncated placeholder up to EOF so the rewrite cannot change its contents.
+#[must_use]
+pub fn reverify_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
+    locked_ranges(text, LockScope::Reverify)
+}
+
 /// Half-open byte ranges which the verifier must never allow a prediction to edit.
+/// Locks closed `{{ref:...}}` proxy placeholders (including opaque spans like `{{ref:opaque@P1}}`)
+/// while never locking unclosed `{{ref:` tails to EOF or swallowing text before a later `{{ref:`.
 #[must_use]
 pub fn armored_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
+    locked_ranges(text, LockScope::Redaction)
+}
+
+fn locked_ranges(text: &str, scope: LockScope) -> Vec<std::ops::Range<usize>> {
     let mut ranges = Vec::new();
     let mut cursor = 0;
     while let Some(rest) = text.get(cursor..)
         && let Some(offset) = rest.find("{{ref:")
     {
-        let start = cursor + offset;
+        let mut start = cursor + offset;
         let body = start + "{{ref:".len();
-        let end = text
-            .get(body..)
-            .and_then(|tail| tail.find("}}"))
-            .map_or(text.len(), |n| body + n + 2);
+        let Some(close_rel) = text.get(body..).and_then(|tail| tail.find("}}")) else {
+            if scope == LockScope::Reverify {
+                ranges.push(start..text.len());
+            }
+            break;
+        };
+        let close_pos = body + close_rel;
+        if scope == LockScope::Redaction
+            && let Some(last_open) = text
+                .get(body..close_pos)
+                .and_then(|inner| inner.rfind("{{ref:"))
+        {
+            start = body + last_open;
+        }
+        let end = close_pos + 2;
         ranges.push(start..end);
         cursor = end;
     }

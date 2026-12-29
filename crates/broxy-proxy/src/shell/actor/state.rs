@@ -72,7 +72,7 @@ impl ActorState {
             IpcRequest::LogSlice { handle, start, end } => {
                 match self.logs.slice_at(&handle, start, end, now) {
                     Ok(text) => IpcResponse::Text { text },
-                    Err(error) => ipc_error_coded(log_error_code(&error), log_error(error)),
+                    Err(error) => ipc_error_coded(log_error_code(&error), log_error(&error)),
                 }
             }
             IpcRequest::LogSliceRaw { handle, start, end } => {
@@ -130,7 +130,7 @@ impl ActorState {
             IpcRequest::CaptureAbort { capture_id } => self.capture_abort(&capture_id),
             IpcRequest::LogTriage { handle } => match self.logs.triage_at(&handle, now) {
                 Ok(text) => IpcResponse::Text { text },
-                Err(error) => ipc_error_coded(log_error_code(&error), log_error(error)),
+                Err(error) => ipc_error_coded(log_error_code(&error), log_error(&error)),
             },
             IpcRequest::LogGrep {
                 handle,

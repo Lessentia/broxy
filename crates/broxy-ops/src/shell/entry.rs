@@ -1,8 +1,10 @@
 //! Unix directory-entry operations shared by target, blob and manifest I/O.
-use std::fs::{self, File, Metadata, OpenOptions};
+use std::fs::{self, DirBuilder, File, Metadata, OpenOptions};
 use std::io::{self, ErrorKind};
 use std::mem::DropGuard;
-use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
+use std::os::unix::fs::{
+    DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink,
+};
 use std::path::Path;
 
 use super::tx::random_hex_nonce;
@@ -12,6 +14,21 @@ pub(super) enum Entry {
     Absent,
     Regular(Metadata),
     Link,
+}
+
+/// Distinguishes atomic publish failure before rename (destination untouched) from
+/// post-rename parent-directory sync failure (destination already visible on disk).
+pub(super) enum PublishError {
+    BeforePublish(OpsError),
+    AfterPublishSync(OpsError),
+}
+
+impl PublishError {
+    pub(super) fn into_ops_error(self) -> OpsError {
+        match self {
+            Self::BeforePublish(err) | Self::AfterPublishSync(err) => err,
+        }
+    }
 }
 
 pub(super) fn io_error(path: &Path, cause: impl std::fmt::Display) -> OpsError {
@@ -32,7 +49,7 @@ pub(super) fn inspect(path: &Path) -> Result<Entry, OpsError> {
     }
 }
 
-fn unsupported(kind: fs::FileType) -> &'static str {
+pub(super) fn unsupported(kind: fs::FileType) -> &'static str {
     if kind.is_dir() {
         "unsupported directory entry: directory"
     } else if kind.is_fifo() {
@@ -118,12 +135,77 @@ pub(super) fn open_regular(path: &Path, observed: &Metadata) -> Result<(File, u3
     Ok((file, m.mode() & 0o7777))
 }
 
+/// Opens with `O_NONBLOCK` and checks the opened descriptor via `fstat` so a FIFO
+/// or symlink-to-FIFO fails fast instead of blocking, while symlinks to directories work.
+pub(super) fn sync_dir(dir: &Path) -> Result<(), OpsError> {
+    let target = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
+    let dir_file = open_read_nonblocking(target)?;
+    let meta = dir_file.metadata().map_err(|e| io_error(target, e))?;
+    if !meta.is_dir() {
+        let msg = if meta.is_file() {
+            "not a directory"
+        } else {
+            unsupported(meta.file_type())
+        };
+        return Err(io_error(target, msg));
+    }
+    dir_file.sync_all().map_err(|e| io_error(target, e))
+}
+
+pub(super) fn create_dir_all_synced(dir: &Path) -> Result<(), OpsError> {
+    create_dir_all_synced_with(dir, |p| fs::create_dir(p))
+}
+
+pub(super) fn create_dir_all_synced_mode(dir: &Path, mode: u32) -> Result<(), OpsError> {
+    create_dir_all_synced_with(dir, |p| DirBuilder::new().mode(mode).create(p))
+}
+
+fn create_dir_all_synced_with(
+    dir: &Path,
+    create_one: impl Fn(&Path) -> io::Result<()>,
+) -> Result<(), OpsError> {
+    if dir.as_os_str().is_empty() {
+        return Ok(());
+    }
+    let mut missing = Vec::new();
+    let mut cur = dir;
+    while !cur.as_os_str().is_empty() && !cur.exists() {
+        missing.push(cur.to_path_buf());
+        match cur.parent() {
+            Some(parent) if parent != cur => cur = parent,
+            _ => break,
+        }
+    }
+    for folder in missing.into_iter().rev() {
+        match create_one(&folder) {
+            Ok(()) => {
+                sync_dir(&folder)?;
+                if let Some(parent) = folder.parent() {
+                    sync_dir(parent)?;
+                }
+            }
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => (),
+            Err(e) => return Err(io_error(&folder, e)),
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn remove(path: &Path, current: Entry) -> Result<bool, OpsError> {
     if matches!(current, Entry::Absent) {
         return Ok(false);
     }
     match fs::remove_file(path) {
-        Ok(()) => Ok(true),
+        Ok(()) => {
+            if let Some(parent) = path.parent() {
+                sync_dir(parent)?;
+            }
+            Ok(true)
+        }
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
         Err(e) => Err(io_error(path, e)),
     }
@@ -131,32 +213,38 @@ pub(super) fn remove(path: &Path, current: Entry) -> Result<bool, OpsError> {
 
 /// Both publication paths create an exclusive name in the destination's
 /// directory. Only the successful creator owns its cleanup and rename.
-fn publish<T, R>(
+fn publish_with_sync<T, R>(
     target: &Path,
     create: impl FnOnce(&Path) -> io::Result<T>,
     prepare: impl FnOnce(T) -> Result<R, OpsError>,
-) -> Result<R, OpsError> {
+    sync_parent: impl FnOnce(&Path) -> Result<(), OpsError>,
+) -> Result<R, PublishError> {
     let parent = target
         .parent()
-        .ok_or_else(|| io_error(target, "missing parent"))?;
-    fs::create_dir_all(parent).map_err(|e| io_error(parent, e))?;
-    let tmp = parent.join(format!(".broxy_tmp_{}", random_hex_nonce()?));
-    let staged = create(&tmp).map_err(|e| io_error(&tmp, e))?;
+        .ok_or_else(|| PublishError::BeforePublish(io_error(target, "missing parent")))?;
+    create_dir_all_synced(parent).map_err(PublishError::BeforePublish)?;
+    let tmp = parent.join(format!(
+        ".broxy_tmp_{}",
+        random_hex_nonce().map_err(PublishError::BeforePublish)?
+    ));
+    let staged = create(&tmp).map_err(|e| PublishError::BeforePublish(io_error(&tmp, e)))?;
     let cleanup = DropGuard::new(tmp.as_path(), |p| {
         let _removed = fs::remove_file(p);
     });
-    let result = prepare(staged)?;
-    fs::rename(&tmp, target).map_err(|e| io_error(target, e))?;
+    let result = prepare(staged).map_err(PublishError::BeforePublish)?;
+    fs::rename(&tmp, target).map_err(|e| PublishError::BeforePublish(io_error(target, e)))?;
     DropGuard::dismiss(cleanup);
+    sync_parent(parent).map_err(PublishError::AfterPublishSync)?;
     Ok(result)
 }
 
-pub(super) fn write_atomic<R>(
+pub(super) fn write_atomic_with_sync<R>(
     target: &Path,
     mode: u32,
     write: impl FnOnce(&mut File) -> Result<R, OpsError>,
-) -> Result<R, OpsError> {
-    publish(
+    sync_parent: impl FnOnce(&Path) -> Result<(), OpsError>,
+) -> Result<R, PublishError> {
+    publish_with_sync(
         target,
         |p| {
             OpenOptions::new()
@@ -169,13 +257,24 @@ pub(super) fn write_atomic<R>(
             let result = write(&mut file)?;
             file.set_permissions(fs::Permissions::from_mode(mode))
                 .map_err(|e| io_error(target, e))?;
+            file.sync_all().map_err(|e| io_error(target, e))?;
             Ok(result)
         },
+        sync_parent,
     )
 }
 
+pub(super) fn write_atomic<R>(
+    target: &Path,
+    mode: u32,
+    write: impl FnOnce(&mut File) -> Result<R, OpsError>,
+) -> Result<R, OpsError> {
+    write_atomic_with_sync(target, mode, write, sync_dir).map_err(PublishError::into_ops_error)
+}
+
 pub(super) fn link_atomic(path: &Path, target: &Path) -> Result<(), OpsError> {
-    publish(path, |p| symlink(target, p), Ok)
+    publish_with_sync(path, |p| symlink(target, p), Ok, sync_dir)
+        .map_err(PublishError::into_ops_error)
 }
 
 #[cfg(test)]

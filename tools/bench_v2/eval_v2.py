@@ -309,6 +309,35 @@ def detect_gate2d_staleness(
     )
 
 
+def _run_invariants_6d_gate(
+    engine_bin: Path,
+    broxy_bin: Path,
+    *,
+    repo_root: Path,
+    env: dict[str, str],
+    runner: Callable[..., subprocess.CompletedProcess[str]],
+) -> None:
+    inv_script = Path(__file__).resolve().parent / "invariants_6d.py"
+    if not inv_script.is_file():
+        raise RuntimeError(f"missing Track 6D invariant runner at {inv_script}")
+    cmd = [
+        sys.executable,
+        "-OB",
+        str(inv_script),
+        "run",
+        "--no-build",
+        "--engine-bin",
+        str(engine_bin),
+        "--broxy-bin",
+        str(broxy_bin),
+        "--summary",
+    ]
+    proc = runner(cmd, cwd=repo_root, env=env, capture_output=True, text=True)
+    if proc.returncode != 0:
+        tail = (proc.stdout + "\n" + proc.stderr).strip()[-2000:]
+        raise RuntimeError(f"Track 6D invariants_6d.py run failed (rc={proc.returncode}):\n{tail}")
+
+
 def ensure_engine_binary(
     target_dir: Path = DEFAULT_TARGET_DIR,
     no_build: bool = False,
@@ -321,21 +350,53 @@ def ensure_engine_binary(
         if not bin_path.is_file() or not os.access(bin_path, os.X_OK):
             raise RuntimeError(f"--no-build requested but missing executable bench-v2-engine at {bin_path}")
         return bin_path
-    cmd = [
+    cargo_env = _cargo_env(target_dir)
+    run_fn = _runner or _run_cargo
+    engine_cmd = [
         "cargo",
         "build",
         "--release",
         "--offline",
         "--locked",
+        "-j",
+        "1",
         "--manifest-path",
         str(engine_dir / "Cargo.toml"),
     ]
-    run_fn = _runner or _run_cargo
-    proc = run_fn(cmd, cwd=repo_root, env=_cargo_env(target_dir), capture_output=True, text=True)
+    proc = run_fn(engine_cmd, cwd=repo_root, env=cargo_env, capture_output=True, text=True)
     if proc.returncode != 0:
         raise RuntimeError(f"failed to build bench-v2-engine:\n{proc.stderr[-2000:]}")
     if not bin_path.is_file() or not os.access(bin_path, os.X_OK):
         raise RuntimeError(f"expected executable engine binary at {bin_path}")
+    broxy_bin = target_dir / "release" / "broxy"
+    cli_cmd = [
+        "cargo",
+        "build",
+        "--release",
+        "--offline",
+        "--locked",
+        "-j",
+        "1",
+        "--manifest-path",
+        str(repo_root / "Cargo.toml"),
+        "-p",
+        "broxy-cli",
+        "--bin",
+        "broxy",
+    ]
+    cli_proc = run_fn(cli_cmd, cwd=repo_root, env=cargo_env, capture_output=True, text=True)
+    if cli_proc.returncode != 0:
+        raise RuntimeError(f"failed to build broxy-cli:\n{cli_proc.stderr[-2000:]}")
+    if not broxy_bin.is_file() or not os.access(broxy_bin, os.X_OK):
+        raise RuntimeError(f"expected executable broxy binary at {broxy_bin}")
+    inv_runner = _runner or subprocess.run
+    _run_invariants_6d_gate(
+        bin_path,
+        broxy_bin,
+        repo_root=repo_root,
+        env=os.environ.copy(),
+        runner=inv_runner,
+    )
     return bin_path
 
 
@@ -1682,8 +1743,13 @@ def _self_test_cargo_freshness() -> list[dict[str, Any]]:
         mock_bin = tgt_dir / "release/bench-v2-engine"
         mock_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         os.chmod(mock_bin, 0o755)
+        mock_cli = tgt_dir / "release/broxy"
+        mock_cli.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        os.chmod(mock_cli, 0o755)
         bin_ns = base_ns + 10_000_000_000
         os.utime(mock_bin, ns=(bin_ns, bin_ns))
+        os.utime(mock_cli, ns=(bin_ns, bin_ns))
+        inv_script = Path(__file__).resolve().parent / "invariants_6d.py"
 
         baseline = detect_engine_staleness(mock_bin, engine_dir=eng_dir, repo_root=repo_mock)
         _require(baseline["needs_rebuild"] is False, f"fresh baseline marked stale: {baseline}")
@@ -1717,11 +1783,26 @@ def _self_test_cargo_freshness() -> list[dict[str, Any]]:
             )
             _require(resolved == mock_bin, f"{label} returned wrong binary path")
             _require(
-                len(cargo_calls) == 1
-                and "--offline" in cargo_calls[0]
-                and "--locked" in cargo_calls[0]
-                and "--release" in cargo_calls[0],
-                f"{label} did not invoke real Cargo freshness build: {cargo_calls}",
+                len(cargo_calls) == 3
+                and cargo_calls[0][:7] == ["cargo", "build", "--release", "--offline", "--locked", "-j", "1"]
+                and str(eng_dir / "Cargo.toml") in cargo_calls[0]
+                and cargo_calls[1][:7] == ["cargo", "build", "--release", "--offline", "--locked", "-j", "1"]
+                and "-p" in cargo_calls[1]
+                and "broxy-cli" in cargo_calls[1]
+                and cargo_calls[2]
+                == [
+                    sys.executable,
+                    "-OB",
+                    str(inv_script),
+                    "run",
+                    "--no-build",
+                    "--engine-bin",
+                    str(mock_bin),
+                    "--broxy-bin",
+                    str(mock_cli),
+                    "--summary",
+                ],
+                f"{label} did not invoke ordered engine + cli + invariants_6d gate: {cargo_calls}",
             )
             os.utime(path, ns=(base_ns, base_ns))
             out.append({"case": label, "needs_rebuild": probe["needs_rebuild"], "stale_inputs": probe["stale_inputs"], "cargo_invoked": True})
@@ -1774,7 +1855,8 @@ def _self_test_cargo_freshness() -> list[dict[str, Any]]:
         os.utime(ws_dep_lib_rs, ns=(base_ns, base_ns))
         out.append({"case": "9_deleted_workspace_manifest", "needs_rebuild": del_ws_probe["needs_rebuild"], "reason": del_ws_probe["reason"], "stale_inputs": del_ws_probe["stale_inputs"]})
 
-        # Verify explicit --no-build skips Cargo while default always calls Cargo even when mtimes match.
+        # Verify explicit --no-build skips Cargo & invariants_6d, while default runs engine -> cli -> invariants_6d
+        # in order and propagates non-zero failures at every stage.
         spy_calls: list[list[str]] = []
 
         def spy_runner(cmd, **kwargs):
@@ -1782,9 +1864,66 @@ def _self_test_cargo_freshness() -> list[dict[str, Any]]:
             return subprocess.CompletedProcess(cmd, 0, "", "")
 
         ensure_engine_binary(target_dir=tgt_dir, no_build=True, engine_dir=eng_dir, repo_root=repo_mock, _runner=spy_runner)
-        _require(len(spy_calls) == 0, f"--no-build unexpectedly invoked Cargo: {spy_calls}")
+        _require(len(spy_calls) == 0, f"--no-build unexpectedly invoked commands: {spy_calls}")
         ensure_engine_binary(target_dir=tgt_dir, no_build=False, engine_dir=eng_dir, repo_root=repo_mock, _runner=spy_runner)
-        _require(len(spy_calls) == 1, f"default mode skipped Cargo freshness check: {spy_calls}")
+        _require(
+            len(spy_calls) == 3
+            and spy_calls[0][0] == "cargo"
+            and spy_calls[1][0] == "cargo"
+            and "broxy-cli" in spy_calls[1]
+            and spy_calls[2][:4] == [sys.executable, "-OB", str(inv_script), "run"]
+            and "--no-build" in spy_calls[2],
+            f"default mode did not execute ordered engine -> cli -> invariants_6d gate: {spy_calls}",
+        )
+
+        # Propagate non-zero failure from invariants_6d.py run (strict fail-closed gate).
+        fail_inv_calls: list[list[str]] = []
+
+        def fail_inv_runner(cmd, **kwargs):
+            fail_inv_calls.append(list(cmd))
+            rc = 1 if len(fail_inv_calls) == 3 else 0
+            return subprocess.CompletedProcess(cmd, rc, "regression_passed=False\n", "failed invariants\n")
+
+        inv_failed = False
+        try:
+            ensure_engine_binary(target_dir=tgt_dir, no_build=False, engine_dir=eng_dir, repo_root=repo_mock, _runner=fail_inv_runner)
+        except RuntimeError as exc:
+            inv_failed = "invariants_6d.py run failed (rc=1)" in str(exc)
+        _require(inv_failed and len(fail_inv_calls) == 3, f"invariants_6d failure was not propagated: {fail_inv_calls}")
+
+        # Propagate broxy-cli build failure BEFORE calling invariants_6d.py.
+        fail_cli_calls: list[list[str]] = []
+
+        def fail_cli_runner(cmd, **kwargs):
+            fail_cli_calls.append(list(cmd))
+            rc = 1 if len(fail_cli_calls) == 2 else 0
+            return subprocess.CompletedProcess(cmd, rc, "", "cli build err\n")
+
+        cli_failed = False
+        try:
+            ensure_engine_binary(target_dir=tgt_dir, no_build=False, engine_dir=eng_dir, repo_root=repo_mock, _runner=fail_cli_runner)
+        except RuntimeError as exc:
+            cli_failed = "failed to build broxy-cli" in str(exc)
+        _require(cli_failed and len(fail_cli_calls) == 2, f"broxy-cli build failure not propagated before gate: {fail_cli_calls}")
+
+        # Propagate missing broxy binary BEFORE calling invariants_6d.py.
+        mock_cli.unlink()
+        missing_cli_calls: list[list[str]] = []
+
+        def missing_cli_runner(cmd, **kwargs):
+            missing_cli_calls.append(list(cmd))
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        miss_cli_failed = False
+        try:
+            ensure_engine_binary(target_dir=tgt_dir, no_build=False, engine_dir=eng_dir, repo_root=repo_mock, _runner=missing_cli_runner)
+        except RuntimeError as exc:
+            miss_cli_failed = "expected executable broxy binary" in str(exc)
+        _require(miss_cli_failed and len(missing_cli_calls) == 2, f"missing broxy binary did not fail before gate: {missing_cli_calls}")
+        mock_cli.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        os.chmod(mock_cli, 0o755)
+
+        out.append({"case": "10_invariants_6d_wiring_order_and_fail_closed", "ordered_calls": 3, "no_build_skipped": True, "failure_propagated": True})
         return out
     finally:
         shutil.rmtree(sandbox, ignore_errors=True)

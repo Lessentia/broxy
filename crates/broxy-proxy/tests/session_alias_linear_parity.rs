@@ -1,5 +1,5 @@
 //! Differential parity, iterator-ordering, edge-case, and linear-time load tests for
-//! `SessionTokenAliaser` against the verbatim `40d33fcb1d21` baseline oracle.
+//! `SessionTokenAliaser` against `40d33fcb1d21` with the static capacity error.
 
 #[path = "session_alias_linear_parity/cases.rs"]
 mod cases;
@@ -14,6 +14,25 @@ use proptest::prelude::*;
 
 use cases::{assert_iterators_strictly_ordered, gate_cases, turn_strategy, wire_handle, wire_sem};
 use oracle::{BaselineSessionTokenAliaser, assert_turn_parity, oracle_result_signature};
+
+#[test]
+fn overflow_has_one_static_error_and_preserves_the_ledger() -> Result<(), ProxyError> {
+    for limit in [1, 2, 11] {
+        let mut session = SessionTokenAliaser::with_capacity(limit);
+        let org = |n: usize| wire_sem("ООО", &format!("org_{n:08x}"));
+        for n in 0..limit {
+            session.encode(&org(n))?;
+        }
+        assert!(matches!(
+            session.encode(&org(limit)),
+            Err(ProxyError::InvalidHttp(message)) if message == "session alias ledger capacity exceeded"
+        ));
+        assert_eq!(session.len(), limit);
+        assert_eq!(session.encode(&org(0))?, "@O1");
+        assert_eq!(session.decode_strict_for_sink("@O1")?, org(0));
+    }
+    Ok(())
+}
 
 #[test]
 fn default_limit_allows_reuse_and_restarts_numbering_after_clear() -> Result<(), ProxyError> {

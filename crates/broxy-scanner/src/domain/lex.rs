@@ -13,7 +13,6 @@ use Letters::{Alnum, Github, Slack, Upper, Url};
 use Rule::{Auth, Key, Run};
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder, AhoCorasickKind};
 use broxy_vault::RefKind;
-use field::is_cjk;
 pub(super) use field::is_code_receiver;
 use grammar::{Letters, MANY, RULES, Rule};
 use std::ops::Range;
@@ -190,10 +189,10 @@ impl Rules {
 
     pub fn visit(
         &self,
-        text: &str,
+        (text, cf): (&str, &[bool]),
         handles: &[(usize, usize)],
         heads: &[Lead],
-        left: Left,
+        (left, eof): (Left, bool),
         skip_key: impl Fn(usize) -> bool,
         mut emit: impl FnMut(Lexeme),
     ) {
@@ -209,10 +208,10 @@ impl Rules {
             };
             let at_boundary = match rule {
                 Rule::Uri => true,
-                Key => field::key_boundary(text, m.start(), left),
-                Auth => boundary(text, m.start()) && !(m.start() == 0 && left.word()),
+                Key => field::key_boundary(text, m.start(), left, cf),
+                Auth => boundary_with_cf(text, m.start(), cf) && !(m.start() == 0 && left.word()),
                 Rule::Run(..) | Rule::Jwt | Rule::Sendgrid => {
-                    field::structured_boundary(text, m.start(), left)
+                    field::structured_boundary(text, m.start(), left, cf)
                 }
             };
             if !at_boundary {
@@ -227,12 +226,19 @@ impl Rules {
                 Rule::Run(..) | Rule::Jwt | Rule::Sendgrid
                     if text[m.start()..m.end()] == **literal =>
                 {
-                    structured(*rule, text, m.start(), m.end(), handles, &mut ends).map(
-                        |mut hit| {
-                            hit.body_start = None;
-                            hit
-                        },
+                    structured(
+                        *rule,
+                        (text, cf),
+                        m.start(),
+                        m.end(),
+                        handles,
+                        &mut ends,
+                        eof,
                     )
+                    .map(|mut hit| {
+                        hit.body_start = None;
+                        hit
+                    })
                 }
                 Rule::Run(..) | Rule::Jwt | Rule::Sendgrid => None,
             };
@@ -246,15 +252,20 @@ impl Rules {
     /// each distinct grammar state; the grammar bounds this set independently of input.
     pub fn tails(&self, text: &str, heads: &[Lead], left: Left) -> Vec<Lead> {
         let mut next = Vec::new();
-        let handles = super::patterns::extract_handles_if_present(text);
+        let view =
+            super::unicode::has_format_char(text).then(|| super::unicode::CfView::build(text));
+        let (scan_text, cf) = view
+            .as_ref()
+            .map_or((text, &[][..]), |v| (v.clean.as_str(), v.cf_slice()));
+        let handles = super::patterns::extract_handles_if_present(scan_text);
         self.visit(
-            text,
+            (scan_text, cf),
             &handles,
             heads,
-            left,
+            (left, false),
             |_| false,
             |hit| {
-                if hit.evidence.value_range.end != text.len() {
+                if hit.evidence.value_range.end != scan_text.len() {
                     return;
                 }
                 let head = match hit.body {
@@ -262,7 +273,11 @@ impl Rules {
                     Body::Waiting(head) => head,
                     Body::Value(token) => {
                         let Some(start) = hit.body_start else { return };
-                        Lead::Inside(token.after(&text[start..]), hit.evidence.kind, hit.missing)
+                        Lead::Inside(
+                            token.after(&scan_text[start..]),
+                            hit.evidence.kind,
+                            hit.missing,
+                        )
                     }
                 };
                 if !next.contains(&head) {
@@ -274,6 +289,15 @@ impl Rules {
     }
 
     pub fn keep_intro(&self, text: &str, cut: usize) -> usize {
+        if super::unicode::has_format_char(text) {
+            let view = super::unicode::CfView::build(text);
+            let clean_cut = view.map_orig_to_clean_cut(cut);
+            return view.orig_start(self.keep_intro_plain(&view.clean, clean_cut));
+        }
+        self.keep_intro_plain(text, cut)
+    }
+
+    fn keep_intro_plain(&self, text: &str, cut: usize) -> usize {
         let start = text.floor_char_boundary(cut.saturating_sub(FRAME));
         self.dispatch
             .find_overlapping_iter(&text[start..])
@@ -284,7 +308,7 @@ impl Rules {
 
 mod boundary;
 pub(super) use boundary::Left;
-use boundary::boundary;
+use boundary::boundary_with_cf;
 
 /// '=' between a field and its value is public. Padding on either end of that
 /// decision stays with its encoding. A field name can itself supply entropy evidence.

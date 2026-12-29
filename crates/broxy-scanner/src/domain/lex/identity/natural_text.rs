@@ -106,7 +106,7 @@ fn skip_bare_name(
         && word == "server:"
         && matches!(name, "ECONNREFUSED" | "ECONNRESET" | "ETIMEDOUT")
         && text.get(end..).is_some_and(|s| {
-            let rest = s.trim_start_matches([' ', '\t']);
+            let rest = s.trim_start_matches(hsp);
             rest.is_empty() || rest.starts_with(['\r', '\n'])
         })
     {
@@ -139,7 +139,7 @@ pub(super) fn prose(
     emit: &mut impl FnMut(Lexeme),
 ) {
     // Require a role and a name-shaped value. Never consume an adjacent line or a diagnostic predicate.
-    for word in text.split_ascii_whitespace() {
+    for word in text.split_whitespace() {
         let role = word.trim_end_matches(':');
         if !matches!(
             role,
@@ -172,7 +172,7 @@ pub(super) fn prose(
         let Some(tail) = text.get(range.end..) else {
             continue;
         };
-        let tail = tail.trim_start_matches([' ', '\t']);
+        let tail = tail.trim_start_matches(hsp);
         let at = text.len() - tail.len();
         let Some(&first) = tail.as_bytes().first() else {
             continue;

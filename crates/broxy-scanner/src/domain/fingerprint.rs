@@ -89,18 +89,19 @@ const INTERNAL_SUFFIXES: &[&str] = &[
 /// internal hostnames). Preserves `127.0.0.1`, `0.0.0.0`, and 3-part semver versions.
 #[must_use]
 pub fn find_fingerprint_spans(text: &str) -> Vec<DetectedSpan> {
-    find_fingerprint_spans_with_left(text, super::lex::Left::Boundary)
+    find_fingerprint_spans_with_left(text, &[], super::lex::Left::Boundary)
 }
 
 pub(super) fn find_fingerprint_spans_with_left(
     text: &str,
+    cf: &[bool],
     left: super::lex::Left,
 ) -> Vec<DetectedSpan> {
     let mut spans = Vec::new();
     find_home_usernames(text, &mut spans);
     find_workspace_roots(text, &mut spans);
     find_prompts(text, &mut spans);
-    address::find(text, left, &mut spans);
+    address::find(text, cf, left, &mut spans);
     find_internal_hosts(text, &mut spans);
     spans
 }

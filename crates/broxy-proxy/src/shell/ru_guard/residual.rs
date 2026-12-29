@@ -38,13 +38,29 @@ impl ActorState {
     ) -> Result<(), ProxyError> {
         let now = self.clock.now_ms();
         format.inspect_with_exclusions(wire, approved_visual, |text| {
-            match self.session.has_residual_pii(text, now) {
-                Ok(false) => Ok(()),
-                Ok(true) => Err(ProxyError::ResidualPii),
-                Err(_) => Err(ProxyError::InvalidHttp(
-                    "RU outbound check unavailable".into(),
-                )),
+            let direct = match self.session.has_residual_pii(text, now) {
+                Ok(found) => found,
+                Err(_) => {
+                    return Err(ProxyError::InvalidHttp(
+                        "RU outbound check unavailable".into(),
+                    ));
+                }
+            };
+            if direct {
+                return Err(ProxyError::ResidualPii);
             }
+            if let Some(norm) = crate::domain::ru_guard::normalize_nbsp_and_cf(text) {
+                match self.session.has_residual_pii(&norm, now) {
+                    Ok(false) => (),
+                    Ok(true) => return Err(ProxyError::ResidualPii),
+                    Err(_) => {
+                        return Err(ProxyError::InvalidHttp(
+                            "RU outbound check unavailable".into(),
+                        ));
+                    }
+                }
+            }
+            Ok(())
         })
     }
 }

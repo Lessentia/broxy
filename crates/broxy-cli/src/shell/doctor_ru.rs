@@ -25,7 +25,7 @@ pub fn sanitize_config_load_error(err: &str) -> &'static str {
         return "armored lock violation: policy baseline cannot be downgraded";
     }
     if err.starts_with("invalid broxy.toml:") {
-        if err.contains("invalid upstream URL:") {
+        if err.contains("invalid upstream URL") {
             return "invalid broxy.toml: invalid upstream URL (<invalid-url>)";
         }
         return "invalid broxy.toml: TOML syntax or schema error (raw config text omitted)";
@@ -33,13 +33,22 @@ pub fn sanitize_config_load_error(err: &str) -> &'static str {
     if err.starts_with("invalid config value:") {
         return sanitize_invalid_config_value(err);
     }
-    if err.contains("No such file or directory") || err.contains("(os error 2)") {
+    if err.contains("file not found")
+        || err.contains("No such file or directory")
+        || err.contains("(os error 2)")
+    {
         return "failed to load config: file not found";
     }
-    if err.contains("Permission denied") || err.contains("(os error 13)") {
+    if err.contains("permission denied")
+        || err.contains("Permission denied")
+        || err.contains("(os error 13)")
+    {
         return "failed to load config: permission denied";
     }
-    if err.contains("Is a directory") || err.contains("(os error 21)") {
+    if err.contains("path is a directory")
+        || err.contains("Is a directory")
+        || err.contains("(os error 21)")
+    {
         return "failed to load config: path is a directory";
     }
     if err.contains("valid UTF-8") {
@@ -54,10 +63,10 @@ fn sanitize_invalid_config_value(err: &str) -> &'static str {
                 rejected (fail-closed) without live Gate 2; configure Gate 2 or explicitly set \
                 `acknowledge_free_text_leak_liability = true` under [compliance.ru_152fz] (152-ФЗ)";
     }
-    if err.contains("invalid upstream URL:") {
+    if err.contains("invalid upstream URL") {
         return "invalid config value: invalid upstream URL (<invalid-url>)";
     }
-    if err.contains("invalid proxy.listen:") {
+    if err.contains("invalid proxy.listen") {
         return "invalid config value: invalid proxy.listen address";
     }
     if err.contains("proxy.max_body_bytes") {
@@ -206,7 +215,7 @@ fn emit_egress_report(terminal: &mut dyn Terminal, report: &EgressRouteReport) {
 }
 
 fn detect_upstream_origin(cfg: &BroxyConfig, cli_config: Option<&Path>) -> UpstreamOrigin {
-    if cfg.proxy.upstream != egress::DEFAULT_PROXY_UPSTREAM {
+    if cfg.proxy.has_configured_upstream() {
         return UpstreamOrigin::Explicit;
     }
     match effective_proxy_config_path(cli_config)

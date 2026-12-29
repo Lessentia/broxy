@@ -43,10 +43,11 @@ pub(super) fn normalize_missing(error: VaultError) -> VaultError {
         error
     }
 }
-pub(super) fn log_error(error: LogZoomError) -> LogZoomError {
-    if matches!(error, LogZoomError::NotFound(_)) {
-        LogZoomError::NotFound("unknown handle".into())
-    } else {
-        error
+pub(super) fn log_error(error: &LogZoomError) -> &'static str {
+    match error {
+        LogZoomError::NotFound(_) => "log reference not found: unknown handle",
+        LogZoomError::InvalidRange { .. } => "invalid 1-based line range",
+        LogZoomError::InvalidPattern(_) => "invalid grep pattern",
+        LogZoomError::InvalidSliceFormat => "invalid numbered log slice format",
     }
 }

@@ -44,11 +44,50 @@ pub(super) const DIAGNOSES: &[&str] = &[
     "гоше",
 ];
 pub(super) const VILLAGES: &[&str] = &["село", "села", "селе", "сельце"];
+fn strip_tech_log_timestamp(text: &str) -> &str {
+    let trimmed = text.trim_start();
+    let b = trimmed.as_bytes();
+    let is_iso_log = b.len() >= 17
+        && trimmed.get(..10).is_some_and(date)
+        && b.get(10) == Some(&b',')
+        && b.get(11..13)
+            .is_some_and(|d| d.iter().all(u8::is_ascii_digit))
+        && b.get(13) == Some(&b':')
+        && b.get(14..16)
+            .is_some_and(|d| d.iter().all(u8::is_ascii_digit));
+    if is_iso_log {
+        trimmed.get(10..).unwrap_or(trimmed)
+    } else {
+        text
+    }
+}
+
+fn has_abbreviated_rural_settlement(text: &str) -> bool {
+    let mut prev = "";
+    let mut prev2 = "";
+    for raw in text.split_whitespace() {
+        let trimmed = raw.trim_matches(|c: char| !c.is_alphabetic() && c != '.');
+        let starts_cap = trimmed.starts_with(char::is_uppercase);
+        let low_prev = prev.to_lowercase().replace('ё', "е");
+        let low_prev2 = prev2.to_lowercase().replace('ё', "е");
+        if starts_cap
+            && matches!(low_prev.as_str(), "с." | "д." | "п." | "пос.")
+            && matches!(low_prev2.as_str(), "из" | "в" | "у" | "около")
+        {
+            return true;
+        }
+        prev2 = prev;
+        prev = trimmed;
+    }
+    false
+}
+
 /// One localization family contributes at most one vote, even across paragraphs.
 pub fn quasi(text: &str) -> bool {
-    let folded = text.to_lowercase().replace('ё', "е");
+    let body = strip_tech_log_timestamp(text);
+    let folded = body.to_lowercase().replace('ё', "е");
     let mut roles = false;
-    let mut place = false;
+    let mut place = has_abbreviated_rural_settlement(body);
     let mut time = false;
     let mut diagnosis = false;
     let mut previous = "";

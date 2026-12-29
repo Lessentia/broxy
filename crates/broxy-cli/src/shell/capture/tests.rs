@@ -7,10 +7,10 @@ use std::io::Cursor;
 
 mod soundness;
 
-fn drain(reader: impl Read, ep: Option<&Endpoint>) -> io::Result<Result<Captured, u64>> {
+fn drain(reader: impl Read, ep: Option<&Endpoint>) -> io::Result<Result<Captured, ()>> {
     match super::drain::drain(reader, ep) {
         DrainOutcome::Complete(captured) => Ok(Ok(captured)),
-        DrainOutcome::InvalidUtf8 { offset, .. } => Ok(Err(offset)),
+        DrainOutcome::InvalidUtf8 { .. } => Ok(Err(())),
         DrainOutcome::Fault { failure, .. } => Err(io::Error::other(failure)),
     }
 }
@@ -29,7 +29,11 @@ fn truncation_drains_and_validates_the_omitted_suffix() -> io::Result<()> {
     assert!(captured.truncated && captured.text.len() <= LIMIT && captured.text.ends_with('\n'));
     let at = u64::try_from(input.len()).expect("fixture offset");
     input.push(0xff);
-    assert_eq!(drain(Cursor::new(input), None)?.err(), Some(at));
+    assert_eq!(drain(Cursor::new(&input), None)?.err(), Some(()));
+    assert_eq!(
+        utf8::read_utf8_salvaging(Cursor::new(input), |_| Ok(()))?,
+        Err(at)
+    );
     let first = Cursor::new(b"abc\xe7");
     let next = Cursor::new(b"\x8c\xab");
     let small = drain(first.chain(next), None)?.expect("UTF-8");
@@ -94,12 +98,14 @@ fn overflow_invalid_utf8_salvages_a_window_without_claiming_a_prefix() -> Result
     let mut input = "ok\n".repeat(LIMIT / 3 + 100).into_bytes();
     let at = u64::try_from(input.len()).map_err(|e| e.to_string())?;
     input.push(0xff);
-    let DrainOutcome::InvalidUtf8 { offset, salvage } =
-        super::drain::drain(Cursor::new(input), None)
+    assert_eq!(
+        utf8::read_utf8_salvaging(Cursor::new(&input), |_| Ok(())).map_err(|e| e.to_string())?,
+        Err(at)
+    );
+    let DrainOutcome::InvalidUtf8 { salvage } = super::drain::drain(Cursor::new(input), None)
     else {
         return Err("expected invalid UTF-8 outcome".into());
     };
-    assert_eq!(offset, at);
     let summary = resolve_utf8_salvage(salvage, None, IpcTermination::Success)
         .ok_or("expected safe triage salvage for clean overflow prefix")?;
     assert_eq!(summary.prefix_lines, None);
