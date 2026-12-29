@@ -53,7 +53,6 @@ from tokenizers import Tokenizer
 
 THIS_DIR = Path(__file__).resolve().parent
 WORKTREE_ROOT = THIS_DIR.parents[2]
-BROXY_DATA_ROOT = Path("/srv/agents/agent-home/.t3-vint/projects/broxy")
 R7_DIR = WORKTREE_ROOT / "tools/gate2_lab/r7"
 
 for _p in (str(THIS_DIR), str(R7_DIR)):
@@ -65,6 +64,7 @@ import ort132_6c as ort132  # noqa: E402
 import rust_priors_6c as rust_priors  # noqa: E402
 import viterbi_r7 as vit  # noqa: E402
 
+BROXY_DATA_ROOT = corpora.BROXY_DATA_ROOT
 RUNTIME_SO = BROXY_DATA_ROOT / ".broxy/gate2-round2/input/onnxruntime-linux-x64-1.32.0/lib/libonnxruntime.so.1.32.0"
 EXPECTED_RT_SHA = "4213d6d8c42ac4754865849cb139d31fc39127db6a326babf90bbc81a6eb52fc"
 FROZEN_R4_STUDENT_DIR = BROXY_DATA_ROOT / ".broxy/gate2-round4/dual3-models/student"
@@ -91,6 +91,15 @@ def sha256_file(path: Path) -> str:
         while chunk := f.read(1 << 20):
             h.update(chunk)
     return h.hexdigest()
+
+
+def load_frozen_reference(path: Path) -> tuple[dict, dict, str]:
+    """Identify exactly the calibration and cascade bytes used in this run."""
+    raw = path.read_bytes()
+    doc = json.loads(raw)
+    calibration = doc["coefficients"] if "coefficients" in doc else doc["calibration"]
+    cascade = doc["cascade_fit"]["config"] if "cascade_fit" in doc else doc["cascade"]
+    return calibration, cascade, hashlib.sha256(raw).hexdigest()
 
 
 def pack(obj: Any) -> str:
@@ -1498,6 +1507,7 @@ def _model_dir_hashes(folder: Path) -> dict[str, str]:
 
 CODE_MANIFEST_PATHS: tuple[tuple[str, Path], ...] = (
     ("eval_wave6c.py", THIS_DIR / "eval_wave6c.py"),
+    ("paths_6c.py", THIS_DIR / "paths_6c.py"),
     ("corpora_6c.py", THIS_DIR / "corpora_6c.py"),
     ("rust_priors_6c.py", THIS_DIR / "rust_priors_6c.py"),
     ("ort132_6c.py", THIS_DIR / "ort132_6c.py"),
@@ -1745,15 +1755,12 @@ def main() -> None:
     rt_sha = sha256_file(RUNTIME_SO)
     require(rt_sha == EXPECTED_RT_SHA, f"libonnxruntime.so SHA mismatch: {rt_sha}")
 
-    ref_doc = json.loads(args.frozen_ref_json.read_text(encoding="utf-8"))
-    frozen_cal = ref_doc["coefficients"] if "coefficients" in ref_doc else ref_doc["calibration"]
-    frozen_cas = ref_doc["cascade_fit"]["config"] if "cascade_fit" in ref_doc else ref_doc["cascade"]
+    frozen_cal, frozen_cas, ref_sha = load_frozen_reference(args.frozen_ref_json)
 
     code_sha = _code_manifest_sha256()
     base_hashes = _model_dir_hashes(base_dir)
     cand_hashes = _model_dir_hashes(cand_dir)
     teacher_hashes = _model_dir_hashes(teacher_dir)
-    ref_sha = sha256_file(args.frozen_ref_json.resolve())
     frozen_cal_sha = _hash_canonical_json({"calibration": frozen_cal, "cascade": frozen_cas, "frozen_ref_sha256": ref_sha})
     phases_dir = out_dir / "phases"
 

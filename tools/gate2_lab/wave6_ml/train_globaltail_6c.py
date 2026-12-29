@@ -11,7 +11,7 @@ Combines:
 5. Fast cached-`h_8` `canary_dev_r7_v2` callback every 0.5 epoch + full uncached FP32 verification!
 
 Zero AST `assert` statements (safe under `python3 -OB`). Capped at 4 CPU threads.
-Writes strictly inside the worktree's `.broxy/wave6-ml/`.
+Supply explicit paths for the cache and training output directory.
 """
 from __future__ import annotations
 
@@ -41,8 +41,11 @@ from torch import nn
 from torch.nn import functional as F
 from transformers import AutoConfig, AutoModel, AutoTokenizer
 
-WORKTREE_ROOT = Path(__file__).resolve().parents[3]
-BROXY_DATA_ROOT = Path("/srv/agents/agent-home/.t3-vint/projects/broxy")
+if __package__:
+    from .paths_6c import BROXY_DATA_ROOT, WORKTREE_ROOT
+else:
+    from paths_6c import BROXY_DATA_ROOT, WORKTREE_ROOT
+
 THIS_DIR = Path(__file__).resolve().parent
 R7_DIR = WORKTREE_ROOT / "tools/gate2_lab/r7"
 

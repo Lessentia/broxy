@@ -8,7 +8,7 @@
 - Calibrates SmoothQuant strictly on 128 disjoint training rows (NEVER val/canary/holdouts).
 - Verifies parity on BOTH `onnxruntime` Python AND production `libonnxruntime.so.1.32.0`.
 - Writes all scratch ONNX intermediates to managed `$TMPDIR`, persisting ONLY final artifacts
-  under `--out-dir` inside the worktree's `.broxy/wave6-ml/`.
+  under the requested `--out-dir`.
 
 Zero AST `assert` statements (safe under `python3 -OB`).
 """
@@ -41,8 +41,11 @@ from tokenizers import Tokenizer
 from torch import nn
 from transformers import AutoConfig, AutoModel
 
-WORKTREE_ROOT = Path(__file__).resolve().parents[3]
-BROXY_DATA_ROOT = Path("/srv/agents/agent-home/.t3-vint/projects/broxy")
+if __package__:
+    from .paths_6c import BROXY_DATA_ROOT, WORKTREE_ROOT
+else:
+    from paths_6c import BROXY_DATA_ROOT, WORKTREE_ROOT
+
 THIS_DIR = Path(__file__).resolve().parent
 R7_DIR = WORKTREE_ROOT / "tools/gate2_lab/r7"
 
