@@ -168,7 +168,14 @@ pub(super) fn is_single_quote_opener(bytes: &[u8], at: usize) -> bool {
 /// Returns true if a non-JSON prefix looks like a bare JSON object property (`"key":`).
 pub(super) fn is_json_member_prefix(prefix: &str) -> bool {
     let trimmed = prefix.trim();
-    trimmed.starts_with('"') && trimmed.ends_with(':')
+    if !trimmed.starts_with('"') {
+        return false;
+    }
+    trimmed.ends_with(':')
+        || trimmed
+            .split('"')
+            .skip(1)
+            .any(|tail| tail.trim_start().starts_with(':'))
 }
 
 /// Checks whether a kept block leaves a JSON-like opener, raw string, triple quote, or PEM open.
@@ -248,10 +255,7 @@ pub(super) fn has_stray_closing_syntax(trimmed: &str) -> bool {
     if trimmed.contains("-----END ") && !trimmed.contains("-----BEGIN ") {
         return true;
     }
-    if trimmed.starts_with('"')
-        && trimmed.contains("\":")
-        && strict_balanced_json_end(trimmed).is_none()
-    {
+    if is_json_member_prefix(trimmed) {
         return true;
     }
     let mut depth_brace = 0usize;

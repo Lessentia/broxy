@@ -11,10 +11,12 @@ use super::json_node::JsonNode;
 
 mod frame;
 mod quotes;
+mod records;
 mod scan;
 use frame::damaged_prefix;
 pub use frame::{JsonFrame, json_frame};
 pub use quotes::MultilineQuoteState;
+pub(crate) use records::plan;
 
 /// Fixed, non-leaking replacement emitted in place of an isolated malformed private JSON line.
 pub const OMITTED_MALFORMED_JSON_LINE: &str = "[broxy: omitted malformed private JSON line]";
@@ -37,79 +39,20 @@ pub struct MixedIsolationPlan {
 /// redaction. Returns `None` whenever boundaries are ambiguous or the input is a pure document.
 #[must_use]
 pub fn plan_mixed_isolation(text: &str) -> Option<MixedIsolationPlan> {
-    let mut raw_lines = Vec::new();
-    let mut offset = 0usize;
-    for slice in text.split_inclusive('\n') {
-        let end = offset.checked_add(slice.len())?;
-        let (body, line_ending) = split_line_ending(slice);
-        raw_lines.push((offset..end, body, line_ending));
-        offset = end;
-    }
-    if raw_lines.len() < 2 {
-        return None;
-    }
-
-    let mut segments: Vec<MixedSegment> = Vec::new();
-    let mut omitted_lines = 0usize;
-    let mut has_plain_kept = false;
-    for (range, body, line_ending) in raw_lines {
-        if line_has_json_error(body) {
-            if !is_self_contained_problem_line(body) {
-                return None;
-            }
-            omitted_lines = omitted_lines.checked_add(1)?;
-            segments.push(MixedSegment::Omitted { line_ending });
-        } else {
-            if is_non_json_text_line(body) {
-                has_plain_kept = true;
-            }
-            if let Some(MixedSegment::Kept(prev)) = segments.last_mut()
-                && prev.end == range.start
-            {
-                prev.end = range.end;
-            } else {
-                segments.push(MixedSegment::Kept(range));
-            }
-        }
-    }
-    if omitted_lines == 0 || !has_plain_kept {
-        return None;
-    }
-
-    for (idx, seg) in segments.iter().enumerate() {
-        let MixedSegment::Kept(range) = seg else {
-            continue;
-        };
-        let block = text.get(range.clone())?;
-        if scan::has_unbalanced_pem(block) {
-            return None;
-        }
-        let next_is_omitted = matches!(segments.get(idx + 1), Some(MixedSegment::Omitted { .. }));
-        if next_is_omitted && block_ends_with_open_context(block) {
-            return None;
-        }
-        let prev_is_omitted =
-            idx > 0 && matches!(segments.get(idx - 1), Some(MixedSegment::Omitted { .. }));
-        if prev_is_omitted
-            && let Some(first_non_empty) = block.lines().find(|line| !line.trim().is_empty())
-            && line_starts_with_closing_fragment(first_non_empty)
-        {
-            return None;
-        }
-    }
-    Some(MixedIsolationPlan {
-        segments,
-        omitted_lines,
-    })
+    plan(text, &|_| false)
 }
 
 /// Returns true iff a single line (without line terminator) fails strict JSON checks on its own.
 #[must_use]
 pub fn line_has_json_error(body: &str) -> bool {
-    line_has_json_error_depth(body, 0)
+    line_has_json_error_depth(body, 0, &|_| false)
 }
 
-fn line_has_json_error_depth(body: &str, depth: u8) -> bool {
+pub(super) fn line_has_json_error_depth(
+    body: &str,
+    depth: u8,
+    private_key: &dyn Fn(&str) -> bool,
+) -> bool {
     let mut rest = body;
     while !rest.is_empty() {
         match json_frame(rest, true) {
@@ -125,7 +68,7 @@ fn line_has_json_error_depth(body: &str, depth: u8) -> bool {
                 let Ok(node) = super::guard_json::parse(doc.as_bytes()) else {
                     return true;
                 };
-                if node_has_nested_json_error(&node, depth + 1) {
+                if node_has_nested_json_error(&node, depth + 1, private_key) {
                     return true;
                 }
                 rest = rest.get(span.end..).unwrap_or("");
@@ -135,16 +78,21 @@ fn line_has_json_error_depth(body: &str, depth: u8) -> bool {
     false
 }
 
-fn node_has_nested_json_error(node: &JsonNode, depth: u8) -> bool {
+fn node_has_nested_json_error(
+    node: &JsonNode,
+    depth: u8,
+    private_key: &dyn Fn(&str) -> bool,
+) -> bool {
     match node {
         JsonNode::Array(items) => items
             .iter()
-            .any(|item| node_has_nested_json_error(item, depth)),
-        JsonNode::Object(map) => map
-            .values()
-            .any(|val| node_has_nested_json_error(val, depth)),
+            .any(|item| node_has_nested_json_error(item, depth, private_key)),
+        JsonNode::Object(map) => map.iter().any(|(key, val)| {
+            (super::json_walk::needs_key_scan(key) && private_key(key))
+                || node_has_nested_json_error(val, depth, private_key)
+        }),
         JsonNode::String(text) if text.contains(['{', '[']) => {
-            line_has_json_error_depth(text, depth)
+            line_has_json_error_depth(text, depth, private_key)
         }
         JsonNode::String(_) | JsonNode::Null | JsonNode::Bool(_) | JsonNode::Number(_) => false,
     }
@@ -154,12 +102,15 @@ fn node_has_nested_json_error(node: &JsonNode, depth: u8) -> bool {
 /// JSON containers, balanced delimiters/quotes, and no multi-line opener/closer or PEM markers.
 #[must_use]
 pub fn is_self_contained_problem_line(body: &str) -> bool {
+    line_has_json_error(body) && has_closed_boundaries(body)
+}
+
+pub(super) fn has_closed_boundaries(body: &str) -> bool {
     if body.is_empty()
         || body.contains(['\n', '\r', '\0'])
         || body.contains("-----BEGIN")
         || body.contains("-----END")
         || body.contains("{{ref:")
-        || !line_has_json_error(body)
     {
         return false;
     }
@@ -176,50 +127,47 @@ pub fn is_self_contained_problem_line(body: &str) -> bool {
         let start = search_from + rel;
         let tail = &body[start..];
         let mut items = serde_json::Deserializer::from_str(tail).into_iter::<&RawValue>();
-        match items.next() {
-            Some(Ok(raw)) => {
-                let prefix = &body[..start];
-                if scan::is_json_member_prefix(prefix) {
-                    return false;
-                }
-                let end = start + raw.get().len();
-                if prefix.trim().is_empty() && body[end..].trim() == "," {
-                    return false;
-                }
-                gaps.push(&body[gap_start..start]);
-                saw_container = true;
-                gap_start = end;
-                search_from = end;
-            }
+        let len = match items.next() {
+            Some(Ok(raw)) => raw.get().len(),
             Some(Err(e)) => {
                 let fragment = damaged_prefix(tail, &e);
-                let trimmed = tail.get(1..).unwrap_or("").trim_start();
+                let Some(inner) = tail.get(1..) else {
+                    return false;
+                };
+                let trimmed = inner.trim_start();
                 let looks_json = e.is_eof()
                     || (tail.starts_with('{')
                         && (trimmed.starts_with('"') || fragment.contains(':')))
                     || (tail.starts_with('[') && trimmed.starts_with('{'));
-                if looks_json {
-                    let prefix = &body[..start];
-                    if scan::is_json_member_prefix(prefix) {
-                        return false;
-                    }
-                    let Some(len) = scan::strict_balanced_json_end(tail) else {
-                        return false;
-                    };
-                    let end = start + len;
-                    if prefix.trim().is_empty() && body[end..].trim() == "," {
-                        return false;
-                    }
-                    gaps.push(&body[gap_start..start]);
-                    saw_container = true;
-                    gap_start = end;
-                    search_from = end;
-                } else {
+                if !looks_json {
                     search_from = start + 1;
+                    continue;
                 }
+                let Some(len) = scan::strict_balanced_json_end(tail) else {
+                    return false;
+                };
+                // Delimiter balance alone cannot rule out a source-language
+                // literal started inside a malformed JSON value.
+                let mut quotes = MultilineQuoteState::default();
+                quotes.advance(&tail[..len]);
+                if quotes.is_open() {
+                    return false;
+                }
+                len
             }
             None => break,
+        };
+        let prefix = &body[..start];
+        let end = start + len;
+        if scan::is_json_member_prefix(prefix)
+            || (prefix.trim().is_empty() && body[end..].trim() == ",")
+        {
+            return false;
         }
+        gaps.push(&body[gap_start..start]);
+        saw_container = true;
+        gap_start = end;
+        search_from = end;
     }
     if !saw_container {
         return false;
@@ -246,15 +194,17 @@ pub fn line_starts_with_closing_fragment(line: &str) -> bool {
 #[must_use]
 pub fn is_non_json_text_line(line: &str) -> bool {
     let trimmed = line.trim();
+    if trimmed.starts_with('[') {
+        return records::tagged_text(trimmed);
+    }
     if trimmed.is_empty()
-        || trimmed.starts_with(['{', '[', '}', ']', ','])
+        || trimmed.starts_with(['{', '}', ']', ','])
         || scan::is_json_member_prefix(trimmed)
-        || (trimmed.starts_with('"') && trimmed.contains("\":"))
     {
         return false;
     }
     let candidate = trimmed.strip_suffix(',').map_or(trimmed, str::trim_end);
-    !candidate.is_empty() && !is_only_json_values(candidate)
+    !matches!(candidate, "" | "NaN" | "Infinity" | "-Infinity") && !is_only_json_values(candidate)
 }
 
 fn is_only_json_values(text: &str) -> bool {

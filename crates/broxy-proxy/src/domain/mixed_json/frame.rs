@@ -32,10 +32,9 @@ pub fn json_frame(text: &str, eof: bool) -> Result<JsonFrame, ProxyError> {
             Some(Err(e)) => {
                 let fragment = damaged_prefix(tail, &e);
                 let trimmed = tail.get(1..).unwrap_or("").trim_start();
-                // The first array element says nothing about the roles of later
-                // elements. Inspect to its matching bracket even for a bad scalar.
-                let looks_json =
-                    tail.starts_with('[') || (trimmed.starts_with('"') && fragment.contains(':'));
+                // A broken first key (even a missing colon) or array element
+                // says nothing about private fields later in the same frame.
+                let looks_json = tail.starts_with('[') || trimmed.starts_with('"');
                 resume = start + fragment.len().saturating_sub(1);
                 // An earlier unclosed container already passed the private-field check
                 // through EOF. A nested balanced slice ends in ] or }, never a key.

@@ -14,8 +14,9 @@ use super::{
 };
 use crate::domain::error::ProxyError;
 use crate::domain::mixed_json::{
-    JsonFrame, OMITTED_MALFORMED_JSON_LINE, is_non_json_text_line, is_self_contained_problem_line,
-    json_frame, line_has_json_error, line_starts_with_closing_fragment, split_line_ending,
+    JsonFrame, OMITTED_MALFORMED_JSON_LINE, has_closed_boundaries, is_non_json_text_line,
+    json_frame, line_has_json_error, line_has_json_error_depth, line_starts_with_closing_fragment,
+    split_line_ending,
 };
 
 enum LineOutcome {
@@ -190,7 +191,13 @@ impl StreamRedactor {
                 Ok(())
             }
             LineOutcome::Broken(err) => {
-                if self.quotes.is_open() || !is_self_contained_problem_line(body) {
+                let (engine, policy) = rules;
+                if self.quotes.is_open()
+                    || !has_closed_boundaries(body)
+                    || !line_has_json_error_depth(body, 0, &|key| {
+                        !engine.find_spans(key, policy).is_empty()
+                    })
+                {
                     return Err(err);
                 }
                 // Route the fixed marker through StreamScanner so FIFO line order is preserved.
