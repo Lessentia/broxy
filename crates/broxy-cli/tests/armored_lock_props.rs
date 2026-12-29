@@ -97,7 +97,8 @@ proptest! {
 
         let owner = BroxyConfig::parse_toml(&owner_toml).expect("valid owner");
         let overlay = BroxyConfig::parse_toml(&overlay_toml).expect("valid overlay");
-        let merged = owner.compliance.ru_152fz.tighten(&overlay.compliance.ru_152fz);
+        let mut effective = owner.merge_overlay_tightening(&overlay);
+        let merged = &effective.compliance.ru_152fz;
 
         // 1. Enabled stays locked on.
         prop_assert!(merged.enabled.is_on());
@@ -120,10 +121,10 @@ proptest! {
                 );
             }
         }
-        // 4. Owner-pinned socket can never be redirected to a rogue path.
+        // 4. Owner-pinned socket can neither disappear nor be redirected.
         if owner_has_socket {
             prop_assert!(
-                merged.gate2_socket.is_empty() || merged.gate2_socket == "/run/broxy/owner-gate2.sock",
+                merged.gate2_socket == "/run/broxy/owner-gate2.sock",
                 "rogue gate2 socket accepted by Armored Lock"
             );
             if overlay_injects_socket {
@@ -144,5 +145,11 @@ proptest! {
             prop_assert!(merged.contour_read_only.is_on());
         }
         prop_assert!(merged.contour_max_rows <= owner_rows);
+        prop_assert!(owner.verify_no_downgrade(&effective).is_ok());
+        if owner_has_socket {
+            let ru = &mut effective.compliance.ru_152fz;
+            ru.gate2_socket.clear();
+            prop_assert!(owner.verify_no_downgrade(&effective).is_err());
+        }
     }
 }

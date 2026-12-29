@@ -94,9 +94,10 @@ fn parse_sanitized_host_port(host_port: &str, default_port: u16) -> Option<(Stri
     }
 }
 
-/// Whether `[proxy] upstream` came explicitly from config or fell back to the built-in default.
+/// Effective source of `[proxy] upstream` after policy merging.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UpstreamOrigin {
+    Baseline,
     Explicit,
     ImplicitDefault,
 }
@@ -105,6 +106,7 @@ impl UpstreamOrigin {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::Baseline => "baseline",
             Self::Explicit => "explicit",
             Self::ImplicitDefault => "default",
         }
@@ -142,12 +144,7 @@ impl EvaluatedTarget {
             RouteTargetKind::Primary(origin) => {
                 format!("proxy.upstream={} ({})", self.endpoint, origin.as_str())
             }
-            RouteTargetKind::PrefixRoute(prefix) => {
-                format!("route[prefix={prefix}]={}", self.endpoint)
-            }
-            RouteTargetKind::HostRoute(host) => {
-                format!("route[host={host}]={}", self.endpoint)
-            }
+            RouteTargetKind::PrefixRoute(_) | RouteTargetKind::HostRoute(_) => self.short_label(),
         }
     }
 

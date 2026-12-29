@@ -122,16 +122,14 @@ impl BroxyConfig {
 
         let baseline_ru = &self.compliance.ru_152fz;
         if self.baseline_locks_routing() {
-            merged.proxy.routes = self.proxy.routes.clone();
+            merged.proxy.routes.clone_from(&self.proxy.routes);
+            if self.proxy.has_configured_upstream() {
+                merged.proxy.upstream.clone_from(&self.proxy.upstream);
+                merged.proxy.lock_upstream_from_baseline();
+            }
         }
         if matches!(merged.proxy.session_scope, SessionScope::DefaultLegacy) {
             merged.proxy.session_scope = self.proxy.session_scope.clone();
-        }
-        if self.proxy.has_configured_upstream() {
-            merged.proxy.upstream = self.proxy.upstream.clone();
-            merged.proxy.lock_upstream_from_baseline();
-        } else {
-            merged.proxy.explicit.upstream = overlay.proxy.explicit.upstream;
         }
         if self.proxy.explicit.listen.is_explicit() && !overlay.proxy.explicit.listen.is_explicit()
         {

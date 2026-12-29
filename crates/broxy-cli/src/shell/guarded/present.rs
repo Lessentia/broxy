@@ -1,5 +1,6 @@
 //! Final presentation of captured command output across daemon and local routes.
 
+mod guidance;
 mod without_logzoom;
 use without_logzoom::present_without_logzoom;
 
@@ -48,7 +49,7 @@ fn emit_presented(
     expect: PresentedExpect,
 ) -> Result<(), PresentErr> {
     let IpcResponse::Presented {
-        text,
+        mut text,
         notice,
         omitted_lines,
         log_ref,
@@ -71,6 +72,9 @@ fn emit_presented(
         )
     {
         return Err((Stage::Ipc, FailureReason::IpcError));
+    }
+    if let (ReportMode::Agent, Some(handle)) = (expect.mode, &log_ref) {
+        guidance::prefer_lookup(&mut text, handle, expect.termination);
     }
     let has_ref = log_ref.is_some();
     record_presentation(terminal, omitted_lines, log_ref);

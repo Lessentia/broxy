@@ -10,6 +10,63 @@ use std::{
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 #[test]
+fn agent_digest_points_to_bounded_lookups_without_growing() -> Result {
+    let dir = tempfile::tempdir()?;
+    let daemon = SessionDaemon::spawn(Default::default(), Default::default(), Default::default())?;
+    let _ipc = IpcServer::bind(dir.path().join("s"), daemon.client())?;
+    let raw: String = (0..1000)
+        .map(|i| format!("artifact number {i} is ready for inspection\n"))
+        .collect();
+    std::fs::write(dir.path().join("build.log"), raw)?;
+    let output = Command::new(env!("CARGO_BIN_EXE_broxy"))
+        .env_clear()
+        .env("HOME", dir.path())
+        .env("BROXY_SESSION_ID", "nav_digest")
+        .env("BROXY_AGENT", "1")
+        .env("BROXY_FEEDBACK", "0")
+        .current_dir(dir.path())
+        .args(["run", "--socket", "s", "--", "/bin/cat", "build.log"])
+        .output()?;
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let digest = String::from_utf8(output.stdout)?;
+    let header = digest.lines().next().ok_or("missing digest")?;
+    let (handle, _) = header.split_once(" | lines=").ok_or("missing handle")?;
+    let (_, hint) = header.split_once("% | ").ok_or("missing guidance")?;
+    let legacy = "drill: broxy log slice <ref> <a..b> | grep <ref> <pat> | facts <ref> <key>";
+    assert!(hint.len() <= legacy.len());
+    eprintln!("{} bytes, {} hint bytes: {hint}", digest.len(), hint.len());
+    assert!(hint.contains("broxy log facts <ref> <key>"), "{header}");
+    assert!(hint.contains("grep <ref> <pat> -C 2") && hint.contains("triage <ref>"));
+    assert!(!hint.contains("slice"));
+    for lookup in [
+        &["facts", handle, "997"][..],
+        &["grep", handle, "997", "-C", "2"],
+        &["triage", handle],
+    ] {
+        let out = cli(dir.path(), "nav_digest", lookup)?;
+        assert!(out.status.success() && !out.stdout.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn help_lists_targeted_lookups_before_slices() -> Result {
+    let dir = tempfile::tempdir()?;
+    let help = Command::new(env!("CARGO_BIN_EXE_broxy"))
+        .env_clear()
+        .env("HOME", dir.path())
+        .current_dir(dir.path())
+        .args(["log", "--help"])
+        .output()?;
+    let text = String::from_utf8(help.stdout)?;
+    let (before, _) = text.split_once("broxy log slice").ok_or("missing slice")?;
+    for lookup in ["broxy log facts", "broxy log grep", "broxy log triage"] {
+        assert!(before.contains(lookup), "{text}");
+    }
+    Ok(())
+}
+
+#[test]
 fn old_daemon_only_receives_requests_it_can_decode() -> Result {
     use std::{
         io::{BufRead, BufReader, Write},
