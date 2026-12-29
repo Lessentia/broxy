@@ -35,9 +35,7 @@ fn wrapper_parity_ansi_osc_broken_json_and_jsonl() -> Result<(), Box<dyn Error>>
     // Pure JSONL preserves structural literals and mixed logs keep valid JSON.
     let jsonl = "{\"api_key\": null}\n{\"api_key\": true}\n{\"status\": 503}\n";
     let out = Surface::Local.content(&engine, &policy, &mut vault, jsonl, 1)?;
-    for line in out.lines() {
-        let _: serde_json::Value = serde_json::from_str(line)?;
-    }
+    assert_eq!(out, jsonl);
     let mixed = Surface::Local.content(
         &engine,
         &policy,

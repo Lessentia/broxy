@@ -106,12 +106,12 @@ pub fn build_scenario_json(
             "status": bc_status,
             "count": barcodes.len(),
             "kinds": barcodes.iter().map(|b| format!("{:?}", b.kind)).collect::<Vec<_>>(),
-            "after_mask_count": leaks.barcodes_after,
+            "after_mask_count": gate.map(|_| leaks.barcodes_after),
             "elapsed_ms": ns_to_ms(bc_ns),
         },
         "visual_pii": {
             "faces": vis.faces.len(),
-            "faces_after_mask": leaks.faces_after,
+            "faces_after_mask": gate.map(|_| leaks.faces_after),
             "rf_detr_hits": vis.stamps_sigs_nn.len(),
             "rf_detr_kinds": vis.stamps_sigs_nn.iter().map(|d| format!("{:?}", d.kind)).collect::<Vec<_>>(),
             "residual_hits": vis.residual_graphics.len(),
@@ -267,35 +267,34 @@ pub fn evaluate_post_mask_ocr(verdict: &OcrVerdict, canaries: &[String]) -> (usi
     }
 }
 
+/// The masked pixels can expose objects missed during the initial scan.
+pub(crate) fn post_mask_objects(
+    masked: &RgbImageBuf,
+    count_faces: impl FnOnce(&RgbImageBuf) -> Result<usize>,
+) -> Result<(usize, usize)> {
+    let faces = count_faces(masked)?;
+    let barcodes = match scan_barcodes(masked, &[])? {
+        BarcodeVerdict::Clear(list) => list.len(),
+        BarcodeVerdict::FailClosedCorruptPattern { suspected_boxes } => suspected_boxes.len(),
+    };
+    Ok((faces, barcodes))
+}
+
 pub fn verify_post_mask_leaks(
     doc: &SynthDocument,
     masked: &RgbImageBuf,
     ocr: &mut OnnxOcrEngine,
     vision: &mut OnnxVisionGuard,
-    checks: (bool, bool, bool),
-    gate: Option<&LiveGateOutcome>,
+    gate: &LiveGateOutcome,
 ) -> Result<PostMaskLeaks> {
-    let (check_faces, check_barcodes, check_ocr) = checks;
-    let faces_after = if check_faces {
-        vision.detect_faces(masked, 0.55)?.len()
-    } else {
-        0
-    };
-    let barcodes_after = if check_barcodes {
-        match scan_barcodes(masked, &[])? {
-            BarcodeVerdict::Clear(list) => list.len(),
-            BarcodeVerdict::FailClosedCorruptPattern { suspected_boxes } => suspected_boxes.len(),
-        }
-    } else {
-        0
-    };
-    let wire_canaries = gate.map_or(0, |g| {
-        doc.canaries
-            .iter()
-            .filter(|c| g.wire_text.contains(c.as_str()))
-            .count()
-    });
-    let (masked_ocr_canaries, post_verified) = if !doc.canaries.is_empty() && check_ocr {
+    let (faces_after, barcodes_after) =
+        post_mask_objects(masked, |img| Ok(vision.detect_faces(img, 0.55)?.len()))?;
+    let wire_canaries = doc
+        .canaries
+        .iter()
+        .filter(|c| gate.wire_text.contains(c.as_str()))
+        .count();
+    let (masked_ocr_canaries, post_verified) = if !doc.canaries.is_empty() {
         let open_gate = OcrGateConfig {
             min_median_conf: 0.0,
             min_line_conf: 0.0,

@@ -3,9 +3,9 @@
 use super::integer::Radix;
 use saphyr_parser::ScalarStyle;
 
-pub(super) const CORE: &str = "tag:yaml.org,2002:";
+pub(in crate::domain) const CORE: &str = "tag:yaml.org,2002:";
 
-pub(super) fn resolve(
+pub(in crate::domain) fn resolve(
     text: &str,
     style: ScalarStyle,
     tag: Option<String>,

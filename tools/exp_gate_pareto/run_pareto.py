@@ -59,31 +59,44 @@ NAIVE_PATTERNS = [
 ]
 
 
-def run_stage0_naive(row: dict) -> tuple[list[str], bool]:
+def run_stage0_naive(row: dict) -> tuple[list[tuple[int, int]], bool]:
     if row.get("binary_file"):
         return [], False  # naive baseline cannot detect binary PHI
     raw_text = row["text"]
     # Simulate UTF-8-only decoder choking on windows-1251 wire payloads.
-    if row.get("encoding") == "cp1251":
-        raw_bytes = raw_text.encode("cp1251", errors="ignore")
-        raw_text = raw_bytes.decode("utf-8", errors="ignore")
-    matches: list[str] = []
+    cp1251 = row.get("encoding") == "cp1251"
+    if cp1251:
+        raw_text = raw_text.encode("cp1251").decode("utf-8", errors="surrogateescape")
+
+    def byte_offset(index: int) -> int:
+        prefix = raw_text[:index]
+        if cp1251:
+            # Each input byte represents one character in the decoded fixture.
+            prefix = row["text"][:len(prefix.encode("utf-8", errors="surrogateescape"))]
+        return len(prefix.encode())
+
+    matches: list[tuple[int, int]] = []
     for pat in NAIVE_PATTERNS:
-        matches.extend(m.group(0) for m in pat.finditer(raw_text))
+        matches.extend((byte_offset(m.start()), byte_offset(m.end())) for m in pat.finditer(raw_text))
     return matches, False
 
 
-def span_covered(gold_span: str, findings: list[str]) -> bool:
-    if not gold_span:
+def span_covered(text: str, gold_span: str, findings: list[tuple[int, int]]) -> bool:
+    """Require full UTF-8 byte coverage of every occurrence, including overlaps."""
+    raw, needle = text.encode(), gold_span.encode()
+    pos = raw.find(needle)
+    if not needle or pos < 0:
         return False
-    g_clean = re.sub(r"[\s\u00a0\u200b\u200c\u200d\u2060\ufeff]+", "", gold_span.lower())
-    for f in findings:
-        f_clean = re.sub(r"[\s\u00a0\u200b\u200c\u200d\u2060\ufeff]+", "", f.lower())
-        if not f_clean:
-            continue
-        if f_clean == g_clean or g_clean in f_clean or (len(f_clean) >= 4 and f_clean in g_clean):
-            return True
-    return False
+    mask = bytearray(len(raw))
+    for start, end in findings:
+        if not 0 <= start < end <= len(raw):
+            raise ValueError("out-of-range UTF-8 finding")
+        mask[start:end] = b"\x01" * (end - start)
+    while pos >= 0:
+        if not all(mask[pos:pos + len(needle)]):
+            return False
+        pos = raw.find(needle, pos + 1)
+    return True
 
 
 def escape_tsv(s: str) -> str:
@@ -174,17 +187,17 @@ def main() -> None:
         else:
             stats["stage0"][cat]["total_cases"] += 1
             stats["stage0"][cat]["total_spans"] += len(gold)
-            caught = sum(1 for sp in gold if span_covered(sp, s0_hits))
+            caught = sum(1 for sp in gold if span_covered(r["text"], sp, s0_hits))
             stats["stage0"][cat]["caught_spans"] += caught
             if caught == len(gold):
                 stats["stage0"][cat]["caught_cases"] += 1
 
         # Stage 1 (Gate 1+)
-        g1_texts = [f["matched"] for f in g1["findings"]]
+        g1_hits = [(f["start_byte"], f["end_byte"]) for f in g1["findings"]]
         is_bin_blocked = g1["decision"] == "BLOCK_BINARY"
         if cat == "CLEAN_NEGATIVE":
             stats["stage1"][cat]["total_cases"] += 1
-            if g1_texts or is_bin_blocked:
+            if g1_hits or is_bin_blocked:
                 stats["stage1"][cat]["fp_cases"] += 1
         else:
             stats["stage1"][cat]["total_cases"] += 1
@@ -196,7 +209,7 @@ def main() -> None:
                     missed_spans = list(gold)
             else:
                 for sp in gold:
-                    if not span_covered(sp, g1_texts):
+                    if not span_covered(r["text"], sp, g1_hits):
                         missed_spans.append(sp)
                 caught = len(gold) - len(missed_spans)
             stats["stage1"][cat]["caught_spans"] += caught
@@ -216,19 +229,16 @@ def main() -> None:
         dropped_free_text = bool(g1["free_text_danger"])
         if cat == "CLEAN_NEGATIVE":
             stats["stage2"][cat]["total_cases"] += 1
-            if g1_texts or is_bin_blocked:
+            if g1_hits or is_bin_blocked:
                 stats["stage2"][cat]["fp_cases"] += 1
             if dropped_free_text:
                 stats["stage2"][cat]["dropped_clean"] += 1
         else:
             stats["stage2"][cat]["total_cases"] += 1
             stats["stage2"][cat]["total_spans"] += len(gold)
-            if cat == "BINARY_PHI_RISK":
-                caught = len(gold) if is_bin_blocked else 0
-            elif dropped_free_text:
+            # A whole-text drop extends Stage 1 coverage only for text inputs.
+            if dropped_free_text and cat != "BINARY_PHI_RISK":
                 caught = len(gold)
-            else:
-                caught = sum(1 for sp in gold if span_covered(sp, g1_texts))
             stats["stage2"][cat]["caught_spans"] += caught
             if caught == len(gold):
                 stats["stage2"][cat]["caught_cases"] += 1

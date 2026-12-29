@@ -210,7 +210,7 @@ pub fn run_unit_bins(
         .filter(|b| scope.is_none_or(|s| s.contains(&b.package)))
         .cloned()
         .collect();
-    if selected.is_empty() {
+    if selected.is_empty() && scope.is_some() {
         return Ok(json!({"passed": 0, "binaries": 0, "budget_mode": "gate_cases"}));
     }
     let bin_count = selected.len();
@@ -252,6 +252,26 @@ pub fn run_unit_bins(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unit_bins_require_tests_only_for_the_whole_workspace() -> Result<()> {
+        use crate::domain::cli::{self, Action};
+
+        let Action::Run(opts) = cli::parse(vec!["run".into()])?.action else {
+            return Err("expected run options".into());
+        };
+        let budget = JobBudget::new(Some(1), 1, None)?;
+        let run = |scope| run_unit_bins(&[], &opts, scope, Path::new("."), budget);
+        let scope = BTreeSet::from(["integration-only".to_owned()]);
+        let report = run(Some(&scope))?;
+        assert_eq!(report["binaries"], 0);
+        assert_eq!(report["passed"], 0);
+        let Err(error) = run(None) else {
+            return Err("empty workspace passed".into());
+        };
+        assert_eq!(error.to_string(), "workspace unit tests passed 0");
+        Ok(())
+    }
 
     #[test]
     fn self_parallelizing_burst_runs_alone_without_dropping_other_targets() {
