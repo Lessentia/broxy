@@ -1,6 +1,93 @@
 use super::*;
 
 #[test]
+fn doctor_uses_owner_gate2_and_sovereign_upstream_across_project_overlays() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let sock = root.join("owner.sock");
+    let gate2 = MockGate2Server::spawn(sock.clone(), Gate2Mode::Safe)?;
+    fs::create_dir(root.join("broxy"))?;
+    fs::write(
+        root.join("broxy/broxy.toml"),
+        format!(
+            "[compliance.ru_152fz]\nenabled = true\ngate2_socket = '{}'\n\
+             [proxy]\nupstream = 'http://127.0.0.1:8000'\n",
+            sock.display()
+        ),
+    )?;
+    fs::write(
+        root.join("broxy.toml"),
+        include_str!("../../../../broxy.toml"),
+    )?;
+    fs::write(
+        root.join("other.toml"),
+        "[proxy]\nupstream = 'https://other.example'\n\
+         [[proxy.routes]]\nprefix = '/'\nupstream = 'https://route.example'\n\
+         [compliance.ru_152fz]\nenabled = false\ngate2_socket = '/tmp/other.sock'\n",
+    )?;
+
+    for args in [&["doctor"][..], &["doctor", "--config", "other.toml"]] {
+        let before = gate2.hits();
+        let out = broxy_cmd(root)
+            .env("XDG_RUNTIME_DIR", root)
+            .args(args)
+            .output()?;
+        let stdout = String::from_utf8(out.stdout)?;
+        assert!(out.status.success(), "{stdout}");
+        assert!(stdout.contains("Check gate2_socket: READY"), "{stdout}");
+        assert!(gate2.hits() > before);
+        assert!(stdout.contains("ALLOWED | mode=ru_sovereign"), "{stdout}");
+        assert!(
+            stdout.contains("proxy.upstream=http://127.0.0.1:8000 (baseline)"),
+            "{stdout}"
+        );
+        assert!(
+            !stdout.contains("api.openai.com") && !stdout.contains(".example"),
+            "{stdout}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn doctor_distinguishes_explicit_overlay_from_pinned_and_implicit_defaults() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    fs::create_dir(root.join("broxy"))?;
+    let owner = root.join("broxy/broxy.toml");
+    let sovereign = "[compliance.ru_152fz]\nenabled = true\n";
+    fs::write(&owner, sovereign)?;
+    fs::write(root.join("empty.toml"), "")?;
+    fs::write(
+        root.join("broxy.toml"),
+        "[proxy]\nupstream = 'https://api.openai.com'",
+    )?;
+    fs::write(
+        root.join("local.toml"),
+        "[proxy]\nupstream = 'http://localhost'",
+    )?;
+    let run = |args: &[&str]| -> Result<String, Box<dyn std::error::Error>> {
+        let out = broxy_cmd(root)
+            .env("XDG_RUNTIME_DIR", root)
+            .arg("doctor")
+            .args(args)
+            .output()?;
+        Ok(String::from_utf8(out.stdout)?)
+    };
+    assert!(run(&[])?.contains("https://api.openai.com (explicit)"));
+    assert!(run(&["--config", "empty.toml"])?.contains("https://api.openai.com (default)"));
+    assert!(run(&["--config", "local.toml"])?.contains("http://localhost (explicit)"));
+    fs::write(
+        &owner,
+        format!("{sovereign}[proxy]\nupstream = 'https://api.openai.com'"),
+    )?;
+    let locked = run(&["--config", "local.toml"])?;
+    assert!(locked.contains("https://api.openai.com (baseline)"));
+    assert!(locked.contains("REFUSED") && !locked.contains("implicit default"));
+    Ok(())
+}
+
+#[test]
 fn test2_live_gate2_ready_with_allowed_local_sovereign_upstream_and_masked_proxy_request()
 -> TestResult {
     let tmp = tempfile::tempdir()?;

@@ -6,12 +6,9 @@ mod gate2;
 #[cfg(test)]
 mod tests;
 
-use std::fs;
-use std::path::{Path, PathBuf};
-
 use broxy_proxy::GATE2_PROTOCOL_VERSION;
 
-use super::{io::Terminal, runner};
+use super::io::Terminal;
 use crate::domain::config::{BroxyConfig, FreeTextPolicy};
 
 use egress::{EgressRouteReport, UpstreamOrigin, evaluate_egress_route};
@@ -98,13 +95,9 @@ fn sanitize_invalid_config_value(err: &str) -> &'static str {
 
 /// Evaluates and prints RU-152FZ contour status plus BOTH independent `gate2_socket` and
 /// `egress_route` checks without short-circuiting either diagnostic.
-pub fn report(
-    terminal: &mut dyn Terminal,
-    cfg: &BroxyConfig,
-    cli_config: Option<&Path>,
-) -> RuDoctorVerdict {
+pub fn report(terminal: &mut dyn Terminal, cfg: &BroxyConfig) -> RuDoctorVerdict {
     let ru = &cfg.compliance.ru_152fz;
-    let origin = detect_upstream_origin(cfg, cli_config);
+    let origin = detect_upstream_origin(cfg);
     let egress_report = evaluate_egress_route(cfg, origin);
     if !ru.enabled.is_on() {
         terminal.out_line(format_args!(
@@ -214,43 +207,12 @@ fn emit_egress_report(terminal: &mut dyn Terminal, report: &EgressRouteReport) {
     }
 }
 
-fn detect_upstream_origin(cfg: &BroxyConfig, cli_config: Option<&Path>) -> UpstreamOrigin {
-    if cfg.proxy.has_configured_upstream() {
-        return UpstreamOrigin::Explicit;
+fn detect_upstream_origin(cfg: &BroxyConfig) -> UpstreamOrigin {
+    if cfg.proxy.is_upstream_locked_by_baseline() {
+        UpstreamOrigin::Baseline
+    } else if cfg.proxy.has_configured_upstream() {
+        UpstreamOrigin::Explicit
+    } else {
+        UpstreamOrigin::ImplicitDefault
     }
-    match effective_proxy_config_path(cli_config)
-        .and_then(|path| toml_has_explicit_proxy_upstream(&path))
-    {
-        Some(true) => UpstreamOrigin::Explicit,
-        Some(false) | None => UpstreamOrigin::ImplicitDefault,
-    }
-}
-
-fn effective_proxy_config_path(cli_config: Option<&Path>) -> Option<PathBuf> {
-    if let Some(path) = cli_config {
-        return Some(path.to_path_buf());
-    }
-    let local = Path::new("broxy.toml");
-    if local.exists() {
-        return Some(local.to_path_buf());
-    }
-    let system = Path::new("/etc/broxy/broxy.toml");
-    if system.exists() {
-        return Some(system.to_path_buf());
-    }
-    if let Some(policy_env) = std::env::var_os("BROXY_POLICY_PATH").filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(policy_env));
-    }
-    runner::user_config_policy_path().filter(|path| path.exists())
-}
-
-fn toml_has_explicit_proxy_upstream(path: &Path) -> Option<bool> {
-    let text = fs::read_to_string(path).ok()?;
-    let value: toml::Value = toml::from_str(&text).ok()?;
-    let present = value
-        .get("proxy")
-        .and_then(toml::Value::as_table)
-        .and_then(|proxy| proxy.get("upstream"))
-        .is_some();
-    Some(present)
 }

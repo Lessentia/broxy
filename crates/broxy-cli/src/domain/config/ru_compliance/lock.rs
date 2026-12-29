@@ -17,18 +17,6 @@ impl Ru152FzConfig {
         } else {
             overlay.free_text
         };
-        let gate2_socket = if self.enabled.is_on() {
-            if overlay.gate2_socket.is_empty()
-                && overlay.free_text == FreeTextPolicy::StrictDrop
-                && !self.gate2_socket.is_empty()
-            {
-                String::new()
-            } else {
-                self.gate2_socket.clone()
-            }
-        } else {
-            overlay.gate2_socket.clone()
-        };
         let visual_socket = if self.enabled.is_on() {
             self.visual_socket.clone()
         } else {
@@ -65,7 +53,12 @@ impl Ru152FzConfig {
                 self.acknowledge_free_text_leak_liability
                     .or_tighter(overlay.acknowledge_free_text_leak_liability)
             },
-            gate2_socket,
+            // FreeTextPolicy is the fallback without Gate 2. Its default cannot unpin the verifier.
+            gate2_socket: if self.enabled.is_on() {
+                self.gate2_socket.clone()
+            } else {
+                overlay.gate2_socket.clone()
+            },
             visual_socket,
             visual_timeout_ms,
             wire_micro_tokens: self.wire_micro_tokens.or_tighter(overlay.wire_micro_tokens),
@@ -96,17 +89,14 @@ impl Ru152FzConfig {
         }
         if self.free_text == FreeTextPolicy::StrictDrop
             && self.gate2_socket.is_empty()
-            && (candidate.free_text != FreeTextPolicy::StrictDrop
-                || !candidate.gate2_socket.is_empty())
+            && candidate.free_text != FreeTextPolicy::StrictDrop
         {
             return Err(ConfigError::ArmoredLock(
                 "compliance.ru_152fz effective free-text policy is locked to `strict_drop`".into(),
             ));
         }
-        if !self.gate2_socket.is_empty()
-            && !candidate.gate2_socket.is_empty()
-            && candidate.gate2_socket != self.gate2_socket
-        {
+        // The owner pins the verifier, including the choice to run without one.
+        if candidate.gate2_socket != self.gate2_socket {
             return Err(ConfigError::ArmoredLock(
                 "compliance.ru_152fz.gate2_socket is owner-pinned".into(),
             ));
