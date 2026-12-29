@@ -55,14 +55,27 @@ impl HashVerdict {
 #[must_use]
 pub fn compare_bytes(a: &[u8], b: &[u8]) -> EqVerdict {
     let min_len = a.len().min(b.len());
-    for (idx, (&ba, &bb)) in a.iter().zip(b).enumerate() {
+    // Skip only complete equal blocks. Scan the first unequal block or tail
+    // byte by byte so a length difference never hides an earlier changed bit.
+    let (mut left, mut right) = (a, b);
+    while let (Some((a_block, a_tail)), Some((b_block, b_tail))) = (
+        left.split_first_chunk::<16>(),
+        right.split_first_chunk::<16>(),
+    ) {
+        if a_block != b_block {
+            break;
+        }
+        left = a_tail;
+        right = b_tail;
+    }
+    for (idx, (&ba, &bb)) in left.iter().zip(right).enumerate() {
         if ba != bb {
             let xor = ba ^ bb;
             let bit_in_byte = xor.leading_zeros();
             return EqVerdict::Different {
                 len_a: a.len(),
                 len_b: b.len(),
-                first_diff_byte: idx,
+                first_diff_byte: a.len() - left.len() + idx,
                 first_diff_bit: bit_in_byte,
                 byte_a: Some(ba),
                 byte_b: Some(bb),
