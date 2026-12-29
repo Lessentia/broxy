@@ -38,6 +38,12 @@ fn write_target(node: Node<'_>) -> Option<Node<'_>> {
         }
         return node.child_by_field_name("name");
     }
+    if !matches!(
+        node.kind(),
+        "postfix_expression" | "unary_expression" | "binary_expression"
+    ) {
+        return None;
+    }
     let op = node.child_by_field_name("operator")?.kind();
     if matches!(node.kind(), "postfix_expression" | "unary_expression") && matches!(op, "++" | "--")
     {
@@ -78,6 +84,10 @@ fn arithmetic_assignment(node: Node<'_>) -> bool {
 }
 
 fn collect_modified_vars(node: Node<'_>, src: &str, names: &mut BTreeSet<String>) {
+    // All write targets are child nodes. A leaf has neither a target nor a subtree.
+    if node.child_count() == 0 {
+        return;
+    }
     if matches!(
         node.kind(),
         "subshell" | "command_substitution" | "process_substitution"
