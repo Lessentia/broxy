@@ -28,7 +28,6 @@ fn digit_substitutions_in_every_passport_position() {
             hits += usize::from(exact("📄 Пасп. РФ: ", &value, PassportRf));
         }
     }
-    eprintln!("passport substitutions {hits}/{total}");
     assert_eq!(hits, total);
 }
 
@@ -72,11 +71,6 @@ fn anchored_passport_shapes_and_labels() {
         .iter()
         .filter(|(label, value)| !exact(label, value, PassportRf))
         .collect();
-    eprintln!(
-        "passport shapes {}/{}",
-        inputs.len() - missed.len(),
-        inputs.len()
-    );
     assert!(missed.is_empty(), "{missed:?}");
 }
 
@@ -98,7 +92,6 @@ fn exact_width_insurance_numbers() {
         .iter()
         .filter(|(label, value, kind)| !exact(label, value, *kind))
         .collect();
-    eprintln!("insurance {}/{}", inputs.len() - missed.len(), inputs.len());
     assert!(missed.is_empty(), "{missed:?}");
 }
 
@@ -174,11 +167,6 @@ fn clean_business_and_technical_pairs() {
             }
         }
     }
-    eprintln!(
-        "clean pairs FP {}/{}",
-        false_hits.len(),
-        labels.len() * values.len()
-    );
     assert!(false_hits.is_empty(), "{false_hits:?}");
 }
 
@@ -235,7 +223,6 @@ fn clean_near_misses_and_boundaries() {
         .iter()
         .filter(|text| !scan_ru_pii(text).is_empty())
         .collect();
-    eprintln!("clean boundaries FP {}/{}", fp.len(), inputs.len());
     assert!(fp.is_empty(), "{fp:?}");
 }
 

@@ -1,6 +1,6 @@
 //! A number in an explicitly named field is sensitive even when a digit is mistyped.
 //! Never infer a valid checksum or a legal identity from this fallback.
-use crate::domain::detectors::context::{is_left_boundary, is_right_boundary};
+use crate::domain::detectors::context::{is_document_end, is_left_boundary, is_right_boundary};
 use crate::domain::types::{DetectedRuSpan, DetectionBasis, RuEntityKind};
 use RuEntityKind::*;
 use regex::Regex;
@@ -15,7 +15,7 @@ const RULES: &[(RuEntityKind, &str, &str)] = &[
     (
         PassportRf,
         r"паспорт\w*|пасп\b\.?(?:\s+рф)?|документ\w*|загранпаспорт\w*|загранпасп\b\.?",
-        r"[0-9]{2}[^\w\n\r]{0,2}[0-9]{2}[^\w\n\r]{1,3}[0-9]{6}",
+        r"[0-9]{2}[ \t\u00a0\u202f\-–—~]{0,2}[0-9]{2}[^\w\n\r]{1,3}[0-9]{6}",
     ),
     (
         IdentityDocument,
@@ -182,13 +182,16 @@ pub(super) fn scan(text: &str, out: &mut Vec<DetectedRuSpan>) {
             let Some(value) = fields.name("value") else {
                 continue;
             };
+            if *kind == PassportRf && !is_document_end(text, value.end()) {
+                continue;
+            }
             // Do not mask a standalone four-digit series or six-digit number
             // when the governing label explicitly names a technical passport.
             if *kind == PassportRf
                 && matches!(value.as_str().len(), 4 | 6)
-                && fields
-                    .get(0)
-                    .is_some_and(|m| super::confusable::names_product(text, m.start()))
+                && fields.get(0).is_some_and(|m| {
+                    super::confusable::names_product(text, m.start(), value.start())
+                })
             {
                 continue;
             }

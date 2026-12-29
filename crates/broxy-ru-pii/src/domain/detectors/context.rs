@@ -101,6 +101,18 @@ pub fn is_right_boundary(text: &str, pos: usize) -> bool {
         .is_some_and(|ch| !ch.is_alphanumeric() && ch != '_')
 }
 
+/// A numeric code can continue across punctuation even at a word boundary.
+pub(super) fn is_document_end(text: &str, end: usize) -> bool {
+    let Some(tail) = text.get(end..) else {
+        return false;
+    };
+    let mut chars = tail.chars();
+    if matches!(chars.next(), Some('.' | '/' | '-' | ':')) {
+        return !chars.next().is_some_and(|ch| ch.is_ascii_digit());
+    }
+    is_right_boundary(text, end)
+}
+
 /// Scans `text` for context-verified RF passport numbers, department codes, and RF phones.
 pub fn scan_context_detectors(text: &str, out: &mut Vec<DetectedRuSpan>) {
     scan_rf_phones(text, out);
@@ -202,7 +214,7 @@ fn scan_passports(text: &str, out: &mut Vec<DetectedRuSpan>) {
         if bytes.get(idx).is_some_and(u8::is_ascii_digit)
             && is_left_boundary(text, idx)
             && let Some(end) = match_passport_digits(text, idx)
-            && is_right_boundary(text, end)
+            && is_document_end(text, end)
         {
             let region_nonzero = bytes.get(idx) != Some(&b'0') || bytes.get(idx + 1) != Some(&b'0');
             if region_nonzero {

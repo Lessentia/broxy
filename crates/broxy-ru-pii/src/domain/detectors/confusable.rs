@@ -12,7 +12,9 @@ use self::anchors::{
     CarryAnchors, LineAnchors, analyze_line, has_birth_anchor, has_oms_anchor, has_passport_anchor,
     has_snils_anchor,
 };
-use crate::domain::detectors::context::{fold_lower_ru, is_left_boundary, is_right_boundary};
+use crate::domain::detectors::context::{
+    fold_lower_ru, is_document_end, is_left_boundary, is_right_boundary,
+};
 use crate::domain::types::{DetectedRuSpan, DetectionBasis, RuEntityKind};
 
 const MAX_CONFUSABLE_SUBS: usize = 2;
@@ -75,6 +77,7 @@ fn scan_line(
             push_span(out, idx, end, RuEntityKind::Snils);
         }
         if let Some(end) = match_confusable_passport(text, idx)
+            && is_document_end(text, end)
             && has_passport_anchor(text, line_end, local_idx, end, line_anchors, carry)
         {
             push_span(out, idx, end, RuEntityKind::PassportRf);

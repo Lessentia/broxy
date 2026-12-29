@@ -1,7 +1,7 @@
 //! Additional OCR and keyboard errors require an adjacent, explicit document field.
 
 use super::{MAX_CONFUSABLE_SUBS, anchors, classify_digit, push_span};
-use crate::domain::detectors::context::{is_left_boundary, next_char_index};
+use crate::domain::detectors::context::{is_document_end, is_left_boundary, next_char_index};
 use crate::domain::types::{DetectedRuSpan, RuEntityKind};
 use regex::{Captures, Regex};
 use std::sync::LazyLock;
@@ -12,13 +12,14 @@ static FIELDS: LazyLock<Result<Regex, regex::Error>> = LazyLock::new(|| {
     let slot = r"[0-9а-яёa-z|]";
     let gap = r"[\x20\t\u00a0\u202f,:№–—-]{1,8}(?:\r?\n[\x20\t]{0,4})?";
     let sep = r"[\x20\t\u00a0\u202f./,:\-–—]";
+    let series_sep = r"[\x20\t\u00a0\u202f\-–—]";
     Regex::new(&format!(
         r"(?ix)\b(?:
             (?:п[аa][сc]?п[оo0][рp][тt]т?(?:а|у|ом|е)?|п[аa][сc]п\b\.?|passport
               |паспортные\x20данные)
             {gap}(?:гражданина{gap})?(?:рф{gap})?(?:(?:сери[яию]|сер\.|номер){gap})?
             (?P<passport>
-                (?P<series>{slot}{{2}}{sep}{{0,2}}{slot}{{2}}|{slot}{{3}})
+                (?P<series>{slot}{{2}}{series_sep}{{0,2}}{slot}{{2}}|{slot}{{3}})
                 (?:{sep}{{0,5}}(?:№|n[оo°.]?|ном[её]р|ном\.?|н\.){sep}{{0,4}}|{sep}{{1,5}})
                 (?P<number>{slot}{{5,7}})
                 |{slot}{{10}}
@@ -108,13 +109,7 @@ fn valid_digits(series: &str, number: &str) -> bool {
 }
 
 fn ends_field(tail: &str) -> bool {
-    let mut chars = tail.chars();
-    match chars.next() {
-        Some('|') => false,
-        Some('.' | '/' | '-') => !chars.next().is_some_and(|ch| ch.is_ascii_digit()),
-        Some(ch) => ch != '_' && !ch.is_alphanumeric(),
-        None => true,
-    }
+    !tail.starts_with('|') && is_document_end(tail, 0)
 }
 
 #[cfg(test)]
@@ -141,7 +136,7 @@ mod tests {
         for tail in ["", ".", ", выдан", "»", " — копия"] {
             assert!(ends_field(tail));
         }
-        for tail in ["|", "_id", ".21", "-2", "/1", "ё", "４"] {
+        for tail in ["|", "_id", ".21", "-2", "/1", ":12", "ё", "４"] {
             assert!(!ends_field(tail));
         }
     }
