@@ -1,15 +1,47 @@
+use super::identifier::{is_camel_case_words, is_code_identifier};
+
+/// Credential recognition runs first. Keep provider prefixes and encoding
+/// punctuation out of both fallback grammars even on incomplete values.
+pub(super) fn is_public_name(token: &str) -> bool {
+    const RESERVED: &[&str] = &[
+        "AKIA",
+        "ASIA",
+        "eyJ",
+        "ghp_",
+        "github_pat_",
+        "sk-",
+        "sk_live_",
+        "sk_test_",
+        "xoxb-",
+    ];
+    if token.contains(['+', '/', '='])
+        || token
+            .split('.')
+            .any(|part| RESERVED.iter().any(|prefix| part.starts_with(prefix)))
+    {
+        return false;
+    }
+    // A lowercase extension must not turn a rejected qualified symbol back
+    // into independent underscore-delimited filename fragments.
+    if !token.contains('-')
+        && (token.contains('.') || token.bytes().any(|b| b.is_ascii_uppercase()))
+    {
+        return is_code_identifier(token);
+    }
+    is_metadata_slug(token)
+}
+
 /// A sequence of words, dates or version components is evidence of metadata.
 /// An opaque component or encoding punctuation removes that evidence.
-pub(super) fn is_metadata_slug(token: &str) -> bool {
-    let separators = ['/', '-', '_', '.'];
+fn is_metadata_slug(token: &str) -> bool {
+    let separators = ['-', '_', '.'];
     let filename = token.ends_with("-LICENSE")
         || token.rsplit_once('.').is_some_and(|(_, ext)| {
             (2..=8).contains(&ext.len()) && ext.bytes().all(|b| b.is_ascii_lowercase())
         });
-    let dotted = token.contains('.') && !token.contains(['/', '-', '_']);
     token.contains(separators)
         && token.split(separators).all(|part| {
-            if (dotted || filename) && is_camel_case_words(part) {
+            if filename && is_camel_case_words(part) {
                 return true;
             }
             if part.len() >= 24 {
@@ -19,10 +51,7 @@ pub(super) fn is_metadata_slug(token: &str) -> bool {
             if letters.bytes().all(|b| b.is_ascii_lowercase()) {
                 return true;
             }
-            if filename
-                && !letters.is_empty()
-                && (letters.bytes().all(|b| b.is_ascii_uppercase()) || is_camel_case_words(part))
-            {
+            if filename && letters.bytes().all(|b| b.is_ascii_uppercase()) {
                 return true;
             }
             // Platform/standard identifiers such as mips64el, s390x and w3c contain
@@ -41,35 +70,4 @@ pub(super) fn is_metadata_slug(token: &str) -> bool {
                 && (1..=3).contains(&suffix.len())
                 && suffix.bytes().all(|b| b.is_ascii_lowercase())
         })
-}
-
-/// Pure ASCII-letter camelCase or PascalCase identifier words (e.g. `reportDetailByPeriod`),
-/// rejecting digits, uppercase runs, and dense alternating case used by random tokens.
-pub(super) fn is_camel_case_words(part: &str) -> bool {
-    let bytes = part.as_bytes();
-    if bytes.len() < 4 || !bytes.iter().all(u8::is_ascii_alphabetic) {
-        return false;
-    }
-    let mut upper_count = 0usize;
-    let mut prev_upper = false;
-    let mut current_word_len = 0usize;
-    let mut min_word_len = usize::MAX;
-    for &b in bytes {
-        if b.is_ascii_uppercase() {
-            if prev_upper {
-                return false;
-            }
-            if current_word_len > 0 {
-                min_word_len = min_word_len.min(current_word_len);
-            }
-            upper_count += 1;
-            prev_upper = true;
-            current_word_len = 1;
-        } else {
-            prev_upper = false;
-            current_word_len += 1;
-        }
-    }
-    min_word_len = min_word_len.min(current_word_len);
-    !prev_upper && upper_count > 0 && min_word_len >= 2 && upper_count * 3 <= bytes.len()
 }
