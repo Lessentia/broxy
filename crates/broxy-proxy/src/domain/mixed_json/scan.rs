@@ -2,15 +2,6 @@
 
 use super::JsonFrame;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum GapState {
-    Normal,
-    Quoted(u8),
-    TripleDouble,
-    TripleSingle,
-    InRawRust(usize),
-}
-
 pub(super) struct BalancedFrame {
     pub(super) end: usize,
     // A bracket inside a string can start a different candidate extending
@@ -65,91 +56,6 @@ pub(super) fn strict_balanced_json_end(tail: &str) -> Option<BalancedFrame> {
         }
     }
     None
-}
-
-/// Checks that outer non-JSON gaps on a single line have balanced quotes, raw strings, and brackets.
-pub(super) fn outer_gaps_balanced(gaps: &[&str]) -> bool {
-    let mut state = GapState::Normal;
-    let mut brackets: Vec<u8> = Vec::new();
-    for gap in gaps {
-        if !advance_gap_state(gap, &mut state, &mut brackets) {
-            return false;
-        }
-    }
-    state == GapState::Normal && brackets.is_empty()
-}
-
-fn advance_gap_state(gap: &str, state: &mut GapState, brackets: &mut Vec<u8>) -> bool {
-    let bytes = gap.as_bytes();
-    let mut i = 0;
-    while let Some(&b) = bytes.get(i) {
-        match *state {
-            GapState::Normal => {
-                if bytes.get(i..i + 3) == Some(b"\"\"\"") {
-                    *state = GapState::TripleDouble;
-                    i += 3;
-                    continue;
-                }
-                if bytes.get(i..i + 3) == Some(b"'''") {
-                    *state = GapState::TripleSingle;
-                    i += 3;
-                    continue;
-                }
-                if let Some((hashes, next_i)) = rust_raw_string_opener(bytes, i) {
-                    *state = GapState::InRawRust(hashes);
-                    i = next_i;
-                    continue;
-                }
-                match b {
-                    b'"' | b'`' => *state = GapState::Quoted(b),
-                    b'\'' if is_single_quote_opener(bytes, i) => *state = GapState::Quoted(b),
-                    b'{' => brackets.push(b'}'),
-                    b'[' => brackets.push(b']'),
-                    b'}' | b']' if brackets.pop() != Some(b) => return false,
-                    _ => {}
-                }
-                i += 1;
-            }
-            GapState::Quoted(delimiter) => {
-                if b == b'\\' {
-                    i = i.saturating_add(2);
-                } else if b == delimiter {
-                    *state = GapState::Normal;
-                    i += 1;
-                } else {
-                    i += 1;
-                }
-            }
-            GapState::TripleDouble | GapState::TripleSingle => {
-                let close = if *state == GapState::TripleDouble {
-                    b"\"\"\""
-                } else {
-                    b"'''"
-                };
-                if b == b'\\' {
-                    i = i.saturating_add(2);
-                } else if bytes.get(i..i + 3) == Some(close) {
-                    *state = GapState::Normal;
-                    i += 3;
-                } else {
-                    i += 1;
-                }
-            }
-            GapState::InRawRust(hashes) => {
-                if b == b'"'
-                    && bytes
-                        .get(i + 1..i + 1 + hashes)
-                        .is_some_and(|s| s.iter().all(|&c| c == b'#'))
-                {
-                    *state = GapState::Normal;
-                    i += 1 + hashes;
-                } else {
-                    i += 1;
-                }
-            }
-        }
-    }
-    true
 }
 
 pub(super) fn rust_raw_string_opener(bytes: &[u8], at: usize) -> Option<(usize, usize)> {

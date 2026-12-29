@@ -259,3 +259,57 @@ fn nested_damage_does_not_hide_complete_documents_or_later_private_fields() {
         );
     }
 }
+
+#[test]
+fn escaped_triple_quotes_and_container_literal_closers_fail_closed() -> Result<(), ProxyError> {
+    let engine = ScannerEngine::new()?;
+    let policy = ScanPolicy::default();
+    let mut vault = Vault::with_salt(VaultConfig::default(), SessionSalt::from_bytes([46; 32]));
+    let bad = r#"{"token": NaN}"#;
+    let cases = [
+        format!("log\nx = '''hello\\'''\n{bad}\n{CANARY}\n'''\n"),
+        format!("log\nx = \"\"\"hello\\\"\"\"\n{bad}\n{CANARY}\n\"\"\"\n"),
+        format!("log\nd = {{\"token\": NaN, \"b\": '''hello\\'''}}\n{CANARY}\n'''}}\n"),
+        format!(
+            "log\nx = '''a{{\"token\": NaN, \"b\": \"''' + \"\"\"x\"y\"}} \"\"\" ; y = '''\n{CANARY}\n'''\n"
+        ),
+        format!(
+            "log\nx = 'a{{\"token\": NaN, \"b\": \"' + \"\"\"x\"y\"}} \"\"\" ; y = '''\n{CANARY}\n'''\n"
+        ),
+        format!("log\nx = `a{{\"token\": NaN, \"b\": \"` /* \" }}*/ ; y = `\n{CANARY}\n`\n"),
+        format!(
+            "log\nlet x = r#\"a{{\"token\": NaN, \"b\": \"x\"\"# /* \" }}*/; let y = r#\"#\n{CANARY}\n\"#;\n"
+        ),
+        format!(
+            "log\nx = \"\"\"a{{\"token\": NaN, \"b\": \"x\"\"\"\"}} ; y = \"\"\"\n{CANARY}\n\"\"\"\n"
+        ),
+        format!("log\nx = '''a{{\"b\": \"'''\"}} {bad} ; y = '''\n{CANARY}\n'''\n"),
+    ];
+    for (idx, input) in cases.iter().enumerate() {
+        assert!(
+            Surface::Local
+                .redact_mixed_transcript(&engine, &policy, &mut vault, input, 1)
+                .is_err(),
+            "local case {idx}"
+        );
+        for width in [1, 7, input.len()] {
+            assert!(
+                render(input, width, JsonRecovery::IsolateMixedLines).is_err(),
+                "stream case {idx} width {width}"
+            );
+        }
+    }
+    let closed = format!("log\nx = '''hello\\\\'''\n{bad}\n");
+    let expected = format!("log\nx = '''hello\\\\'''\n{NOTICE}\n");
+    assert_eq!(
+        Surface::Local
+            .redact_mixed_transcript(&engine, &policy, &mut vault, &closed, 1)?
+            .text,
+        expected
+    );
+    assert_eq!(
+        render(&closed, 3, JsonRecovery::IsolateMixedLines)?,
+        expected
+    );
+    Ok(())
+}

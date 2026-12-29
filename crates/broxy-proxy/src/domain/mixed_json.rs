@@ -115,7 +115,7 @@ pub(super) fn has_closed_boundaries(body: &str) -> bool {
         return false;
     }
 
-    let mut gaps: Vec<&str> = Vec::new();
+    let mut tracker = quotes::GapTracker::default();
     let mut gap_start = 0usize;
     let mut search_from = 0usize;
     let mut saw_container = false;
@@ -164,16 +164,21 @@ pub(super) fn has_closed_boundaries(body: &str) -> bool {
         {
             return false;
         }
-        gaps.push(&body[gap_start..start]);
+        let (Some(gap), Some(container)) = (body.get(gap_start..start), body.get(start..end))
+        else {
+            return false;
+        };
+        if !tracker.advance_gap(gap) || tracker.container_may_close_literal(container) {
+            return false;
+        }
         saw_container = true;
         gap_start = end;
         search_from = end;
     }
-    if !saw_container {
+    let Some(trailing_gap) = body.get(gap_start..) else {
         return false;
-    }
-    gaps.push(&body[gap_start..]);
-    scan::outer_gaps_balanced(&gaps)
+    };
+    saw_container && tracker.advance_gap(trailing_gap) && tracker.is_balanced()
 }
 
 /// Returns true when a kept block leaves a JSON container or multi-line string open at its end.

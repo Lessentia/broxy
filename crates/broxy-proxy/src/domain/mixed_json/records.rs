@@ -112,7 +112,7 @@ fn truncated_object(body: &str) -> bool {
         return false;
     };
     let (prefix, object) = body.split_at(start);
-    if !scan::outer_gaps_balanced(&[prefix]) || prefix.contains(['"', '\'', '`']) {
+    if !super::quotes::GapTracker::is_balanced_gap(prefix) || prefix.contains(['"', '\'', '`']) {
         return false;
     }
     let mut probe = object.trim_end().to_owned();
