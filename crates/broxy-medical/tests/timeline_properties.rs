@@ -89,3 +89,9 @@ fn leap_year_validation_enforced() {
     assert!(ClinicalDate::new(1900, 2, 29).is_err());
     assert!(ClinicalDate::new(2000, 2, 29).is_ok());
 }
+
+#[path = "timeline_properties/boundaries.rs"]
+mod boundaries;
+
+#[path = "timeline_properties/reference.rs"]
+mod reference;

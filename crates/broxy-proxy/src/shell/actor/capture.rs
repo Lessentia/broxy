@@ -41,6 +41,14 @@ pub(super) struct FinalizeTranscript {
 }
 
 impl ActorState {
+    // Capture sessions own their deadlines. Renewals replace the timestamp in place.
+    pub(super) fn next_capture_expiry_ms(&self) -> u64 {
+        self.captures
+            .values()
+            .map(|session| session.expires_at_ms)
+            .fold(u64::MAX, u64::min)
+    }
+
     pub(super) fn evict_expired_captures(&mut self, now: u64) {
         self.captures
             .retain(|_, session| session.expires_at_ms > now);

@@ -3,7 +3,7 @@
 //! - Tracks exact `(dev, ino)` so cleanup never removes another instance's socket.
 //! - Multiplexes `UnixListener` + a private `UnixStream::pair()` shutdown pipe via `libc::poll`,
 //!   so shutdown wakes immediately even if the public socket path was unlinked or rebound.
-//! - Enforces a strict lock-free active-worker cap (`MAX_IPC_WORKERS`) plus per-client byte and
+//! - Reuses a lock-free worker pool capped at `MAX_IPC_WORKERS` plus per-client byte and
 //!   timeout bounds so hostile or stalled clients cannot exhaust threads or hang shutdown.
 
 use std::fs;
@@ -13,7 +13,7 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -32,12 +32,14 @@ const BUSY_REPLY_TIMEOUT: Duration = Duration::from_millis(50);
 const MAX_IPC_WORKERS: usize = 32;
 
 mod client;
+mod pool;
 mod wire;
 pub use client::{
     SessionBinding, contour_key_path_for_socket, mint_contour_token, probe, read_contour_key_file,
     send_check_token_request, send_contour_rpc, send_ipc_capabilities, send_ipc_command_ingest,
     send_ipc_request, send_scoped_ipc_request, write_contour_key_file,
 };
+use pool::WorkerPool;
 use wire::{handle_ipc_connection, write_ipc_response};
 
 /// Background Unix Domain Socket IPC listener exposing RAM session operations to `broxy-cli`.
@@ -76,11 +78,10 @@ impl IpcServer {
 
         let stop = Arc::new(AtomicBool::new(false));
         let stop_flag = Arc::clone(&stop);
-        let active_workers = Arc::new(AtomicUsize::new(0));
 
         let join = thread::Builder::new()
             .name("broxy-ipc-listener".to_string())
-            .spawn(move || accept_loop(listener, wake_rx, session, stop_flag, active_workers))
+            .spawn(move || accept_loop(listener, wake_rx, session, stop_flag))
             .map_err(|err| ProxyError::Io(err.to_string()))?;
 
         Ok(Self {
@@ -195,102 +196,48 @@ fn wait_for_listener_or_wake(listener_fd: i32, wake_fd: i32) -> PollOutcome {
     PollOutcome::Retry
 }
 
-struct WorkerSlotGuard {
-    counter: Arc<AtomicUsize>,
-}
-
-impl WorkerSlotGuard {
-    fn try_acquire(counter: &Arc<AtomicUsize>, limit: usize) -> Option<Self> {
-        let mut current = counter.load(Ordering::Acquire);
-        loop {
-            if current >= limit {
-                return None;
-            }
-            match counter.compare_exchange_weak(
-                current,
-                current + 1,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => {
-                    return Some(Self {
-                        counter: Arc::clone(counter),
-                    });
-                }
-                Err(observed) => current = observed,
-            }
-        }
-    }
-}
-
-impl Drop for WorkerSlotGuard {
-    fn drop(&mut self) {
-        self.counter.fetch_sub(1, Ordering::AcqRel);
-    }
-}
-
 fn accept_loop(
     listener: UnixListener,
     wake_rx: UnixStream,
     session: SessionClient,
     stop: Arc<AtomicBool>,
-    active_workers: Arc<AtomicUsize>,
 ) {
     let listener_fd = listener.as_raw_fd();
     let wake_fd = wake_rx.as_raw_fd();
+    let mut pool = WorkerPool::new();
 
-    while !stop.load(Ordering::Relaxed) {
+    while !stop.load(Ordering::Acquire) {
         match wait_for_listener_or_wake(listener_fd, wake_fd) {
             PollOutcome::WakeShutdown => break,
             PollOutcome::Retry => continue,
             PollOutcome::AcceptReady => {
-                drain_pending_accepts(&listener, &session, &stop, &active_workers);
+                drain_pending_accepts(&listener, &session, &stop, &mut pool);
             }
         }
     }
+    // Dropping `pool` closes every worker's channel without joining stalled clients.
 }
 
 fn drain_pending_accepts(
     listener: &UnixListener,
     session: &SessionClient,
     stop: &Arc<AtomicBool>,
-    active_workers: &Arc<AtomicUsize>,
+    pool: &mut WorkerPool,
 ) {
-    while !stop.load(Ordering::Relaxed) {
+    while !stop.load(Ordering::Acquire) {
         match listener.accept() {
-            Ok((mut stream, _addr)) => {
+            Ok((stream, _addr)) => {
                 let _blocking = stream.set_nonblocking(false);
-                let Some(slot_guard) =
-                    WorkerSlotGuard::try_acquire(active_workers, MAX_IPC_WORKERS)
-                else {
-                    let _wt = stream.set_write_timeout(Some(BUSY_REPLY_TIMEOUT));
-                    let resp = IpcResponse::error(
-                        IpcErrorCode::IpcError,
-                        "IPC server busy: maximum concurrent workers reached",
-                    );
-                    let _sent = write_ipc_response(&mut stream, &resp);
-                    continue;
-                };
-                let worker_session = session.clone();
-                let spawn_res = thread::Builder::new()
-                    .name("broxy-ipc-worker".to_string())
-                    .spawn(move || {
-                        let _guard = slot_guard;
-                        if let Err(err) = handle_ipc_connection(stream, &worker_session) {
-                            let _ignored = err;
-                        }
-                    });
-                if spawn_res.is_err() {
-                    break;
+                match pool.dispatch(stream, session, stop) {
+                    Ok(true) => {}
+                    Ok(false) => break,
+                    Err(err) => {
+                        let _reported = writeln!(io::stderr(), "failed to spawn IPC worker: {err}");
+                        break;
+                    }
                 }
             }
-            Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
-            Err(_) => {
-                if stop.load(Ordering::Relaxed) {
-                    break;
-                }
-                break;
-            }
+            Err(_) => break,
         }
     }
 }

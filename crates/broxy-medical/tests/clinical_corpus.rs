@@ -331,3 +331,9 @@ fn quasi_id_gate_enforces_low_coarsened_and_blocked_tiers() {
     });
     assert_eq!(residual_id.decision, QuasiIdDecision::Blocked);
 }
+
+#[path = "clinical_corpus/large_inputs.rs"]
+mod large_inputs;
+
+#[path = "clinical_corpus/xml_boundaries.rs"]
+mod xml_boundaries;

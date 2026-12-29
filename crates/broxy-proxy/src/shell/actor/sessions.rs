@@ -1,3 +1,4 @@
+use super::deadlines::{LogBudget, SessionSettings};
 use super::*;
 
 pub(super) struct IssuedCheckToken {
@@ -36,6 +37,7 @@ impl Sessions {
         let legacy = settings.state(0, Vault::new(vault_cfg)?);
         Ok(Self {
             last_namespace: 0,
+            next_sweep_ms: u64::MAX,
             risk: crate::domain::session_risk::SessionRiskTable::new(
                 std::num::NonZeroUsize::new(MAX_SCOPED_SESSIONS + 1)
                     .ok_or_else(|| ProxyError::Io("invalid session limit".into()))?,
@@ -71,9 +73,18 @@ impl Sessions {
         }
     }
 
+    fn note_deadline(&mut self, deadline_ms: u64) {
+        self.next_sweep_ms = self.next_sweep_ms.min(deadline_ms);
+    }
+
     pub(super) fn sweep(&mut self, now: u64) {
         self.risk.sweep(now);
-        self.attached_ru.retain(|binding| binding.guard.is_live());
+        if !self.attached_ru.is_empty() {
+            self.attached_ru.retain(|binding| binding.guard.is_live());
+        }
+        if now < self.next_sweep_ms {
+            return;
+        }
         let mut evicted_scopes = Vec::new();
         self.states
             .extract_if(|scope, state| {
@@ -83,9 +94,27 @@ impl Sessions {
                 matches!(scope, SessionScope::Scoped(_)) && state.idle_until <= now
             })
             .for_each(|(scope, _)| evicted_scopes.push(scope));
-        self.check_tokens.retain(|_, issued| {
-            issued.expires_at_ms > now && !evicted_scopes.contains(&issued.scope)
-        });
+        if !self.check_tokens.is_empty() {
+            self.check_tokens.retain(|_, issued| {
+                issued.expires_at_ms > now && !evicted_scopes.contains(&issued.scope)
+            });
+        }
+        self.recompute_next_sweep_ms();
+    }
+
+    fn recompute_next_sweep_ms(&mut self) {
+        let mut next = self
+            .check_tokens
+            .values()
+            .map(|issued| issued.expires_at_ms)
+            .fold(u64::MAX, u64::min);
+        for (scope, state) in &mut self.states {
+            next = next.min(state.reconcile_deadlines());
+            if matches!(scope, SessionScope::Scoped(_)) {
+                next = next.min(state.idle_until);
+            }
+        }
+        self.next_sweep_ms = next;
     }
 
     pub(super) fn dispatch(&mut self, scope: SessionScope, cmd: ActorCommand, now: u64) -> bool {
@@ -135,6 +164,7 @@ impl Sessions {
                     (Ok(ru_burned), Ok(state)) => {
                         let namespace = state.vault.namespace_id();
                         let mut resp = state.process_ipc(IpcRequest::Burn, now);
+                        state.log_deadlines.clear();
                         if let IpcResponse::Burned { vault_entries, .. } = &mut resp {
                             self.risk.burn(namespace);
                             *vault_entries = vault_entries.saturating_add(ru_burned);
@@ -147,10 +177,7 @@ impl Sessions {
                 true
             }
             ActorCommand::Ipc { request, reply } => {
-                let response = match self.access(scope, now) {
-                    Ok(state) => state.process_ipc(request, now),
-                    Err(err) => ipc_error_coded(IpcErrorCode::RedactionError, err),
-                };
+                let response = self.process_request(scope, request, now);
                 let _sent = reply.send(response);
                 true
             }
@@ -177,10 +204,35 @@ impl Sessions {
                 true
             }
             ActorCommand::Run(op) => {
-                op(self.access(scope, now), now);
+                let log_seq_before = self.states.get(&scope).map_or(0, |s| s.log_seq);
+                op(self.access(scope.clone(), now), now);
+                let next = self
+                    .states
+                    .get_mut(&scope)
+                    .map_or(u64::MAX, |state| state.after_command(log_seq_before, now));
+                self.note_deadline(next);
                 true
             }
         }
+    }
+
+    fn process_request(
+        &mut self,
+        scope: SessionScope,
+        request: IpcRequest,
+        now: u64,
+    ) -> IpcResponse {
+        let (response, next_deadline) = match self.access(scope, now) {
+            Ok(state) => {
+                let log_seq_before = state.log_seq;
+                let resp = state.process_ipc(request, now);
+                let next = state.after_command(log_seq_before, now);
+                (resp, next)
+            }
+            Err(err) => (ipc_error_coded(IpcErrorCode::RedactionError, err), u64::MAX),
+        };
+        self.note_deadline(next_deadline);
+        response
     }
 
     fn mint_check_token(&mut self, scope: SessionScope, now: u64) -> IpcResponse {
@@ -201,6 +253,7 @@ impl Sessions {
         }
         let token = CheckToken::from_entropy(*raw);
         let expires_at_ms = now.saturating_add(CHECK_TOKEN_TTL_MS);
+        self.note_deadline(expires_at_ms);
         self.check_tokens.insert(
             token.clone(),
             IssuedCheckToken {
@@ -251,54 +304,15 @@ impl Sessions {
                 log_budget.sibling_bytes += state.logs.total_bytes();
             }
         }
+        let is_scoped = matches!(scope, SessionScope::Scoped(_));
         let idle_until = now.saturating_add(self.settings.vault_cfg.ttl_ms);
+        if is_scoped {
+            self.note_deadline(idle_until);
+        }
         let state = self.state_for(scope, now)?;
         state.vault.set_storage_limits(vault_entries, vault_bytes);
         state.log_budget = log_budget;
         state.idle_until = idle_until;
         Ok(state)
-    }
-}
-
-/// Within a single owner, LogStore evicts FIFO. Siblings' entries and bytes are reserved.
-pub(super) struct LogBudget {
-    pub(super) limits: LogStoreConfig,
-    sibling_entries: usize,
-    sibling_bytes: usize,
-}
-
-impl LogBudget {
-    fn new(limits: LogStoreConfig) -> Self {
-        Self {
-            limits,
-            sibling_entries: 0,
-            sibling_bytes: 0,
-        }
-    }
-
-    pub(super) fn admits(&self, own: &LogStore, incoming: usize) -> bool {
-        let entries = self.sibling_entries + own.len();
-        let used = self.sibling_bytes + own.total_bytes();
-        (self.sibling_entries == 0 || entries < self.limits.max_entries)
-            && (self.sibling_bytes == 0
-                || incoming <= self.limits.max_total_bytes.saturating_sub(used))
-    }
-}
-
-impl SessionSettings {
-    fn state(&self, now: u64, vault: Vault) -> ActorState {
-        ActorState {
-            idle_until: now.saturating_add(self.vault_cfg.ttl_ms),
-            vault,
-            logs: LogStore::with_config(self.log_cfg),
-            captures: capture::CaptureMap::new(),
-            log_budget: LogBudget::new(self.log_cfg),
-            log_seq: 0,
-            spin: AntiSpinDetector::new(self.spin_cfg),
-            leak_check: checks::LeakCheckBudget::default(),
-            engine: Arc::clone(&self.engine),
-            policy: self.policy,
-            digest_cfg: DigestConfig::default(),
-        }
     }
 }

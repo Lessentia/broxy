@@ -9,7 +9,7 @@ use super::signals::{
     SignalPreservationReport, extract_clinical_signals, verify_signal_preservation,
 };
 use super::timeline::{AgeBucket, TimelineAnchor};
-use super::timeline_text::shift_text_dates;
+use super::timeline_text::count_text_dates;
 
 /// Recognized clinical document format handled by the scrubber.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,93 +42,93 @@ pub struct ScrubStats {
 }
 
 const STRIP_JSON_KEYS: &[&str] = &[
-    "фио",
-    "пациент",
-    "фамилия",
-    "имя",
-    "отчество",
-    "родственник",
-    "полисомс",
-    "омс",
-    "снилс",
-    "паспорт",
-    "адрес",
-    "телефон",
-    "email",
-    "местоработы",
-    "местоучебы",
-    "должность",
-    "профессия",
-    "номеркарты",
-    "номериб",
-    "историяболезни",
-    "врач",
-    "лечащийврач",
-    "исполнитель",
-    "медсестра",
-    "организация",
-    "клиника",
-    "отделение",
-    "палата",
-    "койка",
-    "населенныйпункт",
-    "район",
-    "город",
-    "name",
-    "patientname",
-    "identifier",
-    "telecom",
     "address",
-    "contact",
-    "managingorganization",
-    "generalpractitioner",
-    "practitioner",
-    "organization",
-    "location",
-    "snils",
-    "oms",
-    "passport",
-    "workplace",
-    "occupation",
-    "ward",
+    "asserter",
+    "attester",
+    "author",
     "bed",
-    "medicalrecordnumber",
+    "beneficiary",
     "cardnumber",
     "clinic",
-    "department",
-    "fullurl",
-    "patient",
-    "performer",
-    "author",
-    "requester",
-    "asserter",
-    "recorder",
-    "participant",
+    "contact",
     "custodian",
-    "attester",
-    "beneficiary",
-    "recipient",
+    "department",
+    "email",
     "encounter",
+    "fullurl",
+    "generalpractitioner",
+    "identifier",
     "individual",
+    "location",
+    "managingorganization",
+    "medicalrecordnumber",
+    "name",
+    "occupation",
+    "oms",
+    "organization",
+    "participant",
+    "passport",
+    "patient",
+    "patientname",
+    "performer",
+    "practitioner",
+    "recipient",
+    "recorder",
+    "requester",
+    "snils",
+    "telecom",
+    "ward",
+    "workplace",
+    "адрес",
+    "врач",
+    "город",
+    "должность",
+    "имя",
+    "исполнитель",
+    "историяболезни",
+    "клиника",
+    "койка",
+    "лечащийврач",
+    "медсестра",
+    "местоработы",
+    "местоучебы",
+    "населенныйпункт",
+    "номериб",
+    "номеркарты",
+    "омс",
+    "организация",
+    "отделение",
+    "отчество",
+    "палата",
+    "паспорт",
+    "пациент",
+    "полисомс",
+    "профессия",
+    "район",
+    "родственник",
+    "снилс",
+    "телефон",
+    "фамилия",
+    "фио",
 ];
 
 const DOB_JSON_KEYS: &[&str] = &["датарождения", "birthdate", "dob", "birth_date"];
 
 const DATE_JSON_KEYS: &[&str] = &[
-    "дата",
-    "датаприема",
-    "датапоступления",
-    "датавыписки",
-    "датаанализа",
-    "датаисследования",
+    "admissiondate",
+    "authoredon",
+    "date",
+    "dischargedate",
     "effectivedatetime",
+    "issued",
     "onsetdatetime",
     "recordeddate",
-    "authoredon",
-    "issued",
-    "date",
-    "admissiondate",
-    "dischargedate",
+    "дата",
+    "датаанализа",
+    "датавыписки",
+    "датаисследования",
+    "датапоступления",
+    "датаприема",
 ];
 
 /// Normalizes a 1C or FHIR JSON key for case- and separator-insensitive policy matching.
@@ -148,7 +148,7 @@ pub fn normalize_json_key(key: &str) -> String {
 
 #[must_use]
 pub fn is_strip_json_key(norm_key: &str) -> bool {
-    STRIP_JSON_KEYS.contains(&norm_key)
+    contains_sorted(STRIP_JSON_KEYS, norm_key)
 }
 
 #[must_use]
@@ -158,7 +158,11 @@ pub fn is_dob_json_key(norm_key: &str) -> bool {
 
 #[must_use]
 pub fn is_shift_date_json_key(norm_key: &str) -> bool {
-    DATE_JSON_KEYS.contains(&norm_key)
+    contains_sorted(DATE_JSON_KEYS, norm_key)
+}
+
+fn contains_sorted(keys: &[&str], needle: &str) -> bool {
+    keys.binary_search(&needle).is_ok()
 }
 
 #[must_use]
@@ -227,7 +231,7 @@ pub fn finalize_report(
 ) -> ScrubReport {
     let signals = extract_clinical_signals(&scrubbed);
     let preservation = verify_signal_preservation(original, &scrubbed);
-    let (_, residual_dates) = shift_text_dates(&scrubbed, anchor);
+    let residual_dates = count_text_dates(&scrubbed, anchor);
     let residual_ids = count_residual_direct_ids(&scrubbed);
 
     let risk = assess_quasi_id_risk(&QuasiIdInput {
@@ -265,4 +269,29 @@ fn extract_age_from_text(text: &str) -> Option<AgeBucket> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DATE_JSON_KEYS, STRIP_JSON_KEYS, is_shift_date_json_key, is_strip_json_key};
+
+    #[test]
+    fn sorted_json_key_tables_are_strictly_ascending() {
+        for pair in STRIP_JSON_KEYS.windows(2) {
+            if let [a, b] = pair {
+                assert!(a < b, "STRIP_JSON_KEYS out of order: `{a}` >= `{b}`");
+            }
+        }
+        for pair in DATE_JSON_KEYS.windows(2) {
+            if let [a, b] = pair {
+                assert!(a < b, "DATE_JSON_KEYS out of order: `{a}` >= `{b}`");
+            }
+        }
+        for &key in STRIP_JSON_KEYS {
+            assert!(is_strip_json_key(key), "missing strip key `{key}`");
+        }
+        for &key in DATE_JSON_KEYS {
+            assert!(is_shift_date_json_key(key), "missing date key `{key}`");
+        }
+    }
 }
