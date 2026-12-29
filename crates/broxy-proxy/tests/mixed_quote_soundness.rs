@@ -124,3 +124,44 @@ fn oversized_lines_stay_strict_across_all_chunk_boundaries() -> Result<(), Proxy
     }
     Ok(())
 }
+
+#[test]
+fn container_js_interp_keyword_quotes_fstrings_and_raw_escapes_fail_closed()
+-> Result<(), ProxyError> {
+    let engine = ScannerEngine::new()?;
+    let policy = ScanPolicy::default();
+    let mut vault = Vault::with_salt(VaultConfig::default(), SessionSalt::from_bytes([54; 32]));
+    let bad = r#"{"token": NaN}"#;
+    let cases = [
+        format!(
+            "log\nconst x = `a{{\"k\": \"${{\"}} + \"`\" /* \" */ }}`; const y = `\n{bad}\n{CANARY}\n`;\n"
+        ),
+        format!(
+            "log\nconst x = `a{{\"token\": NaN, \"k\": \"${{\"}} + \"`\" /* \" {{ */ }}`; const y = `\n{CANARY}\n`;\n"
+        ),
+        format!("log\nconst x = `a${{\"k\": 1}} + \"`\"`; const y = `\n{bad}\n{CANARY}\n`;\n"),
+        format!("log\nx = 'a'or'b' ; y = '''\n{bad}\n{CANARY}\n'''\n"),
+        format!("log\nd = {{\"token\": NaN, \"msg\": 'a'or'b' + '''}}\n{CANARY}\n'''}}\n"),
+        format!("log\nfunction f(){{return'a';}} const y = `'\n{bad}\n{CANARY}\n`;\n"),
+        format!("log\nfunction f(){{return'a\"b\"c';}} const y = '''\n{bad}\n{CANARY}\n'''\n"),
+        format!("log\ntypeof'a'; const y = `{bad}'\n{CANARY}\n`;\n"),
+        format!("log\nx = f\"\"\"a{{ '\"\"\"' }}\"\"\" ; y = \"\"\"'\n{bad}\n{CANARY}\n\"\"\"\n"),
+        format!("log\nx = f'''a{{ \"'''\" }}''' ; y = '''\"\n{bad}\n{CANARY}\n'''\n"),
+        format!("log\nx = f\"\"\"a{{ '\"\"\"' }}\"\"\" ; y = \"\"\"{bad}'\n{CANARY}\n\"\"\"\n"),
+        format!("log\na = '''\\''' ; b = '''\n{bad}\n{CANARY}\n'''\n"),
+        format!("log\nval a = \"\"\"\\\"\"\" ; val b = \"\"\"\n{bad}\n{CANARY}\n\"\"\"\n"),
+        format!("log\na='\\' ; b='\n{bad}\n{CANARY}\n'\n"),
+    ];
+    for (idx, input) in cases.iter().enumerate() {
+        assert!(
+            Surface::Local
+                .redact_mixed_transcript(&engine, &policy, &mut vault, input, 1)
+                .is_err(),
+            "local case {idx}"
+        );
+        for width in [1, 7, input.len()] {
+            assert!(stream(input, width).is_err(), "stream case {idx} w={width}");
+        }
+    }
+    Ok(())
+}

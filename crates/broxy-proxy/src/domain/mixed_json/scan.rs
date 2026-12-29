@@ -66,6 +66,22 @@ fn has_non_ident_before(bytes: &[u8], pos: usize) -> bool {
     pos == 0 || bytes.get(pos - 1).is_some_and(|&p| !is_ident_byte(p))
 }
 
+pub(super) fn has_f_prefix_before(bytes: &[u8], quote_at: usize) -> bool {
+    let Some(&p1) = quote_at.checked_sub(1).and_then(|i| bytes.get(i)) else {
+        return false;
+    };
+    let c1 = p1.to_ascii_lowercase();
+    if matches!(c1, b'f' | b't') && has_non_ident_before(bytes, quote_at - 1) {
+        return true;
+    }
+    let Some(&p0) = quote_at.checked_sub(2).and_then(|i| bytes.get(i)) else {
+        return false;
+    };
+    let c0 = p0.to_ascii_lowercase();
+    matches!((c0, c1), (b'f' | b't', b'r') | (b'r', b'f' | b't'))
+        && has_non_ident_before(bytes, quote_at - 2)
+}
+
 pub(super) fn has_raw_prefix_before(bytes: &[u8], quote_at: usize) -> bool {
     let Some(&p1) = quote_at.checked_sub(1).and_then(|i| bytes.get(i)) else {
         return false;

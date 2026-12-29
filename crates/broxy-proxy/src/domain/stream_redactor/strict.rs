@@ -105,6 +105,9 @@ impl StreamRedactor {
                 JsonFrame::Text => break,
                 JsonFrame::Pending(start) => {
                     let (prefix, partial) = rest.split_at(start);
+                    if return_to_mixed && !prefix.trim().is_empty() {
+                        return_to_mixed = false;
+                    }
                     self.quotes.advance(prefix);
                     self.scan_into(prefix, rules, ctx, store, out)?;
                     self.check_size(partial)?;
@@ -122,6 +125,9 @@ impl StreamRedactor {
                 JsonFrame::Complete(span) => {
                     let (prefix, tail) = rest.split_at(span.start);
                     let (json, suffix) = tail.split_at(span.len());
+                    if return_to_mixed && !prefix.trim().is_empty() {
+                        return_to_mixed = false;
+                    }
                     self.quotes.advance(prefix);
                     self.quotes.advance_container(json);
                     self.scan_into(prefix, rules, ctx, store, out)?;
