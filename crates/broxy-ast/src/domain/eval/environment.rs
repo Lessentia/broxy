@@ -1,14 +1,14 @@
 use super::{TaintState, WordKind, WordValue};
 use std::collections::HashMap;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Binding {
     word: WordValue,
     exported: bool,
 }
 
 /// Variable bindings at one point in the Bash control flow.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct TaintEnv {
     bindings: HashMap<String, Binding>,
 }
@@ -16,21 +16,20 @@ pub struct TaintEnv {
 impl TaintEnv {
     /// Records a literal or unresolved assignment from an external caller.
     pub fn assign(&mut self, name: String, value: Option<String>, tainted: bool, exported: bool) {
-        let kind = value.map_or(WordKind::Unknown, WordKind::Literal);
-        self.bind(
-            name,
-            WordValue {
-                kind,
-                taint: TaintState::Clean.including(tainted),
-            },
-            exported,
-        );
+        let mut word = value.map_or_else(WordValue::default, WordValue::literal);
+        word.taint = word.taint.including(tainted);
+        self.bind(name, word, exported);
     }
 
     pub(in crate::domain) fn bind(&mut self, name: String, word: WordValue, exported: bool) {
         let binding = self.bindings.entry(name).or_default();
         binding.word = word;
         binding.exported |= exported;
+    }
+
+    /// Forget the value of a possible write, retaining taint and export status.
+    pub(in crate::domain) fn widen_unknown(&mut self, name: &str) {
+        self.bindings.entry(name.to_owned()).or_default().word.kind = WordKind::Unknown;
     }
 
     pub(in crate::domain) fn child_environment(&self) -> Self {
@@ -104,4 +103,15 @@ impl TaintEnv {
     pub fn is_exported(&self, name: &str) -> bool {
         self.bindings.get(name).is_some_and(|b| b.exported)
     }
+}
+
+#[test]
+fn widening_preserves_taint_and_export_even_after_repeated_writes() {
+    let mut env = TaintEnv::default();
+    env.assign("v".into(), Some("known".into()), true, true);
+    env.widen_unknown("v");
+    env.widen_unknown("v");
+    assert!(env.get_value("v").is_none());
+    assert!(env.is_var_tainted("v"));
+    assert!(env.is_exported("v"));
 }

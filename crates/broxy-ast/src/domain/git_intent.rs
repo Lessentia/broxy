@@ -2,11 +2,16 @@
 //! (`-C` composition, variable-resolved `-m`, commit index scope, and git-only command purity)
 //! so `broxy run` can enforce pre-exec leak checks and scope `check-only` hook tokens safely.
 
+mod flow;
+mod syntax;
+
 use super::analyzer::{Options, command_basename, executable};
 use super::eval::{TaintEnv, Word, evaluate, node_text};
-use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::path::PathBuf;
-use tree_sitter::{Node, Parser};
+use syntax::parse_script;
+use tree_sitter::Node;
 
 /// Effective Git index/working-tree scope of a detected `git commit` invocation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,7 +22,7 @@ pub enum CommitIndexScope {
     AllTracked,
     /// `git commit <path...>` (commits specified path operands directly).
     Paths(Vec<String>),
-    /// Preceded by a staging command (`git add` / `git rm` / `git mv`) in the same script.
+    /// A preceding Git subcommand may have changed the index in the same script.
     PrecededByStaging,
 }
 
@@ -30,13 +35,39 @@ pub struct GitCommitCall {
     pub has_unresolved_args: bool,
 }
 
+impl GitCommitCall {
+    fn merge(&mut self, mut other: Self) {
+        self.has_unresolved_args |= other.has_unresolved_args;
+        if self.repo_dir != other.repo_dir {
+            self.repo_dir = None;
+            self.has_unresolved_args = true;
+        }
+        if self.index_scope != other.index_scope {
+            // A changing path list must still include worktree changes in the scan.
+            if self.index_scope == CommitIndexScope::PrecededByStaging
+                || other.index_scope == CommitIndexScope::PrecededByStaging
+            {
+                self.index_scope = CommitIndexScope::PrecededByStaging;
+            } else {
+                self.index_scope = CommitIndexScope::AllTracked;
+                self.has_unresolved_args = true;
+            }
+        }
+        if self.messages != other.messages {
+            let known: HashSet<_> = self.messages.iter().collect();
+            other.messages.retain(|msg| !known.contains(msg));
+            self.messages.extend(other.messages);
+        }
+    }
+}
+
 /// Summary of `git` usage inside an approved command.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GitCommitIntent {
     pub invokes_git: bool,
     /// True iff at least one command is `git` and NO non-`git` sibling command exists.
     pub only_git: bool,
-    /// True when a `git` subcommand, `-C` directory, or `-m` message could not be resolved statically.
+    /// Git arguments or the enclosing control flow could not be resolved statically.
     pub has_unresolved_git: bool,
     pub commits: Vec<GitCommitCall>,
 }
@@ -55,15 +86,7 @@ pub fn inspect_git_script_with_env(script: &str, bindings: &[(String, String)]) 
     for (name, value) in bindings {
         env.assign(name.clone(), Some(value.clone()), false, true);
     }
-    let mut parser = Parser::new();
-    if parser
-        .set_language(&tree_sitter_bash::LANGUAGE.into())
-        .is_err()
-    {
-        state.intent.has_unresolved_git = true;
-        return state.finish();
-    }
-    let Some(tree) = parser.parse(script, None) else {
+    let Some(tree) = parse_script(script) else {
         state.intent.has_unresolved_git = true;
         return state.finish();
     };
@@ -88,43 +111,35 @@ struct Collector {
     intent: GitCommitIntent,
     saw_non_git: bool,
     saw_staging: bool,
+    loop_replays: usize,
+    loop_mode: flow::LoopMode,
+    // Each parsed shell starts its byte offsets at zero. Include its invoking site.
+    command_path: Vec<Range<usize>>,
+    commit_sites: HashMap<Vec<Range<usize>>, usize>,
 }
 
 impl Collector {
+    fn previous_call(&mut self) -> Option<&mut GitCommitCall> {
+        let index = self.commit_sites.get(&self.command_path)?;
+        self.intent.commits.get_mut(*index)
+    }
+
+    fn record_commit(&mut self, call: GitCommitCall) {
+        if let Some(previous) = self.previous_call() {
+            previous.merge(call);
+            let unresolved = previous.has_unresolved_args;
+            self.intent.has_unresolved_git |= unresolved;
+        } else {
+            self.commit_sites
+                .insert(self.command_path.clone(), self.intent.commits.len());
+            self.intent.has_unresolved_git |= call.has_unresolved_args;
+            self.intent.commits.push(call);
+        }
+    }
+
     fn finish(mut self) -> GitCommitIntent {
         self.intent.only_git = self.intent.invokes_git && !self.saw_non_git;
         self.intent
-    }
-
-    fn walk(&mut self, node: Node<'_>, src: &str, env: &mut TaintEnv) {
-        match node.kind() {
-            "variable_assignment" => self.assign(node, src, env, false),
-            "declaration_command" => {
-                let export = node.child(0).is_some_and(|n| n.kind() == "export");
-                let mut cursor = node.walk();
-                for child in node.named_children(&mut cursor) {
-                    if child.kind() == "variable_assignment" {
-                        self.assign(child, src, env, export);
-                    } else if child.kind() != "comment" {
-                        self.walk(child, src, env);
-                    }
-                }
-            }
-            "command" => self.command(node, src, env),
-            "subshell" => {
-                let mut sub = env.clone();
-                self.children(node, src, &mut sub);
-            }
-            "comment" => {}
-            _ => self.children(node, src, env),
-        }
-    }
-
-    fn children(&mut self, node: Node<'_>, src: &str, env: &mut TaintEnv) {
-        let mut cursor = node.walk();
-        for child in node.named_children(&mut cursor) {
-            self.walk(child, src, env);
-        }
     }
 
     fn assign(&mut self, node: Node<'_>, src: &str, env: &mut TaintEnv, exported: bool) {
@@ -133,7 +148,10 @@ impl Collector {
         };
         let word = node.child_by_field_name("value").map_or_else(
             || Word::literal_argument(""),
-            |v| self.eval_word(v, src, env),
+            |v| {
+                flow::widen_writes(v, src, env);
+                self.eval_word(v, src, env)
+            },
         );
         env.bind(node_text(name, src).to_owned(), word.value, exported);
     }
@@ -146,22 +164,37 @@ impl Collector {
         })
     }
 
-    fn command(&mut self, node: Node<'_>, src: &str, env: &TaintEnv) {
-        let mut child_env = Cow::Borrowed(env);
+    fn command(&mut self, node: Node<'_>, src: &str, env: &mut TaintEnv) {
+        // The parent can change during argument expansion. Only a prefix
+        // assignment needs a separate snapshot for the invoked command.
+        let mut child_env: Option<TaintEnv> = None;
         let mut words = Vec::new();
         let mut cursor = node.walk();
         for child in node.named_children(&mut cursor) {
+            // Expansions affect subsequent arguments and the inherited environment.
+            let writes = flow::widen_writes(child, src, env);
+            if let Some(local) = &mut child_env {
+                for name in writes {
+                    local.widen_unknown(&name);
+                }
+            }
             match child.kind() {
-                "variable_assignment" => self.assign(child, src, child_env.to_mut(), true),
+                "variable_assignment" => {
+                    let local = child_env.get_or_insert_with(|| env.clone());
+                    self.assign(child, src, local, true);
+                }
                 "command_name" => {
                     let target = child.named_child(0).unwrap_or(child);
                     words.push(self.eval_word(target, src, env));
                 }
-                "comment" | "file_redirect" | "herestring_redirect" | "heredoc_redirect" => {}
+                "comment" => {}
+                kind if syntax::is_redirect(kind) => self.children(child, src, env),
                 _ => words.push(self.eval_word(child, src, env)),
             }
         }
-        self.inspect_words(&words, &child_env);
+        self.command_path.push(node.byte_range());
+        self.inspect_words(&words, child_env.as_ref().unwrap_or(env));
+        self.command_path.pop();
     }
 
     fn inspect_words(&mut self, words: &[Word], env: &TaintEnv) {
@@ -172,6 +205,10 @@ impl Collector {
         let Some(cmd) = name.literal().map(command_basename) else {
             self.saw_non_git = true;
             self.intent.has_unresolved_git = true;
+            if let Some(call) = self.previous_call() {
+                call.has_unresolved_args = true;
+                self.saw_staging = true;
+            }
             return;
         };
         if matches!(cmd, "sh" | "bash" | "zsh" | "dash" | "ash" | "ksh") {
@@ -182,17 +219,11 @@ impl Collector {
                     .first()
                     .and_then(|&i| args.get(i))
                     .and_then(Word::literal)
+                && let Some(tree) = parse_script(nested)
             {
                 let mut child = env.child_environment();
-                let mut parser = Parser::new();
-                if parser
-                    .set_language(&tree_sitter_bash::LANGUAGE.into())
-                    .is_ok()
-                    && let Some(tree) = parser.parse(nested, None)
-                {
-                    self.walk(tree.root_node(), nested, &mut child);
-                    return;
-                }
+                self.walk(tree.root_node(), nested, &mut child);
+                return;
             }
             self.saw_non_git = true;
             return;
@@ -214,21 +245,34 @@ impl Collector {
         let Some(&sub_idx) = global.operands.first() else {
             return;
         };
-        let Some(sub) = args.get(sub_idx).and_then(Word::literal) else {
-            self.intent.has_unresolved_git = true;
-            return;
-        };
-        if matches!(sub, "add" | "rm" | "mv" | "stage" | "update-index") {
-            self.saw_staging = true;
-            return;
-        }
-        if sub != "commit" {
-            return;
+        let sub_word = args.get(sub_idx);
+        let sub = sub_word.and_then(Word::literal);
+        match sub {
+            Some("commit") => {}
+            Some(name) => {
+                self.saw_staging |= matches!(name, "add" | "rm" | "mv" | "stage" | "update-index");
+                return;
+            }
+            None => {
+                self.intent.has_unresolved_git = true;
+                self.saw_staging = true;
+                if !sub_word.is_some_and(|word| word.may_be_literal("commit"))
+                    && self.previous_call().is_none()
+                {
+                    return;
+                }
+            }
         }
         let sub_args = args.get(sub_idx + 1..).unwrap_or(&[]);
+        let mut call = self.commit_call(sub_args, repo_dir);
+        call.has_unresolved_args |= unresolved_dir || sub.is_none();
+        self.record_commit(call);
+    }
+
+    fn commit_call(&self, sub_args: &[Word], repo_dir: Option<PathBuf>) -> GitCommitCall {
         let commit_opts = Options::parse("commit", sub_args);
         let mut messages = Vec::new();
-        let mut unresolved = unresolved_dir;
+        let mut unresolved = false;
         for flag in commit_opts
             .flags
             .iter()
@@ -255,15 +299,12 @@ impl Collector {
         } else {
             CommitIndexScope::StagedOnly
         };
-        if unresolved {
-            self.intent.has_unresolved_git = true;
-        }
-        self.intent.commits.push(GitCommitCall {
+        GitCommitCall {
             repo_dir,
             messages,
             index_scope,
             has_unresolved_args: unresolved,
-        });
+        }
     }
 }
 

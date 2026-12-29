@@ -58,9 +58,9 @@ pub(super) fn lower(command: &str, args: &[Word]) -> Vec<Effect> {
         }
         "ed" | "ex" | "perl" | "python" | "python3" | "ruby" | "node" => {
             // These languages have no statically known write position. Preserve the
-            // guard on explicitly named policy files without treating all data as paths.
+            // guard on explicitly named policy files without assuming every argument is a path.
             args.iter()
-                .map(|w| Effect::write(WordKind::Literal(w.spelling().to_owned())))
+                .map(|w| Effect::write(WordKind::from_text(w.spelling())))
                 .collect()
         }
         "cat" => operands
@@ -106,7 +106,7 @@ fn copy(opts: &Options, args: &[Word], operands: &[&Word]) -> Vec<Effect> {
                 && let Some(arg) = args.get(flag.index)
                 && let Some((_, value)) = arg.spelling().split_once('=')
             {
-                targets.push(WordKind::Literal(value.to_owned()));
+                targets.push(WordKind::from_text(value));
             }
         }
     }
@@ -137,7 +137,7 @@ fn copy(opts: &Options, args: &[Word], operands: &[&Word]) -> Vec<Effect> {
                     dest.path_suffix()
                         .map_or_else(|| name.to_owned(), |dir| format!("{dir}/{name}"))
                 });
-            targets.push(nested.map_or(WordKind::Unknown, WordKind::Literal));
+            targets.push(nested.map_or(WordKind::Unknown, WordKind::from_text));
         }
     }
     targets.push(dest);
