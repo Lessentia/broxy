@@ -6,47 +6,75 @@ use super::super::super::window::LineMap;
 use super::super::DigestConfig;
 use super::super::causal::ErrorBlock;
 use super::super::truncate::truncate_line;
+use super::{AgentSpec, BlockPlan};
 
+/// Charge the original selection before deduplication. Otherwise reclaimed
+/// space could bring in a larger repeat and inflate a successful response.
 pub(super) fn build_bounded_tail(
     map: &LineMap,
     lines: &[&str],
     tail_lines: usize,
-    max_chars: usize,
+    spec: &AgentSpec,
+    plans: &[BlockPlan],
     cap: usize,
-) -> String {
-    if lines.is_empty() || tail_lines == 0 || cap <= "[TAIL]\n".len() {
-        return String::new();
-    }
-    let start = lines.len().saturating_sub(tail_lines);
-    let mut rows = Vec::new();
-    for (offset, raw_line) in lines.iter().skip(start).enumerate() {
-        let trimmed = raw_line.trim_end_matches('\r');
-        if !trimmed.is_empty() {
-            let line_no = map.source(start + offset + 1);
-            rows.push(format!(
-                "L{line_no} {}\n",
-                truncate_line(trimmed, max_chars)
-            ));
-        }
-    }
-    let mut chosen = Vec::new();
+) -> (String, usize) {
+    let mut selected = Vec::new();
     let mut used = "[TAIL]\n".len();
-    for row in rows.into_iter().rev() {
-        if used + row.len() <= cap {
-            used += row.len();
-            chosen.push(row);
+    let limit = spec.config.max_line_chars;
+    for (idx, raw) in lines.iter().enumerate().rev().take(tail_lines) {
+        let trimmed = raw.trim_end_matches('\r');
+        if trimmed.is_empty() {
+            continue;
+        }
+        let source = map.source(idx + 1);
+        let row = format!("L{source} {}\n", truncate_line(trimmed, limit));
+        if used + row.len() > cap {
+            continue;
+        }
+        used += row.len();
+        // Only an admitted, complete headline proves that this exact source
+        // coordinate was shown. Never infer coverage from the text alone.
+        if raw.len() <= limit
+            && plans
+                .binary_search_by_key(&source, |p| p.source_line)
+                .ok()
+                .and_then(|pos| plans.get(pos))
+                .is_some_and(|p| p.admitted)
+        {
+            continue;
+        }
+        selected.push((idx, row));
+    }
+    if selected.is_empty() {
+        let saved = if used > "[TAIL]\n".len() { used } else { 0 };
+        return (String::new(), saved);
+    }
+    selected.reverse();
+    let mut out = String::from("[TAIL]\n");
+    for group in selected.chunk_by(|(a, _), (b, _)| {
+        *b == a + 1
+            && *b != spec.boundary
+            && map.source(a + 1).checked_add(1) == Some(map.source(b + 1))
+            && lines.get(*a) == lines.get(*b)
+    }) {
+        if group.len() >= 3
+            && let Some((idx, _)) = group.first()
+            && let Some(raw) = lines.get(*idx).filter(|s| s.len() <= limit)
+        {
+            let first = map.source(idx + 1);
+            let last = map.source(idx + group.len());
+            let folded = format!("L{first}..{last} [x{}] {raw}\n", group.len());
+            if folded.len() < group.iter().map(|(_, row)| row.len()).sum::<usize>() {
+                out.push_str(&folded);
+                continue;
+            }
+        }
+        for (_, row) in group {
+            out.push_str(row);
         }
     }
-    if chosen.is_empty() {
-        return String::new();
-    }
-    chosen.reverse();
-    let mut out = String::with_capacity(used);
-    out.push_str("[TAIL]\n");
-    for row in chosen {
-        out.push_str(&row);
-    }
-    out
+    let saved = used.saturating_sub(out.len());
+    (out, saved)
 }
 
 pub(super) fn build_bounded_repeats(
@@ -77,7 +105,7 @@ pub(super) fn build_bounded_repeats(
     }
     repeats.sort_unstable_by_key(|(_, (line, count))| (std::cmp::Reverse(*count), *line));
     let mut out = String::from("[TOP REPEATED]\n");
-    let mut added = false;
+    let mut charged = out.len();
     for (literal, (line, count)) in repeats.into_iter().take(config.max_top_repeated) {
         let src = map.source(line);
         let rendered = if literal.len() <= config.max_line_chars {
@@ -86,13 +114,20 @@ pub(super) fn build_bounded_repeats(
             let preview = truncate_line(literal, config.max_line_chars);
             format!("L{src} [{count} identical lines, truncated] {preview}\n")
         };
-        if out.len() + rendered.len() > cap {
+        charged += rendered.len();
+        if charged > cap {
             break;
         }
+        if matches!(literal.trim(), "|" | "...") {
+            continue;
+        }
         out.push_str(&rendered);
-        added = true;
     }
-    if added { out } else { String::new() }
+    if out.len() > "[TOP REPEATED]\n".len() {
+        out
+    } else {
+        String::new()
+    }
 }
 
 pub(super) fn build_bounded_stderr(

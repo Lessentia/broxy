@@ -4,12 +4,12 @@ mod go;
 pub(super) use go::{GoSegmentState, scan_go_panic_loc};
 
 use super::super::diagnostics::{
-    BlockKind, advance_block, is_assert_continuation, is_error_line, is_pytest_error_line,
+    BlockKind, MAX_STRUCTURED_CAPTURE, advance_block, is_assert_continuation, is_error_line,
+    is_pytest_error_line,
 };
 use super::report::{LineSpan, RepoLoc, ScrubbedExcerpt, SourceLoc};
 
 const MAX_BLOCK_SCAN: usize = 24;
-const MAX_TRACEBACK_SCAN: usize = 128;
 const MAX_HEADLESS_PYTHON_BACK: usize = 16;
 /// Outcome of scanning a `Traceback (most recent call last):` block inside one segment (P3).
 pub(super) enum TracebackBlock {
@@ -29,7 +29,7 @@ pub(super) fn scan_traceback_block(buf: &str, seg: &[LineSpan], idx: usize) -> T
         .get(idx)
         .map_or(0, |s| BlockKind::leading_ws_len(s.text(buf)));
     let (mut cur, mut scanned, mut repo_loc, mut file_indent) = (idx + 1, 0usize, None, None);
-    while scanned < MAX_TRACEBACK_SCAN
+    while scanned < MAX_STRUCTURED_CAPTURE
         && let Some(&span) = seg.get(cur)
     {
         let next = span.text(buf);
@@ -151,7 +151,7 @@ pub(super) fn scan_pytest_error_block(buf: &str, seg: &[LineSpan], idx: usize) -
         .get(idx)
         .and_then(|s| BlockKind::pytest_error_exception(s.text(buf)));
     let (mut cur, mut scanned) = (idx + 1, 0usize);
-    while scanned < MAX_BLOCK_SCAN
+    while scanned < MAX_STRUCTURED_CAPTURE
         && let Some(&span) = seg.get(cur)
     {
         let text = span.text(buf);
@@ -203,7 +203,7 @@ pub(super) fn collect_rustc_excerpt(
         .collect();
     let (mut cur, mut scanned, mut state, mut note_indent) =
         (idx, 0usize, BlockKind::Rustc, 0usize);
-    while scanned < MAX_BLOCK_SCAN
+    while scanned < MAX_STRUCTURED_CAPTURE
         && let Some(&span) = seg.get(cur + 1)
         && let Some((next_state, next_indent)) = next_rustc_step(state, note_indent, span.text(buf))
     {
@@ -212,7 +212,7 @@ pub(super) fn collect_rustc_excerpt(
         collect_rustc_detail(span.text(buf), state, next_state, &mut parts);
         (state, note_indent) = (next_state, next_indent);
     }
-    if scanned == MAX_BLOCK_SCAN
+    if scanned == MAX_STRUCTURED_CAPTURE
         && seg
             .get(cur + 1)
             .is_some_and(|s| next_rustc_step(state, note_indent, s.text(buf)).is_some())

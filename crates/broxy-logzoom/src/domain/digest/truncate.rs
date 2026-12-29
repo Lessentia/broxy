@@ -11,6 +11,8 @@ use broxy_vault::{HandleSpan, MAX_HANDLE_BYTES, iter_handles};
 use super::super::diagnostics::{DiagnosticKind, classify_line};
 
 const MAX_TAIL_SCAN_HALF: usize = 8192;
+mod focus;
+pub(super) use focus::{comparison_row, metric_head};
 
 /// Truncates an error headline to `max_chars` bytes while preserving unseen diagnostic codes via
 /// a monotone fixed-point suffix tag, never splitting UTF-8 characters or `{{ref:...}}` handles.

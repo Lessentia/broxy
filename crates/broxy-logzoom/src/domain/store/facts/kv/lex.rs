@@ -207,11 +207,16 @@ fn detect_separator(
         let after_ws = leading_hws(after_eq);
         return Some((KvSep::Equals, after_ident + ws + 1 + after_ws, false));
     }
-    let after_colon = tail.strip_prefix(':')?;
+    // CLI tables pad labels to a fixed width. Require whitespace on both
+    // sides in this form, keeping paths and double colons out of the grammar.
+    let after_colon = tail.get(ws..)?.strip_prefix(':')?;
     if after_colon.starts_with(['/', ':']) {
         return None;
     }
     let cws = leading_hws(after_colon);
+    if ws > 0 && cws == 0 {
+        return None;
+    }
     let spaced = cws > 0 || after_colon.is_empty();
     if spaced && prev_is_header && !is_continuation_id_field(key) {
         return None;
@@ -219,7 +224,7 @@ fn detect_separator(
     if spaced && !is_continuation_id_field(key) && next_token_starts_field(after_colon) {
         return None;
     }
-    Some((KvSep::Colon, after_ident + 1 + cws, spaced))
+    Some((KvSep::Colon, after_ident + ws + 1 + cws, spaced))
 }
 
 fn scan_value(
