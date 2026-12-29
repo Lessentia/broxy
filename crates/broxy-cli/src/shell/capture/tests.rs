@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::efficiency::Utf8FailureKind;
 use broxy_logzoom::domain::window::CAPTURE_BYTES as LIMIT;
 use drain::resolve_utf8_salvage;
 use proptest::prelude::*;
@@ -17,6 +18,7 @@ fn drain(reader: impl Read, ep: Option<&Endpoint>) -> io::Result<Result<Captured
 
 fn pump(reader: impl Read, ep: Option<&Endpoint>, emit: impl FnMut(String)) -> io::Result<()> {
     raw::pump(reader, ep, OutputStream::Stdout, emit).map_err(|e| match e {
+        raw::PumpError::InvalidUtf8(_) => io::Error::other("invalid UTF-8"),
         raw::PumpError::Fault { failure, .. } => io::Error::other(failure),
         raw::PumpError::Io(err) => err,
     })
@@ -25,18 +27,22 @@ fn pump(reader: impl Read, ep: Option<&Endpoint>, emit: impl FnMut(String)) -> i
 #[test]
 fn truncation_drains_and_validates_the_omitted_suffix() -> io::Result<()> {
     let mut input = "ok\n".repeat(LIMIT / 3 + 100).into_bytes();
-    let captured = drain(Cursor::new(&input), None)?.expect("UTF-8 fixture");
+    let captured =
+        drain(Cursor::new(&input), None)?.map_err(|()| io::Error::other("UTF-8 fixture"))?;
     assert!(captured.truncated && captured.text.len() <= LIMIT && captured.text.ends_with('\n'));
-    let at = u64::try_from(input.len()).expect("fixture offset");
+    let at = u64::try_from(input.len()).map_err(io::Error::other)?;
     input.push(0xff);
     assert_eq!(drain(Cursor::new(&input), None)?.err(), Some(()));
     assert_eq!(
         utf8::read_utf8_salvaging(Cursor::new(input), |_| Ok(()))?,
-        Err(at)
+        Err(utf8::Utf8Failure {
+            offset: at,
+            kind: Utf8FailureKind::InvalidSequence
+        })
     );
     let first = Cursor::new(b"abc\xe7");
     let next = Cursor::new(b"\x8c\xab");
-    let small = drain(first.chain(next), None)?.expect("UTF-8");
+    let small = drain(first.chain(next), None)?.map_err(|()| io::Error::other("UTF-8"))?;
     assert_eq!((small.text.as_str(), small.truncated), ("abc猫", false));
     Ok(())
 }
@@ -100,7 +106,10 @@ fn overflow_invalid_utf8_salvages_a_window_without_claiming_a_prefix() -> Result
     input.push(0xff);
     assert_eq!(
         utf8::read_utf8_salvaging(Cursor::new(&input), |_| Ok(())).map_err(|e| e.to_string())?,
-        Err(at)
+        Err(utf8::Utf8Failure {
+            offset: at,
+            kind: Utf8FailureKind::InvalidSequence
+        })
     );
     let DrainOutcome::InvalidUtf8 { salvage } = super::drain::drain(Cursor::new(input), None)
     else {
@@ -114,7 +123,7 @@ fn overflow_invalid_utf8_salvages_a_window_without_claiming_a_prefix() -> Result
 }
 
 #[test]
-fn salvage_rejects_open_json_pem_pure_jsonl_and_leaks() {
+fn salvage_rejects_open_json_pem_pure_jsonl_and_leaks() -> Result<(), String> {
     let fact = "src/lib.rs:42:13: error[E0308]: mismatched types\n";
     let secret = concat!("sk_live_", "0123456789abcdefghijklmnop");
     let tok_key = "token";
@@ -131,7 +140,7 @@ fn salvage_rejects_open_json_pem_pure_jsonl_and_leaks() {
     // Mixed valid lines with a secret + E0308 salvage ONLY closed-world E0308 with ZERO secret!
     let clean = format!("{fact}INFO {tok_key}={secret}\n");
     let saved = recovery::salvage_utf8_prefix(&clean, None, IpcTermination::Success)
-        .expect("closed mixed prefix");
+        .ok_or("closed mixed prefix")?;
     assert!(saved.triage_json.contains("E0308"));
     assert!(!saved.triage_json.contains(secret));
     assert!(!saved.triage_json.contains("{{ref:log_"));
@@ -142,7 +151,7 @@ fn salvage_rejects_open_json_pem_pure_jsonl_and_leaks() {
         IpcTermination::Success,
         PresentationBinding::Offline,
     )
-    .expect("strict pre-fault prefix");
+    .ok_or("strict pre-fault prefix")?;
     assert_eq!(saved.prefix_lines, Some(1));
     assert!(saved.triage_json.contains("E0308"));
     assert!(!saved.triage_json.contains(secret));
@@ -163,6 +172,27 @@ fn salvage_rejects_open_json_pem_pure_jsonl_and_leaks() {
         )
         .is_none()
     );
+    Ok(())
+}
+
+#[test]
+fn utf8_split_at_any_byte_keeps_the_offset_and_first_failure_kind() -> io::Result<()> {
+    for (bytes, kind) in [
+        (&b"ok\n\xf0\x9f\x90"[..], Utf8FailureKind::IncompleteEof),
+        (
+            &b"ok\n\xf0\x9f\x90x\xc2"[..],
+            Utf8FailureKind::InvalidSequence,
+        ),
+    ] {
+        for cut in 0..=bytes.len() {
+            let (first, rest) = bytes.split_at(cut);
+            let reader = || Cursor::new(first).chain(Cursor::new(rest));
+            let expected = Err(utf8::Utf8Failure { offset: 3, kind });
+            assert_eq!(utf8::read_utf8(reader(), |_| Ok(()))?, expected);
+            assert_eq!(utf8::read_utf8_salvaging(reader(), |_| Ok(()))?, expected);
+        }
+    }
+    Ok(())
 }
 
 proptest! {

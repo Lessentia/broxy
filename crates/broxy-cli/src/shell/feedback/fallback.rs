@@ -12,18 +12,16 @@ use super::{
     locks::{DirLock, DropReason, ErrorText, LockBudget, StorageError, WriteMode, utc_day_now},
     losses::{self, Miss},
     recovery_store::{RECOVERY_FALLBACK_STORE, read_recovery_raw, record_automatic},
-    store::{RawStorePair, StoreLayout, encode_json, read_store_raw, update_store},
+    store::{RawStorePair, StoreLayout, read_store_raw, reasons, update_store},
 };
 use crate::domain::{
-    efficiency::{Delivery, Event, ReasonDay, Stage},
+    efficiency::{Delivery, Event, Stage},
     feedback::{Day as FeedbackDay, Sample},
 };
 use std::path::Path;
 
 const IMPACT_OVERFLOW_PREFIX: &str = concat!(env!("CARGO_PKG_VERSION"), "-impact1-overflow");
 const EFF_OVERFLOW_PREFIX: &str = concat!(env!("CARGO_PKG_VERSION"), "-efficiency1-overflow");
-const REASONS_OVERFLOW_PREFIX: &str =
-    concat!(env!("CARGO_PKG_VERSION"), "-efficiency1-reasons-overflow");
 const FACTS_OVERFLOW_PREFIX: &str =
     concat!(env!("CARGO_PKG_VERSION"), "-efficiency1-facts-overflow");
 
@@ -50,9 +48,6 @@ const fn eff_store(prefix: &'static str, archive_limit: usize, active_limit: usi
 pub(in crate::shell) const EFFICIENCY_FALLBACK_STORE: StoreLayout =
     eff_store(EFF_OVERFLOW_PREFIX, 560 * 1024, 24 * 1024);
 
-pub(in crate::shell) const REASONS_FALLBACK_STORE: StoreLayout =
-    eff_store(REASONS_OVERFLOW_PREFIX, 48 * 1024, 4 * 1024);
-
 pub(in crate::shell) const FACTS_FALLBACK_STORE: StoreLayout =
     eff_store(FACTS_OVERFLOW_PREFIX, 96 * 1024, 4 * 1024);
 
@@ -68,10 +63,10 @@ pub(in crate::shell) struct RawEfficiencySnapshot {
     pub(in crate::shell) losses: Option<Vec<u8>>,
     pub(in crate::shell) now: u64,
     pub(in crate::shell) eff_primary: RawStorePair,
-    pub(in crate::shell) rsn_primary: RawStorePair,
+    pub(in crate::shell) rsn_primary: reasons::RawReasons,
     pub(in crate::shell) facts_primary: RawStorePair,
     pub(in crate::shell) eff_fallback: RawStorePair,
-    pub(in crate::shell) rsn_fallback: RawStorePair,
+    pub(in crate::shell) rsn_fallback: reasons::RawReasons,
     pub(in crate::shell) rec_primary: RawStorePair,
     pub(in crate::shell) rec_fallback: RawStorePair,
     pub(in crate::shell) facts_fallback: RawStorePair,
@@ -140,7 +135,6 @@ pub(in crate::shell) fn read_impact_snapshot(
 pub(in crate::shell) fn read_efficiency_snapshot(
     dir: &Path,
     eff_layout: StoreLayout,
-    rsn_layout: StoreLayout,
     facts_layout: StoreLayout,
 ) -> Result<RawEfficiencySnapshot, StorageError> {
     read_snapshot(
@@ -151,10 +145,10 @@ pub(in crate::shell) fn read_efficiency_snapshot(
             Ok(RawEfficiencySnapshot {
                 now,
                 eff_primary: read_store_raw(dir, eff_layout)?,
-                rsn_primary: read_store_raw(dir, rsn_layout)?,
+                rsn_primary: reasons::PRIMARY.read(dir)?,
                 facts_primary: read_store_raw(dir, facts_layout)?,
                 eff_fallback: read_store_raw(dir, EFFICIENCY_FALLBACK_STORE)?,
-                rsn_fallback: read_store_raw(dir, REASONS_FALLBACK_STORE)?,
+                rsn_fallback: reasons::FALLBACK.read(dir)?,
                 rec_primary,
                 rec_fallback,
                 facts_fallback: read_store_raw(dir, FACTS_FALLBACK_STORE)?,
@@ -244,14 +238,7 @@ pub(in crate::shell) fn record_fallback_efficiency(
     if let Event::Finished(ref call, delivery, _, _) = event
         && needs_reason(&event)
     {
-        let res = update_store::<ReasonDay, _>(
-            dir,
-            REASONS_FALLBACK_STORE,
-            now,
-            WriteMode::Automatic,
-            |day| day.observe(call, delivery),
-            encode_json,
-        );
+        let res = reasons::FALLBACK.record(dir, now, call, delivery);
         push_health_result(&mut updates, StorageSchema::Reasons, res);
     }
     let res = record_automatic(

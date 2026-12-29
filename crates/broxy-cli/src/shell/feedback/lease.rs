@@ -3,13 +3,14 @@
 
 use super::{
     IMPACT_STORE,
-    fallback::{EFFICIENCY_FALLBACK_STORE, IMPACT_FALLBACK_STORE, REASONS_FALLBACK_STORE},
+    fallback::{EFFICIENCY_FALLBACK_STORE, IMPACT_FALLBACK_STORE},
     health::{FallbackLock, HEALTH_STORE},
     locks::{DirLock, DropReason, LockMode, StorageError, try_lock_once},
+    store::reasons,
 };
 use crate::{
     domain::storage_wait::{LockContention, ProgressWaiter, WaitBudgets, WaitPhase, WaitStep},
-    shell::efficiency::{LEGACY_STORE, REASONS_STORE},
+    shell::efficiency::LEGACY_STORE,
 };
 use std::{
     fs::{self, File},
@@ -19,7 +20,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MAX_TRACKED_FILES: usize = 7;
+const MAX_TRACKED_FILES: usize = 9;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct FileStamp {
@@ -52,6 +53,37 @@ fn capture_progress_stamp(tracked_files: &[PathBuf]) -> ProgressStamp {
         *slot = file_stamp(path);
     }
     ProgressStamp { files }
+}
+
+fn staged_write(tracked: &[PathBuf]) -> bool {
+    let Some(dir) = tracked.first().and_then(|path| path.parent()) else {
+        return false;
+    };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    // Bound the probe even with stale temporary files. Never open a candidate
+    // or treat unrelated directory activity as commit progress.
+    entries.take(64).flatten().any(|entry| {
+        let name = entry.file_name();
+        let Some((target, _)) = name
+            .to_str()
+            .and_then(|s| s.strip_prefix('.'))
+            .and_then(|s| s.rsplit_once(".tmp-"))
+        else {
+            return false;
+        };
+        tracked
+            .iter()
+            .any(|p| p.file_name() == Some(target.as_ref()))
+            && entry.metadata().is_ok_and(|m| {
+                m.is_file()
+                    && m.modified()
+                        .ok()
+                        .and_then(|t| t.elapsed().ok())
+                        .is_some_and(|age| age < Duration::from_secs(1))
+            })
+    })
 }
 
 fn probe_shared(file: &File) -> bool {
@@ -88,9 +120,11 @@ pub(in crate::shell) fn tracked_auto_paths(dir: &Path) -> [PathBuf; MAX_TRACKED_
         EFFICIENCY_FALLBACK_STORE.active_path(dir),
         IMPACT_STORE.active_path(dir),
         IMPACT_FALLBACK_STORE.active_path(dir),
-        REASONS_STORE.active_path(dir),
-        REASONS_FALLBACK_STORE.active_path(dir),
+        reasons::PRIMARY.totals.active_path(dir),
+        reasons::FALLBACK.totals.active_path(dir),
         HEALTH_STORE.active_path(dir),
+        reasons::PRIMARY.utf8.active_path(dir),
+        reasons::FALLBACK.utf8.active_path(dir),
     ]
 }
 
@@ -191,7 +225,11 @@ pub(in crate::shell) fn acquire_auto_lease(
             return Ok(AutoLease::Fallback(lock));
         }
         let stamp = capture_progress_stamp(tracked_files);
-        let step = waiter.on_busy(origin.elapsed(), stamp);
+        let now = origin.elapsed();
+        if waiter.staging_probe_due(now) && staged_write(tracked_files) {
+            waiter.on_staged_write();
+        }
+        let step = waiter.on_busy(now, stamp);
         execute_wait_step(step, &mut waiter, origin, &dir_file, &fallback)
             .map_err(AutoLeaseError::Exhausted)?;
     }
@@ -214,7 +252,11 @@ pub(in crate::shell) fn acquire_loss_lock(
             return Ok(FallbackLock::from_locked_file(lock_file));
         }
         let stamp = capture_progress_stamp(&tracked);
-        match waiter.on_busy(origin.elapsed(), stamp) {
+        let now = origin.elapsed();
+        if waiter.staging_probe_due(now) && staged_write(&tracked) {
+            waiter.on_staged_write();
+        }
+        match waiter.on_busy(now, stamp) {
             WaitStep::EnterDualShard | WaitStep::ProbeReaders => continue,
             WaitStep::Yield => thread::yield_now(),
             WaitStep::Sleep(dur) => thread::sleep(dur),
@@ -226,3 +268,7 @@ pub(in crate::shell) fn acquire_loss_lock(
 #[cfg(test)]
 #[path = "lease_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "lease_flush_tests.rs"]
+mod flush_tests;

@@ -17,6 +17,7 @@ mod steps;
 #[cfg(test)]
 mod tests;
 mod totals;
+mod utf8;
 mod wide;
 pub use action::{EnvValue, SignalEnv};
 use facts::LogViewKind;
@@ -30,6 +31,7 @@ pub use recovery::{
     RecoveryReport, RecoveryWrite, classify_recovery_observation,
 };
 pub use totals::Day;
+pub use utf8::{Utf8Day, Utf8FailureKind, Utf8History};
 
 macro_rules! categories {
     ($name:ident { $($item:ident),+ $(,)? }) => {
@@ -161,6 +163,7 @@ pub struct Call {
     pub child: Child,
     pub stage: Stage,
     pub failure_reason: FailureReason,
+    pub utf8_kind: Option<Utf8FailureKind>,
     pub partial_omissions: u64,
     pub input: Streams,
     pub abort_requested: bool,
@@ -289,6 +292,7 @@ impl Call {
             child,
             stage,
             failure_reason: FailureReason::Unknown,
+            utf8_kind: None,
             partial_omissions: 0,
             input: Streams::default(),
             abort_requested: false,
