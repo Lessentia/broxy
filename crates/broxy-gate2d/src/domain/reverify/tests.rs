@@ -23,7 +23,7 @@ fn oracle_widen(
         }
         Ok(())
     };
-    for r in armored_ranges(text) {
+    for r in reverify_ranges(text) {
         if r.start >= clause.end || r.end <= clause.start {
             continue;
         }

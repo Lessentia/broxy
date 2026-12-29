@@ -5,7 +5,7 @@ use super::{
     window::{Resolve, merge_with, prefer},
     wire::{Hit, Kind},
 };
-use broxy_proxy::domain::gate2_proto::armored_ranges;
+use broxy_proxy::domain::gate2_proto::reverify_ranges;
 use std::ops::Range;
 
 type Piece = (Range<usize>, Kind);
@@ -18,7 +18,7 @@ impl ArmoredLocks {
         if !text.as_bytes().iter().any(|&b| matches!(b, b'@' | b'{')) {
             return Self(Vec::new());
         }
-        Self(merge_overlapping_locks(armored_ranges(text)))
+        Self(merge_overlapping_locks(reverify_ranges(text)))
     }
     pub(super) fn overlaps(&self, span: &Range<usize>) -> bool {
         let idx = self.0.partition_point(|r| r.end <= span.start);

@@ -89,7 +89,7 @@ fn oracle_exact(
     rule: Option<Resolve>,
 ) -> Result<Vec<Piece>, &'static str> {
     let resolve = rule.unwrap_or(|_, _| Err("ambiguous overlap"));
-    let locks = armored_ranges(text);
+    let locks = reverify_ranges(text);
     let mut parts = Vec::new();
     for hit in hits {
         if hit.substring.is_empty() || !text.contains(&hit.substring) {
@@ -157,7 +157,7 @@ fn oracle_widen(
         }
         Ok(())
     };
-    for r in armored_ranges(text) {
+    for r in reverify_ranges(text) {
         if r.start >= clause.end || r.end <= clause.start {
             continue;
         }

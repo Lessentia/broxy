@@ -7,7 +7,7 @@ use broxy_gate2d::domain::{
     reverify::{Markers, apply, structured, structured_local, with_markers},
     wire::{Hit, Kind},
 };
-use broxy_proxy::domain::gate2_proto::armored_ranges;
+use broxy_proxy::domain::gate2_proto::{armored_ranges, reverify_ranges};
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::ops::Range;
@@ -45,7 +45,7 @@ use cases::{assert_structured_parity, assert_with_markers_parity, build_large_lo
 #[test]
 fn review_parity_on_64kib_protected_text() -> Result<(), &'static str> {
     let (text, hits) = build_large_locked_document();
-    let lock_count = armored_ranges(&text).len();
+    let lock_count = reverify_ranges(&text).len();
     assert!(
         lock_count >= 500,
         "expected hundreds of locks, got {lock_count}"
@@ -120,6 +120,21 @@ fn review_parity_on_64kib_plain_text() -> Result<(), &'static str> {
 // ---------------------------------------------------------------------------
 // 2. Adversarial nested/overlapping lock protection in `exact` (no bypass!).
 // ---------------------------------------------------------------------------
+
+#[test]
+fn truncated_reference_is_scannable_but_not_rewritable() {
+    let text = "До {{ref:open @P1 хвост";
+    let aliases = armored_ranges(text);
+    assert_eq!(aliases.len(), 1);
+    assert_eq!(text.get(aliases[0].clone()), Some("@P1"));
+    let attempt = |needle| apply(text, vec![hit(needle, Kind::Person)], |_| true);
+    assert!(attempt("До").is_ok());
+    for needle in ["open", "@P1", "хвост"] {
+        assert_eq!(attempt(needle).err(), Some("unverifiable region"));
+    }
+    let closed = "До {{ref:closed}} хвост";
+    assert!(apply(closed, vec![hit("хвост", Kind::Person)], |_| true).is_ok());
+}
 
 #[test]
 fn nested_and_overlapping_locks_cannot_be_bypassed_in_exact() {
