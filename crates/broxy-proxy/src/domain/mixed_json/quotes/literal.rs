@@ -201,8 +201,13 @@ impl LiteralState {
             self.kind = Kind::Triple(t);
             Some(i + 1)
         } else if bytes.get(i..i + 3) == Some(close) {
-            self.kind = Kind::Normal;
-            Some(i + 3)
+            let ambiguous = bytes.get(i + 3) == Some(&t.quote);
+            self.kind = if ambiguous {
+                Kind::Poisoned
+            } else {
+                Kind::Normal
+            };
+            (!ambiguous).then_some(i + 3)
         } else {
             Some(i + 1)
         }
@@ -216,7 +221,7 @@ impl LiteralState {
     ) -> Option<usize> {
         let b = *bytes.get(i)?;
         if bytes.get(i..i + 3) == Some(b"\"\"\"") || bytes.get(i..i + 3) == Some(b"'''") {
-            self.kind = if self.skipped_apostrophe {
+            self.kind = if self.skipped_apostrophe || bytes.get(i + 3) == Some(&b) {
                 Kind::Poisoned
             } else {
                 Kind::Triple(TripleState {
@@ -237,14 +242,18 @@ impl LiteralState {
         }
         match b {
             b'"' => {
-                self.kind = Kind::Quoted(QuotedState {
-                    delimiter: b'"',
-                    lead: QuoteLead::Plain,
-                    flavor: QuoteFlavor::from_flags(
-                        has_raw_prefix_before(bytes, i),
-                        has_f_prefix_before(bytes, i),
-                    ),
-                });
+                self.kind = if self.skipped_apostrophe {
+                    Kind::Poisoned
+                } else {
+                    Kind::Quoted(QuotedState {
+                        delimiter: b'"',
+                        lead: QuoteLead::Plain,
+                        flavor: QuoteFlavor::from_flags(
+                            has_raw_prefix_before(bytes, i),
+                            has_f_prefix_before(bytes, i),
+                        ),
+                    })
+                };
             }
             b'`' => {
                 self.kind = if self.skipped_apostrophe {
@@ -308,7 +317,7 @@ impl LiteralState {
 
     fn container_may_close_literal(self, container: &str) -> bool {
         match self.kind {
-            Kind::Normal => false,
+            Kind::Normal => self.skipped_apostrophe && container.as_bytes().contains(&b'\''),
             Kind::Poisoned => true,
             Kind::Quoted(q) => {
                 container.as_bytes().contains(&q.delimiter)

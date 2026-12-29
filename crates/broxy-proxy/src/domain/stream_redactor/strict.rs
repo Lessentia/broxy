@@ -171,7 +171,7 @@ impl StreamRedactor {
             ..
         } = &mut self.mode
         {
-            *return_to_mixed_at_nl = return_to_mixed;
+            *return_to_mixed_at_nl &= return_to_mixed;
         }
         buf.zeroize();
         Ok(hand_back)
@@ -222,6 +222,12 @@ impl StreamRedactor {
                     self.quotes.advance(prefix);
                     self.scan_into(prefix, rules, ctx, store, out)?;
                     self.check_size(partial)?;
+                    if partial.len() > STREAM_DOCUMENT_LIMIT {
+                        self.quotes.advance(partial);
+                        self.scan_into(partial, rules, ctx, store, out)?;
+                        self.disable_mixed_return();
+                        return Ok(false);
+                    }
                     if let RedactMode::Strict { pending, probe, .. } = &mut self.mode {
                         *probe = (partial.len() * 2).min(STREAM_DOCUMENT_LIMIT + 1);
                         pending.push_str(partial);
@@ -241,8 +247,12 @@ impl StreamRedactor {
                     self.quotes.advance_container(json);
                     self.scan_into(prefix, rules, ctx, store, out)?;
                     self.check_size(json)?;
-                    let masked = redact_doc(ctx, json)?;
-                    self.scan_into(&masked, rules, ctx, store, out)?;
+                    if self.scan.mode() != StreamMode::Normal {
+                        self.scan_into(json, rules, ctx, store, out)?;
+                    } else {
+                        let masked = redact_doc(ctx, json)?;
+                        self.scan_into(&masked, rules, ctx, store, out)?;
+                    }
                     rest = suffix;
                 }
             }

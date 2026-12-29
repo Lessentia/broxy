@@ -94,8 +94,10 @@ pub(super) fn has_raw_prefix_before(bytes: &[u8], quote_at: usize) -> bool {
         return false;
     };
     let c0 = p0.to_ascii_lowercase();
-    matches!((c0, c1), (b'b' | b'c' | b'f', b'r') | (b'r', b'b' | b'f'))
-        && has_non_ident_before(bytes, quote_at - 2)
+    matches!(
+        (c0, c1),
+        (b'b' | b'c' | b'f' | b't', b'r') | (b'r', b'b' | b'f' | b't')
+    ) && has_non_ident_before(bytes, quote_at - 2)
 }
 
 fn has_python_quote_prefix_before(bytes: &[u8], quote_at: usize) -> bool {
@@ -103,15 +105,17 @@ fn has_python_quote_prefix_before(bytes: &[u8], quote_at: usize) -> bool {
         return false;
     };
     let c1 = p1.to_ascii_lowercase();
-    if matches!(c1, b'r' | b'f' | b'b' | b'u') && has_non_ident_before(bytes, quote_at - 1) {
+    if matches!(c1, b'r' | b'f' | b'b' | b'u' | b't') && has_non_ident_before(bytes, quote_at - 1) {
         return true;
     }
     let Some(&p0) = quote_at.checked_sub(2).and_then(|i| bytes.get(i)) else {
         return false;
     };
     let c0 = p0.to_ascii_lowercase();
-    matches!((c0, c1), (b'r', b'f' | b'b') | (b'f' | b'b', b'r'))
-        && has_non_ident_before(bytes, quote_at - 2)
+    matches!(
+        (c0, c1),
+        (b'r', b'f' | b'b' | b't') | (b'f' | b'b' | b't', b'r')
+    ) && has_non_ident_before(bytes, quote_at - 2)
 }
 
 pub(super) fn rust_raw_string_opener(bytes: &[u8], at: usize) -> Option<(usize, usize)> {

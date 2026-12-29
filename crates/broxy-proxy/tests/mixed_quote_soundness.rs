@@ -165,3 +165,44 @@ fn container_js_interp_keyword_quotes_fstrings_and_raw_escapes_fail_closed()
     }
     Ok(())
 }
+
+#[test]
+fn apostrophe_strict_return_and_quad_quotes_fail_closed() -> Result<(), ProxyError> {
+    let engine = ScannerEngine::new()?;
+    let policy = ScanPolicy::default();
+    let mut vault = Vault::with_salt(VaultConfig::default(), SessionSalt::from_bytes([55; 32]));
+    let bad = r#"{"token": NaN}"#;
+    let cases = [
+        format!("log\nfunction f(){{return'a\"';}} const y = `x\"\n{bad}\n{CANARY}\n`;\n"),
+        format!("log\nx = 'a'or'b\"'; y = '''x\"\n{bad}\n{CANARY}\n'''\n"),
+        format!("log\nd = {{\"token\": NaN, \"msg\": 'a'or'b\"' + '''x\"}}\n{CANARY}\n'''}}\n"),
+        format!(
+            "log\nfunction f(){{return'a{{\"k\": \"'}} ; const y = `\"}}\n{bad}\n{CANARY}\n`;\n"
+        ),
+        format!("log\nd = {{'x': 'a'or'b{{\"k\": \"'}} ; y = '''\"}}\n{bad}\n{CANARY}\n'''\n"),
+        format!("log\nval a = \"\"\"x\"\"\"\"; val b = \"\"\"\n{bad}\n{CANARY}\n\"\"\"\n"),
+        format!("log\nvar a = \"\"\"\"hello\"\"\"\n{bad}\n{CANARY}\n\"\"\"\"\n"),
+        format!("log\nvar a = ''''hello'''\n{bad}\n{CANARY}\n''''\n"),
+        format!("log\n{{\"aaaaaaaaaaaaaaaa\":\n1}} \"bare_key\":\n\n{bad}\n"),
+        format!("log\nx = tr'a\\' ; y = '\n{bad}\n{CANARY}\n'\n"),
+    ];
+    for (idx, input) in cases.iter().enumerate() {
+        assert!(
+            Surface::Local
+                .redact_mixed_transcript(&engine, &policy, &mut vault, input, 1)
+                .is_err(),
+            "local case {idx}"
+        );
+        for width in [1, 7, 21, 42, input.len()] {
+            assert!(stream(input, width).is_err(), "stream case {idx} w={width}");
+        }
+    }
+    let benign = format!("can't read FILE\n{{\"ok\": 1}}\n{bad}\n");
+    assert!(
+        Surface::Local
+            .redact_mixed_transcript(&engine, &policy, &mut vault, &benign, 1)
+            .is_ok()
+    );
+    assert!(stream(&benign, 7).is_ok());
+    Ok(())
+}

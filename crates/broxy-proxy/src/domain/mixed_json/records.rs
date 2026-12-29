@@ -92,7 +92,7 @@ fn multiline_end(input: &str, line: &str, private_key: &dyn Fn(&str) -> bool) ->
     }
     let trailing = suffix.split_inclusive('\n').next()?;
     if !trailing.trim().is_empty() {
-        return Some(line.len());
+        return None;
     }
     end.checked_add(trailing.len())
 }
