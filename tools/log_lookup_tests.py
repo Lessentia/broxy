@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -31,6 +32,55 @@ import log_lookup_matrix as llm
 
 
 class StrategySelectionAndValidationTests(unittest.TestCase):
+    def test_only_owner_labels_primary_and_paging_is_planned(self) -> None:
+        for owner in (None, "start", "check", "read:unknown", "repeat:changed_input"):
+            with self.subTest(owner=owner):
+                calls = []
+
+                def runner(args, env, remaining):
+                    calls.append((args, env))
+                    if "--from" not in args:
+                        return ll.CliOutput(0, b"3: hit a\n", b"broxy: more matches, reuse pattern: broxy log grep --from 8\n")
+                    return ll.CliOutput(0, b"8: hit b\n", b"")
+
+                result = ll.execute_lookup(
+                    runner, "ref", ll.LookupSpec.exact_text("hit"), action=owner,
+                    emit_action_env=True,
+                )
+                self.assertEqual(result.status, ll.LookupStatus.FOUND)
+                self.assertEqual([env for _, env in calls], [
+                    {"BROXY_EFFICIENCY_ACTION": owner} if owner else None,
+                    {"BROXY_EFFICIENCY_ACTION": "read:planned"},
+                ])
+                self.assertEqual(calls[1][0][2:4], ("--from", "8"))
+
+    def test_fallback_is_forced_but_its_page_is_planned_and_diagnostic(self) -> None:
+        actions = []
+
+        def runner(args, env, remaining):
+            actions.append(env["BROXY_EFFICIENCY_ACTION"])
+            if args[1] == "facts":
+                return ll.CliOutput(0, b"", b"broxy: missing fields: #1\n")
+            if "--from" not in args:
+                return ll.CliOutput(0, b"4: id=k01\n", b"broxy: match limit, reuse pattern: broxy log grep --from 7\n")
+            return ll.CliOutput(0, b"7: id=k01 status=ready\n", b"")
+
+        result = ll.execute_lookup(runner, "ref", ll.LookupSpec.key_fields("k01", ["status"]), action="check")
+        self.assertEqual(actions, ["check", "read:missing_detail", "read:planned"])
+        self.assertEqual(result.status, ll.LookupStatus.INCONCLUSIVE)
+        self.assertEqual(result.merged_lines, ())
+        self.assertEqual(len(result.diagnostic_lines), 2)
+
+    def test_initial_action_is_validated_before_any_effect(self) -> None:
+        for spec in (
+            ll.LookupSpec.key_fields("key", ["status"]), ll.LookupSpec.key_only("key"),
+            ll.LookupSpec.exact_text("marker"), ll.LookupSpec.context_window("marker", context=3),
+            ll.LookupSpec.addressed_slice(1, 2), ll.LookupSpec.addressed_slice(1, 1, raw=True),
+        ):
+            self.assertIsNone(ll.choose_initial_call("ref", spec).action_label)
+            with self.assertRaises(ValueError):
+                ll.execute_lookup(lambda *_: self.fail("unexpected call"), "ref", spec, action="check:planned")
+
     def test_strategy_selection_maps_each_question_class(self) -> None:
         ref = "{{ref:log_demo}}"
         p_facts = ll.choose_initial_call(ref, ll.LookupSpec.key_fields("k01", ("status", "value")))
@@ -88,6 +138,92 @@ class StrategySelectionAndValidationTests(unittest.TestCase):
 
 
 class P1HonestyQueueAndBudgetTests(unittest.TestCase):
+    def test_compact_output_retains_every_number_without_unbounded_expansion(self) -> None:
+        folded = b"51..150: repeated row\n"
+        result = ll.execute_lookup(
+            lambda *_: ll.CliOutput(0, folded, b""), "ref", ll.LookupSpec.addressed_slice(51, 150),
+            budget=ll.LookupBudget(max_total_bytes=len(folded), max_slice_span=100),
+        )
+        self.assertEqual(result.status, ll.LookupStatus.FOUND)
+        self.assertEqual(result.combined_stdout, folded)
+        self.assertEqual(result.merged_lines, tuple((i, b"repeated row") for i in range(51, 151)))
+        for huge in (b"1..1000000000000: x\n", b"1..70000: x\n", b"1..40000: x\n" * 2):
+            rejected = ll.execute_lookup(
+                lambda *_: ll.CliOutput(0, huge, b""), "ref", ll.LookupSpec.exact_text("x"),
+                budget=ll.LookupBudget(max_total_bytes=64),
+            )
+            self.assertEqual(rejected.status, ll.LookupStatus.BUDGET_EXHAUSTED)
+            self.assertLessEqual(len(rejected.combined_stdout), 64)
+
+    def test_final_numbered_output_is_bounded_even_if_raw_child_fits(self) -> None:
+        for raw in (b"x" * 15 + b"\n", b"9: " + b"x" * 13):
+            result = ll.execute_lookup(
+                lambda *_: ll.CliOutput(0, raw, b""), "ref",
+                ll.LookupSpec.addressed_slice(9, 9, raw=raw.endswith(b"\n")),
+                budget=ll.LookupBudget(max_total_bytes=16),
+            )
+            self.assertEqual(result.total_bytes, 16)
+            self.assertEqual(result.status, ll.LookupStatus.BUDGET_EXHAUSTED)
+            self.assertEqual(result.error, ll.CliErrorKind.BUDGET_EXCEEDED)
+            self.assertEqual(result.combined_stdout, b"")
+
+    def test_addressed_slice_requires_exact_coverage_without_conflict(self) -> None:
+        for payload in (
+            b"3: a\n5: c\n", b"3..5: a\n4: b\n", b"2..4: a\n", b"3..6: a\n",
+            b"3: a\n4: b\n5: c\n[broxy log incomplete: omitted 2 lines]\n",
+        ):
+            result = ll.execute_lookup(
+                lambda *_: ll.CliOutput(0, payload, b""), "ref", ll.LookupSpec.addressed_slice(3, 5),
+            )
+            self.assertEqual(result.status, ll.LookupStatus.INCONCLUSIVE)
+
+    def test_addressed_slice_does_not_follow_an_out_of_range_hint(self) -> None:
+        calls = []
+
+        def runner(args, env, remaining):
+            calls.append(args[-1])
+            return ll.CliOutput(0, b"3: a\n", b"broxy: byte limit at line 4, next: broxy log slice --raw 'ref' 99..99\n")
+
+        result = ll.execute_lookup(runner, "ref", ll.LookupSpec.addressed_slice(3, 5))
+        self.assertEqual(calls, ["3..5"])
+        self.assertEqual(result.status, ll.LookupStatus.INCONCLUSIVE)
+
+    def test_missing_context_tail_and_stalled_paging_are_inconclusive(self) -> None:
+        for followup in ("tail", "page"):
+            def runner(args, env, remaining):
+                if followup == "page":
+                    return ll.CliOutput(0, b"2: hit\n", b"broxy: match limit, reuse pattern: broxy log grep --from 3\n")
+                if args[1] == "grep":
+                    return ll.CliOutput(
+                        0, b"2: hit\n",
+                        b"broxy: byte limit at line 3 (match 2), next: broxy log slice --max-bytes 128 'ref' 3..5\n",
+                    )
+                return ll.CliOutput(0, b"3: a\n5: c\n", b"")
+
+            with self.subTest(followup=followup):
+                result = ll.execute_lookup(runner, "ref", ll.LookupSpec.context_window("hit", context=3))
+                self.assertEqual(result.calls, 2)
+                self.assertEqual(result.status, ll.LookupStatus.INCONCLUSIVE)
+
+    def test_conflicting_pages_or_omitted_fields_cannot_be_found(self) -> None:
+        for output, notice in (
+            (b"3: [id=job] status=ok status=bad\n", b""),
+            (b"3: [id=job] status=ok\n", b"broxy: missing fields: #1\n"),
+            (b"3: [id=job] status=ok\n", b"broxy: partial output: omitted 1 malformed private JSON line\n"),
+        ):
+            result = ll.execute_lookup(
+                lambda *_: ll.CliOutput(0, output, notice), "ref", ll.LookupSpec.key_fields("job", ["status"]),
+            )
+            self.assertEqual(result.status, ll.LookupStatus.INCONCLUSIVE)
+
+        def pages(args, env, remaining):
+            if "--from" in args:
+                return ll.CliOutput(0, b"3: NEW\n4: hit\n", b"")
+            return ll.CliOutput(0, b"2: hit\n3: old\n", b"broxy: match limit, reuse pattern: broxy log grep --from 4\n")
+
+        result = ll.execute_lookup(pages, "ref", ll.LookupSpec.context_window("hit", context=1))
+        self.assertEqual(result.status, ll.LookupStatus.INCONCLUSIVE)
+
     def test_p1_1_foreign_mention_and_ambiguity_stay_inconclusive_never_found(self) -> None:
         # Counterexample A: foreign-owned quoted text after `facts` no-matches -> INCONCLUSIVE.
         def foreign_runner(args, _env, _rem):
@@ -259,6 +395,9 @@ class P1HonestyQueueAndBudgetTests(unittest.TestCase):
 
         def span_runner(args, _env, _rem):
             rng = args[-1]
+            self.assertEqual(args[-3:-1], ("--", "{{ref:log_x}}"))
+            self.assertEqual(_env["BROXY_EFFICIENCY_ACTION"], "start" if not slice_ranges else "read:planned")
+            self.assertLessEqual(int(args[args.index("--max-bytes") + 1]), _rem)
             slice_ranges.append(rng)
             left, right = (int(x) for x in rng.split(".."))
             self.assertLessEqual(right - left + 1, 10)
@@ -269,6 +408,7 @@ class P1HonestyQueueAndBudgetTests(unittest.TestCase):
             span_runner,
             "{{ref:log_x}}",
             ll.LookupSpec.addressed_slice(1, 25),
+            action="start",
             budget=ll.LookupBudget(max_calls=3, max_total_bytes=4096, max_slice_span=10),
         )
         self.assertEqual(chunked_ok.status, ll.LookupStatus.FOUND)
@@ -281,6 +421,7 @@ class P1HonestyQueueAndBudgetTests(unittest.TestCase):
             span_runner,
             "{{ref:log_x}}",
             ll.LookupSpec.addressed_slice(1, 25),
+            action="start",
             budget=ll.LookupBudget(max_calls=2, max_total_bytes=4096, max_slice_span=10),
         )
         self.assertEqual(chunked_cut.status, ll.LookupStatus.BUDGET_EXHAUSTED)
@@ -840,8 +981,43 @@ class P1HonestyQueueAndBudgetTests(unittest.TestCase):
             self.assertNotIn(b".local", data, builder.__name__)
             self.assertTrue(tasks, builder.__name__)
 
+    def test_cli_action_is_explicit_and_respects_opt_out_and_privacy(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            stub = Path(tmp) / "fake_broxy.sh"
+            stub.write_text(
+                "#!/bin/sh\n"
+                'printf "1: %s/%s/%s\\n" "${BROXY_EFFICIENCY_ACTION-none}" '
+                '"${BROXY_EFFICIENCY_PURPOSE-none}" "${BROXY_EFFICIENCY_REASON-none}"\n'
+            )
+            stub.chmod(0o700)
+            cmd = [sys.executable, "-I", "-B", ll.__file__, "--cli", str(stub), "--ref", "ref"]
+            for event, flags, expected in (
+                ([], {}, "none"),
+                (["--action", "check"], {}, "check"),
+                (["--action", "read:missing_detail"], {}, "read:missing_detail"),
+                (["--action", "start"], {"BROXY_FEEDBACK": "0"}, "none"),
+                (["--action", "check"], {"BROXY_EFFICIENCY": "0"}, "none"),
+            ):
+                env = {
+                    "BROXY_EFFICIENCY_ACTION": "check", "BROXY_EFFICIENCY_REASON": "planned",
+                    "BROXY_EFFICIENCY_PURPOSE": "verify", **flags,
+                }
+                proc = subprocess.run(
+                    [*cmd, *event, "grep", "--pattern", "none"], env=env,
+                    capture_output=True, text=True, timeout=10,
+                )
+                self.assertEqual(proc.returncode, 0)
+                self.assertEqual(proc.stdout, f"1: {expected}/none/none\n")
+
+            bad = subprocess.run(
+                [*cmd, "--json", "--action", "read:PRIVATE_FIXTURE", "grep", "--pattern", "none"],
+                capture_output=True, text=True, timeout=10,
+            )
+            self.assertEqual(bad.returncode, 2)
+            self.assertEqual(json.loads(bad.stdout), {"status": "cli_error", "error": "invalid_request"})
+            self.assertNotIn("PRIVATE_FIXTURE", bad.stdout + bad.stderr)
+
     def test_cli_entrypoint_preserves_stderr_notices_and_hides_canary(self) -> None:
-        import subprocess
 
         # Astra #1: `sys` is imported and `log_lookup.py` executes cleanly as a standalone script.
         self.assertTrue(hasattr(ll, "sys"))

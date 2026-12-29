@@ -473,6 +473,103 @@ def _check_both_windows(
         check_fn(win, doc[win])
 
 
+def _check_query_window(
+    win: str, data: dict[str, Any], rec: CheckRecorder, sizes: Mapping[str, int],
+) -> None:
+    """Reconcile independent pipe measurements with both representations of grep_view."""
+    def check(path: str, **expected: Any) -> None:
+        node = data
+        for key in path.split("."):
+            node = node.get(key) if isinstance(node, dict) else None
+        for key, value in expected.items():
+            actual = node.get(key) if isinstance(node, dict) else None
+            rec.expect_eq(f"{win}.{path}.{key}", actual, value)
+
+    def counts(path: str, calls: int, size: int, *, forced: int | None = None) -> None:
+        check(path, calls=calls, complete=calls, output_bytes=size)
+        if forced is not None:
+            check(path, forced_rework_calls=forced, planned_check_calls=calls - forced)
+
+    grep_bytes = sizes["text"] + sizes["context"]
+    view_bytes = sizes["facts"] + grep_bytes
+    check("metrics.log_views", status="complete")
+    counts("metrics.log_views.unattributed", 0, 0)
+    counts("metrics.log_views.log_facts_key_only", 0, 0, forced=0)
+    counts("metrics.log_views.log_facts_projected", 1, sizes["facts"], forced=1)
+    counts("metrics.log_views.log_facts", 1, sizes["facts"], forced=1)
+    counts("metrics.log_views.grep_view", 2, grep_bytes, forced=1)
+    counts("metrics.log_views.total_views", 3, view_bytes)
+    # The legacy operation already includes facts. Never add its children again.
+    counts("counts.operations.grep_view", 3, view_bytes)
+    counts("counts.operations.log_triage", 1, sizes["triage"])
+    counts("counts.operations.slice_budget", 1, sizes["slice"])
+    counts("metrics.logs", 5, sum(sizes.values()))
+
+
+def _query_rows() -> list[str]:
+    rows = [f"INFO stage {i} running " + "record " * 12 for i in range(1, 21)]
+    rows[2] = "id=job42 status=ready queue=west"
+    rows[5] = "INFO marker cobalt"
+    rows[11] = "ERROR worker halted"
+    return rows + ["INFO waiting"] * 6000
+
+
+def _scenario_query_directed_log_reads(
+    launcher: str, root: Path,
+) -> tuple[CheckRecorder, dict[str, Any]]:
+    rec = CheckRecorder()
+    sb = Sandbox.create(root, "s12")
+    rows = _query_rows()
+    sb.write_work_file("query.log", "\n".join(rows) + "\n")
+    sizes: dict[str, int] = {}
+
+    def numbered(first: int, last: int) -> bytes:
+        return "".join(f"{n}: {rows[n - 1]}\n" for n in range(first, last + 1)).encode()
+
+    with manual_proxy_session(launcher, sb) as sock:
+        capture = run_launcher(
+            launcher, ["act", "start", "run", "--triage", "--socket", sock, "--", "cat", "query.log"],
+            sandbox=sb,
+        )
+        rec.expect_eq("capture.exit", capture.returncode, 0)
+        rec.expect("capture.missing_details", b"job42" not in capture.stdout and b"marker cobalt" not in capture.stdout)
+        ref = extract_log_handle(capture.stdout)
+        if not rec.expect("capture.handle", ref is not None):
+            return rec, {}
+
+        def read(name: str, event: str, op: str, *args: str) -> bytes:
+            proc = run_launcher(
+                launcher, ["act", event, "log", op, "--socket", sock, *args], sandbox=sb,
+            )
+            rec.expect_eq(f"{name}.exit", proc.returncode, 0)
+            rec.expect_eq(f"{name}.stderr", proc.stderr, b"")
+            sizes[name] = len(proc.stdout) + len(proc.stderr)
+            return proc.stdout
+
+        facts = read("facts", "read:missing_detail", "facts", "--field", "status", "--", ref, "job42")
+        rec.expect_eq("facts.answer", facts, b"3: [id=job42] status=ready\n")
+        text = read("text", "read:missing_detail", "grep", "-C", "0", "--", ref, "marker cobalt")
+        rec.expect_eq("text.answer", text, numbered(6, 6))
+        context = read("context", "check", "grep", "-C", "3", "--", ref, "worker halted")
+        rec.expect_eq("context.answer", context, numbered(9, 15))
+        section = read("slice", "read:planned", "slice", "--max-bytes", "4096", "--", ref, "11..13")
+        rec.expect_eq("slice.answer", section, numbered(11, 13))
+        triage = json.loads(read("triage", "check", "triage", ref))
+        rec.expect_eq("triage.lines", triage.get("total_lines"), len(rows))
+        rec.expect_eq("triage.errors", triage.get("error_lines"), 1)
+        rec.expect_eq("triage.complete", triage.get("drill_needed"), False)
+        frames = triage.get("frames")
+        if rec.expect("triage.frame", isinstance(frames, list) and len(frames) == 1):
+            rec.expect_eq("triage.line", frames[0].get("line"), 12)
+            rec.expect_eq("triage.excerpt", frames[0].get("excerpt"), rows[11])
+            rec.expect_eq("triage.count", frames[0].get("count"), 1)
+
+    eff = read_efficiency(launcher, sb, rec, "query")
+    if eff is not None:
+        _check_both_windows(eff, rec, lambda win, data: _check_query_window(win, data, rec, sizes))
+    return rec, {f"{name}_bytes": size for name, size in sizes.items()}
+
+
 def _scenario_act_all_events_and_command_forms(
     launcher: str,
     root: Path,
@@ -1795,6 +1892,7 @@ def run_suite(launcher: str, tmp_root: str) -> tuple[int, dict[str, Any]]:
 
         ordered: list[tuple[str, Any]] = [
             ("act_all_events_and_command_forms", _scenario_act_all_events_and_command_forms),
+            ("query_directed_log_reads", _scenario_query_directed_log_reads),
             ("act_scrubs_stale_env_and_preserves_switch", _scenario_act_scrubs_stale_env_and_preserves_switch),
             ("act_rejections_before_effect", _scenario_act_rejections_before_effect),
             ("legacy_path_unchanged", _scenario_legacy_path_unchanged),
