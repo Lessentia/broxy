@@ -144,6 +144,24 @@
     return node;
   }
 
+  function formatTrainingDurationPill(rawSeconds) {
+    const secs = Number(rawSeconds);
+    if (!Number.isFinite(secs) || secs <= 0) {
+      return "Время: н/д";
+    }
+    if (secs < 60) {
+      const rounded = Number(secs.toFixed(2));
+      if (rounded >= 60) {
+        return "1 мин";
+      }
+      if (rounded <= 0) {
+        return "<0.01 сек";
+      }
+      return `${rounded} сек`;
+    }
+    return `${Math.round(secs / 60)} мин`;
+  }
+
   function showToast(message, tone) {
     const slot = document.getElementById("toast-slot");
     if (!slot) {
@@ -1085,10 +1103,7 @@
           el("span", { className: "pill-tag mono", text: `${Number(tr.cu_spent || 0).toFixed(2)} CU` }),
           el("span", {
             className: "pill-tag mono",
-            text:
-              Number(tr.duration_seconds || 0) > 0
-                ? `${Math.round(Number(tr.duration_seconds) / 60)} мин`
-                : "Время: н/д",
+            text: formatTrainingDurationPill(tr.duration_seconds),
           })
         )
       ),
