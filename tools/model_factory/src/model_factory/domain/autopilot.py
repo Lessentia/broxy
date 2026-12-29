@@ -263,6 +263,7 @@ def compute_rolling_spend(spend_history: Sequence[AutopilotSpendEntry], now_utc:
 def evaluate_autopilot_tick(
     config: AutopilotConfig, state: AutopilotState, quota: ColabQuotaSnapshot | None, *,
     has_unconfirmed_release: bool, backlog_items: Sequence[BacklogItem], now_utc: datetime,
+    max_quota_age_s: int = 1800,
 ) -> AutopilotTickDecision:
     now = _utc(now_utc)
     window = classify_utc_window(now, config)
@@ -276,13 +277,13 @@ def evaluate_autopilot_tick(
     }
 
     def decision(status: AutopilotStatus, reason: str,
-                 item: BacklogItem | None = None) -> AutopilotTickDecision:
+                 item: BacklogItem | None = None, *, reason_code: str | None = None) -> AutopilotTickDecision:
         return AutopilotTickDecision(
             should_run=item is not None, effective_dry_run=config.mode is not AutopilotMode.ARMED_LIVE,
             status=status, active_window=window, selected_backlog_id=item.backlog_id if item else None,
             estimated_cu=item.estimated_cu if item else 0.0, estimated_usd=item.estimated_usd if item else 0.0,
             **{key: float(value) for key, value in totals.items()}, **caps,
-            reason_code=status.value, reason_ru=reason,
+            reason_code=reason_code or status.value, reason_ru=reason,
         )
 
     if config.mode is AutopilotMode.DISARMED:
@@ -295,6 +296,20 @@ def evaluate_autopilot_tick(
                         "Освобождение машины Colab не подтверждено (RELEASE_UNCONFIRMED).")
     if not isinstance(quota, ColabQuotaSnapshot):
         raise ValidationError("A current Colab quota snapshot is required")
+    if quota.source == "unavailable":
+        return decision(
+            AutopilotStatus.BLOCKED_LOW_RESERVE,
+            "Баланс Google Colab ещё не проверен (обновите квоту Colab / quota unavailable).",
+            reason_code="QUOTA_UNAVAILABLE",
+        )
+    if config.mode is AutopilotMode.ARMED_LIVE:
+        quota_age_s = (now - _timestamp(quota.captured_at_utc)).total_seconds()
+        if quota_age_s > max_quota_age_s or quota_age_s < -300:
+            return decision(
+                AutopilotStatus.BLOCKED_LOW_RESERVE,
+                "Снимок квоты Google Colab устарел (требуется свежая проверка / quota stale).",
+                reason_code="QUOTA_STALE",
+            )
     if require_int(quota.active_assignments, "active_assignments", minimum=0) or quota.active_session_names:
         return decision(AutopilotStatus.BLOCKED_ACTIVE_VM, "В Colab уже занята виртуальная машина (VM).")
 

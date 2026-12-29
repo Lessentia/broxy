@@ -8,6 +8,7 @@ Run with:
 from __future__ import annotations
 
 import argparse
+from dataclasses import replace
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -385,8 +386,17 @@ def _autopilot_snapshot_for_store(
     store: FactoryStore,
     runner: ColabRunner,
 ) -> dict[str, Any]:
+    quota = store.get_latest_quota()
+    if quota is None:
+        quota = ColabQuotaSnapshot(
+            captured_at_utc=_utc_now_iso(),
+            balance_cu=0.0,
+            usage_rate_cu_hr=0.0,
+            active_assignments=0,
+            source="unavailable",
+        )
     return daemon.get_snapshot(
-        store.get_latest_quota(),
+        quota,
         has_unconfirmed_release=bool(store.has_unconfirmed_release() or runner.has_unconfirmed_release()),
         backlog_items=store.list_backlog(),
     )
@@ -636,8 +646,10 @@ def _cmd_autopilot_tick(args: argparse.Namespace) -> int:
     runner = _build_colab_runner(data_dir=data_dir, repo_root=repo_root, colab_bin=Path(args.colab_bin))
     daemon = _build_autopilot_daemon(data_dir, repo_root)
 
+    live_tick = (not bool(args.dry_run)) and (daemon.load_config().mode is AutopilotMode.ARMED_LIVE)
+
     def _probe_quota() -> ColabQuotaSnapshot:
-        if args.probe_colab:
+        if args.probe_colab or live_tick:
             snap = runner.probe_usage()
             store.record_quota_snapshot(snap)
             return snap
@@ -667,6 +679,7 @@ def _cmd_autopilot_tick(args: argparse.Namespace) -> int:
         quota_probe_fn=_probe_quota,
         cycle_executor_fn=_exec_cycle,
         force_dry_run=bool(args.dry_run),
+        has_unconfirmed_release_fn=runner.has_unconfirmed_release,
     )
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
@@ -676,16 +689,18 @@ def _cmd_autopilot_install_timer(args: argparse.Namespace) -> int:
     repo_root = Path(args.repo_root).resolve()
     data_dir = Path(args.data_dir).resolve()
     unit_dir = Path(args.unit_dir).resolve()
+    daemon = _build_autopilot_daemon(data_dir, repo_root)
     inhibit_path = Path(args.inhibit_bin).resolve() if args.inhibit_bin else None
     if inhibit_path is not None and not inhibit_path.exists():
         inhibit_path = None
+    interval_minutes = int(args.interval_minutes)
     service_text, timer_text = render_systemd_units(
         factory_script=Path(__file__).resolve(),
         repo_root=repo_root,
         data_dir=data_dir,
         python_bin=Path(args.python_bin).resolve(),
         inhibit_bin=inhibit_path,
-        interval_minutes=int(args.interval_minutes),
+        interval_minutes=interval_minutes,
         slice_name=str(args.slice),
         wall_timeout_s=int(args.wall_timeout_s),
     )
@@ -696,11 +711,28 @@ def _cmd_autopilot_install_timer(args: argparse.Namespace) -> int:
         allowed_write_roots=[data_dir, unit_dir],
     )
     verify_result = verify_systemd_units_syntax(unit_dir / SERVICE_NAME, unit_dir / TIMER_NAME)
+    if verify_result.get("available") and not verify_result.get("ok"):
+        uninstall_systemd_units(unit_dir, allowed_write_roots=[data_dir, unit_dir])
+        print(
+            json.dumps(
+                {
+                    "status": "verification_failed_rolled_back",
+                    "unit_dir": str(unit_dir),
+                    "verify": verify_result,
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+            file=sys.stderr,
+        )
+        return 2
+    daemon.save_config(replace(daemon.load_config(), timer_interval_minutes=interval_minutes))
     print(
         json.dumps(
             {
                 "status": "installed_disabled",
                 "unit_dir": str(unit_dir),
+                "interval_minutes": interval_minutes,
                 "digests": digests,
                 "verify": verify_result,
                 "note": "Units written without daemon-reload/enable/start; enable explicitly after owner sign-off.",
@@ -780,6 +812,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
                 quota_probe_fn=_cached_quota,
                 cycle_executor_fn=lambda *, backlog_id, dry_run: {"status": "dry_run", "backlog_id": backlog_id},
                 force_dry_run=True,
+                has_unconfirmed_release_fn=runner.has_unconfirmed_release,
             )
         else:
             raise ValidationError(f"Unsupported autopilot action: {action}")

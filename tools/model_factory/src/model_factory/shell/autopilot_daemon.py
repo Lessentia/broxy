@@ -201,6 +201,7 @@ class AutopilotDaemon:
     def run_tick(
         self, *, store: FactoryStore, quota_probe_fn: Callable[[], ColabQuotaSnapshot],
         cycle_executor_fn: Callable[..., Mapping[str, Any]], force_dry_run: bool = False,
+        has_unconfirmed_release_fn: Callable[[], bool] | None = None,
         now_utc: datetime | None = None,
     ) -> dict[str, Any]:
         """Call executor(backlog_id=..., dry_run=...) at most once, never retry on TypeError.
@@ -220,7 +221,8 @@ class AutopilotDaemon:
                 self._save("state.json", state)
 
             armed = config.mode is not AutopilotMode.DISARMED and not state.circuit_breaker_tripped
-            unconfirmed = armed and bool(store.has_unconfirmed_release())
+            disk_unconfirmed = bool(has_unconfirmed_release_fn()) if (armed and has_unconfirmed_release_fn is not None) else False
+            unconfirmed = armed and (bool(store.has_unconfirmed_release()) or disk_unconfirmed)
             probe = armed and not unconfirmed
             quota = quota_probe_fn() if probe else None
             backlog = store.list_backlog() if probe else ()

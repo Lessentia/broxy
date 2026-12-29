@@ -45,7 +45,7 @@ def render_systemd_units(
     root = _absolute(repo_root, "repo_root")
     argv = [
         _absolute(python_bin, "python_bin"), "-OB", _absolute(factory_script, "factory_script"),
-        "--repo-root", root, "--data-dir", _absolute(data_dir, "data_dir"), "autopilot", "tick",
+        "--repo-root", root, "--data-dir", _absolute(data_dir, "data_dir"), "autopilot", "tick", "--probe-colab",
     ]
     if inhibit_bin is not None:
         argv[:0] = [

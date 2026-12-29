@@ -49,8 +49,9 @@ LOCAL = replace(TASK, backlog_id="local", recommended_backend=ComputeBackend.VIN
 REPLY = {"outcome": "succeeded", "cycle_id": "cycle-1", "cu_spent": 1.8, "usd_spent": 0.09}
 
 
-def decide(config=LIVE, state=AutopilotState(), quota=QUOTA, *, items=(TASK,), now=NOW, release=False):
-    return evaluate_autopilot_tick(config, state, quota, backlog_items=items, now_utc=now,
+def decide(config=LIVE, state=AutopilotState(), quota=None, *, items=(TASK,), now=NOW, release=False):
+    active_quota = replace(QUOTA, captured_at_utc=now.isoformat()) if quota is None else quota
+    return evaluate_autopilot_tick(config, state, active_quota, backlog_items=items, now_utc=now,
                                    has_unconfirmed_release=release)
 
 
@@ -375,7 +376,7 @@ class TestUserUnits(TempCase):
             self.assertIn(line, service.splitlines())
         self.assertIn(f"ExecStart=/usr/bin/vintctl-rs inhibit --name {SERVICE_NAME} --class batch --ttl 300 -- "
                       f"/usr/bin/python3.13 -OB {self.root}/factory.py --repo-root {self.root} "
-                      f"--data-dir {self.root}/data autopilot tick\n", service)
+                      f"--data-dir {self.root}/data autopilot tick --probe-colab\n", service)
         for line in ("OnActiveSec=17min", "OnUnitInactiveSec=17min", "RandomizedDelaySec=60",
                      "FixedRandomDelay=true", "AccuracySec=1s", "Persistent=false", f"Unit={SERVICE_NAME}"):
             self.assertIn(line, timer.splitlines())
@@ -471,6 +472,90 @@ class TestUserUnits(TempCase):
         self.assertGreater(snap["bytes"], 20000)
         app_js = (Path(__file__).resolve().parents[1] / "src/model_factory/web/app.js").read_text(encoding="utf-8")
         self.assertIn("function formatTrainingDurationPill", app_js)
+
+    def test_p1_disk_sentinel_stale_quota_unavailable_quota_and_timer_rollback(self):
+        # P1-3: Stale quota snapshot (>30 min old) must be refused for ARMED_LIVE admission.
+        stale_quota = ColabQuotaSnapshot("2020-01-01T00:00:00Z", 50.0, 0.0, 0, source="colab_cli")
+        stale_decision = evaluate_autopilot_tick(
+            LIVE, AutopilotState(), stale_quota, has_unconfirmed_release=False, backlog_items=(TASK,), now_utc=NOW,
+        )
+        self.assertFalse(stale_decision.should_run)
+        self.assertEqual(stale_decision.reason_code, "QUOTA_STALE")
+
+        # P1-2: Unavailable quota snapshot fails closed without raising ValidationError.
+        unavail_quota = ColabQuotaSnapshot(NOW.isoformat(), 0.0, 0.0, 0, source="unavailable")
+        unavail_decision = evaluate_autopilot_tick(
+            LIVE, AutopilotState(), unavail_quota, has_unconfirmed_release=False, backlog_items=(TASK,), now_utc=NOW,
+        )
+        self.assertFalse(unavail_decision.should_run)
+        self.assertEqual(unavail_decision.reason_code, "QUOTA_UNAVAILABLE")
+
+        # P1-1: Disk Colab release sentinel (via has_unconfirmed_release_fn) blocks run_tick even when SQLite is clean.
+        daemon = AutopilotDaemon(self.root / "ap_disk", allowed_write_roots=[self.root])
+        store = FactoryStore(self.root / "ap_disk_store.db", allowed_write_roots=[self.root])
+        store.initialize()
+        store.seed_atomic([], [TASK])
+        daemon.save_config(LIVE)
+        probe = Mock(return_value=QUOTA)
+        execute = Mock(return_value=REPLY)
+        blocked = daemon.run_tick(
+            store=store, quota_probe_fn=probe, cycle_executor_fn=execute,
+            has_unconfirmed_release_fn=lambda: True, now_utc=NOW,
+        )
+        self.assertEqual(blocked["status"], "BLOCKED_UNCONFIRMED_RELEASE")
+        probe.assert_not_called()
+        execute.assert_not_called()
+
+        # P1-2 & P2-1 & P2-2 via CLI: fresh DB without cached quota + custom interval + failed unit rollback.
+        factory_script = Path(__file__).resolve().parents[1] / "factory.py"
+        data_dir = self.root / "cli_p1p2"
+        unit_dir = self.root / "systemd_p1p2"
+        data_dir.mkdir()
+        env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"))
+
+        def run_cli(*cli_args: str, expected_rc: int = 0) -> dict:
+            proc = subprocess.run(
+                [sys.executable, "-OB", str(factory_script), "--data-dir", str(data_dir), *cli_args],
+                capture_output=True, text=True, env=env, timeout=25,
+            )
+            self.assertEqual(proc.returncode, expected_rc, proc.stderr or proc.stdout)
+            return json.loads(proc.stdout) if proc.returncode == 0 else json.loads(proc.stderr)
+
+        run_cli("seed")
+        # Arm live on fresh DB with NO cached quota -> status & snapshot MUST succeed (no ValidationError / HTTP 400)!
+        run_cli("autopilot", "arm", "--mode", "live", "--owner-approved-steps-1-2")
+        st = run_cli("autopilot", "status")
+        self.assertEqual(st["config"]["mode"], "ARMED_LIVE")
+        self.assertEqual(st["decision"]["reason_code"], "QUOTA_UNAVAILABLE")
+        self.assertFalse(st["decision"]["should_run"])
+        run_cli("snapshot", "--output", str(data_dir / "fresh_armed.html"))
+
+        # Disk sentinel blocks CLI tick even if SQLite has no unconfirmed release.
+        colab_dir = data_dir / "colab"
+        colab_dir.mkdir(parents=True, exist_ok=True)
+        (colab_dir / "unconfirmed_release.json").write_text('{"entries":{"job-1":{"job_uuid":"job-1"}}}', encoding="utf-8")
+        tick_blocked = run_cli("autopilot", "tick")
+        self.assertEqual(tick_blocked["status"], "BLOCKED_UNCONFIRMED_RELEASE")
+
+        # P2-2: install-timer syncs interval_minutes into config.json.
+        inst = run_cli("autopilot", "install-timer", "--unit-dir", str(unit_dir), "--interval-minutes", "17")
+        self.assertEqual(inst["interval_minutes"], 17)
+        st_after = run_cli("autopilot", "status")
+        self.assertEqual(st_after["config"]["timer_interval_minutes"], 17)
+
+        # P2-1: Failed systemd-analyze verification rolls back unit files and exits 2.
+        if shutil.which("systemd-analyze"):
+            bad_unit_dir = self.root / "systemd_bad"
+            bad_out = run_cli(
+                "autopilot", "install-timer",
+                "--unit-dir", str(bad_unit_dir),
+                "--inhibit-bin", "",
+                "--python-bin", "/nonexistent/python3.99",
+                expected_rc=2,
+            )
+            self.assertEqual(bad_out["status"], "verification_failed_rolled_back")
+            self.assertFalse((bad_unit_dir / SERVICE_NAME).exists())
+            self.assertFalse((bad_unit_dir / TIMER_NAME).exists())
 
     def test_zero_assert_statements_in_all_four_files(self):
         src = Path(__file__).resolve().parents[1] / "src" / "model_factory"
