@@ -756,6 +756,34 @@ class TestUserUnits(TempCase):
         self.assertEqual(t2["state"]["total_live_cycles"], 1)
         self.assertEqual(calls_log.read_text(encoding="utf-8").splitlines(), ["synth", "train", "eval"])
 
+        # Hardening regressions: reject control chars (TAB/ESC/DEL) and outside-root executable symlinks across all 3 hooks.
+        from model_factory.shell.live_recipe import load_live_recipe
+
+        outside_dir = self.root / "outside_exec"
+        outside_dir.mkdir()
+        outside_bin = outside_dir / "runner.sh"
+        outside_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        outside_bin.chmod(0o755)
+        symlink_exe = hooks_dir / "sneaky_exe"
+        symlink_exe.symlink_to(outside_bin)
+
+        base_recipe = json.loads((data_dir / "autopilot" / "live_recipe.json").read_text(encoding="utf-8"))
+        for field in ("synth_command", "train_command", "eval_command"):
+            bad_sym = dict(base_recipe)
+            bad_sym[field] = [str(symlink_exe)]
+            sym_path = data_dir / "autopilot" / f"bad_sym_{field}.json"
+            sym_path.write_text(json.dumps(bad_sym), encoding="utf-8")
+            with self.assertRaises(PrivacyViolationError):
+                load_live_recipe(sym_path, allowed_read_roots=[data_dir])
+
+            for ctrl_name, ctrl_ch in (("tab", "\t"), ("esc", "\x1b"), ("del", "\x7f")):
+                bad_ctrl = dict(base_recipe)
+                bad_ctrl[field] = [sys.executable, f"--flag{ctrl_ch}x"]
+                ctrl_path = data_dir / "autopilot" / f"bad_{ctrl_name}_{field}.json"
+                ctrl_path.write_text(json.dumps(bad_ctrl), encoding="utf-8")
+                with self.assertRaises(ValidationError):
+                    load_live_recipe(ctrl_path, allowed_read_roots=[data_dir])
+
     def test_zero_assert_statements_in_all_four_files(self):
         src = Path(__file__).resolve().parents[1] / "src" / "model_factory"
         for path in (src / "domain/autopilot.py", src / "shell/autopilot_daemon.py",

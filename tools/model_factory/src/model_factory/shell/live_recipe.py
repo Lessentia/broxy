@@ -51,6 +51,46 @@ from model_factory.shell.store import FactoryStore
 
 LIVE_RECIPE_FILENAME = "live_recipe.json"
 _ALLOWED_TRAIN_MODES = frozenset({"command", "colab_runner"})
+_SYSTEM_BIN_ROOTS: tuple[Path, ...] = (
+    Path("/usr/bin"),
+    Path("/bin"),
+    Path("/usr/local/bin"),
+)
+
+
+def _is_under_root(path: Path, root: Path) -> bool:
+    try:
+        path.relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
+def _validate_executable(exe: Path, name: str, *, allowed_read_roots: Sequence[Path]) -> None:
+    if not exe.is_absolute():
+        raise ValidationError(f"{name}[0] must be an absolute executable path")
+    if ".." in exe.parts:
+        raise ValidationError(f"{name}[0] must not contain parent traversal")
+    if is_forbidden_path(exe):
+        raise PrivacyViolationError(f"{name}[0] points to a protected path")
+    if not exe.exists():
+        raise ValidationError(f"{name}[0] executable not found: {exe}")
+    resolved = exe.resolve(strict=True)
+    if is_forbidden_path(resolved) or not resolved.is_file():
+        raise PrivacyViolationError(f"{name}[0] resolved executable is invalid or protected")
+    resolved_system = tuple(root.resolve(strict=False) for root in _SYSTEM_BIN_ROOTS if root.exists())
+    if exe.is_symlink():
+        # Only allow standard system-bin symlinks (e.g. /usr/bin/python3 -> /usr/bin/python3.13)
+        # where both the symlink itself and its resolved target stay strictly inside system bin roots.
+        in_sys = any(_is_under_root(exe, r) for r in _SYSTEM_BIN_ROOTS) and any(
+            _is_under_root(resolved, r) for r in resolved_system
+        )
+        if not in_sys:
+            raise PrivacyViolationError(f"{name}[0] symlink executable outside system bin roots rejected")
+        return
+    if any(_is_under_root(resolved, r) for r in resolved_system):
+        return
+    assert_path_allowed_for_read(exe, allowed_read_roots)
 
 
 def _validate_command_argv(
@@ -64,25 +104,18 @@ def _validate_command_argv(
     cleaned: list[str] = []
     for idx, token in enumerate(argv):
         text = require_str(token, f"{name}[{idx}]")
-        if any(ch in text for ch in ("\n", "\r", "\x00")):
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
             raise ValidationError(f"{name}[{idx}] contains control characters")
         assert_clean_text(text, location=f"{name}[{idx}]")
         cleaned.append(text)
-    exe = Path(cleaned[0])
-    if not exe.is_absolute():
-        raise ValidationError(f"{name}[0] must be an absolute executable path")
-    if is_forbidden_path(exe):
-        raise PrivacyViolationError(f"{name}[0] points to a protected path")
-    if not exe.is_file():
-        raise ValidationError(f"{name}[0] executable not found: {exe}")
-    # If a script path is passed in argv[1:], ensure it does not hit forbidden paths
-    # and verify script files inside allowed_read_roots when referencing local files.
+    _validate_executable(Path(cleaned[0]), name, allowed_read_roots=allowed_read_roots)
+    # Verify any absolute paths in argv[1:] stay inside allowed_read_roots and avoid protected paths.
     for idx, token in enumerate(cleaned[1:], start=1):
         if token.startswith("/"):
             candidate = Path(token)
             if is_forbidden_path(candidate):
                 raise PrivacyViolationError(f"{name}[{idx}] references protected path")
-            if candidate.exists():
+            if candidate.exists() or candidate.is_symlink():
                 assert_path_allowed_for_read(candidate, allowed_read_roots)
     return tuple(cleaned)
 
