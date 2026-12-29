@@ -300,8 +300,18 @@ pub fn decide_guarded_or_precision(
     {
         return Decision::Safe;
     }
+    // Numbered clinical items need a proof for the entire body. The isolated
+    // pathology rule cannot vouch for neighboring clauses or a second hit.
+    let clinical_item = text.trim_start().starts_with(char::is_numeric)
+        && (row.kinds.contains(&Some(Kind::Patient))
+            || hits.iter().any(|h| h.kind == Kind::Patient));
+    let verified = if clinical_item {
+        patient::reference::verified(text, row, hits)
+    } else {
+        hits_non_personal
+    };
     if public
-        && hits_non_personal
+        && verified
         && !code_text_person
         && (row.kinds.iter().any(Option::is_none) || row.kinds[0] != row.kinds[1])
     {

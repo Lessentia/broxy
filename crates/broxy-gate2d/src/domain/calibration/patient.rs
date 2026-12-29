@@ -1,3 +1,5 @@
+pub(super) mod reference;
+
 use super::Hit;
 
 /// Admits ONLY a single verified clinical pathology lexeme or closed 2-word anatomical form
