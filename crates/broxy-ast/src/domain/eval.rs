@@ -147,6 +147,8 @@ fn literal_value(kind: &str, raw: &str) -> WordValue {
         "raw_string" => WordValue::literal(unquote(raw, "'")),
         "ansi_c_string" => decode_ansi_c_escapes(unquote(raw, "$'"))
             .map_or_else(WordValue::default, WordValue::literal),
+        // Check the size before allocating a decoded copy when no escape is present.
+        _ if !raw.contains('\\') => WordValue::literal(raw),
         "string_content" => WordValue::literal(unescape(raw, Quoting::Double)),
         _ => WordValue::literal(unescape(raw, Quoting::Bare)),
     }

@@ -171,25 +171,34 @@ impl Collector {
         let mut words = Vec::new();
         let mut cursor = node.walk();
         for child in node.named_children(&mut cursor) {
-            // Expansions affect subsequent arguments and the inherited environment.
-            let writes = flow::widen_writes(child, src, env);
-            if let Some(local) = &mut child_env {
-                for name in writes {
-                    local.widen_unknown(&name);
+            let kind = child.kind();
+            let target = if kind == "command_name" {
+                child.named_child(0).unwrap_or(child)
+            } else {
+                child
+            };
+            // Inspect every expansion, including extra nodes in a recovered name.
+            let expansion = if kind == "command_name" && child.named_child_count() != 1 {
+                child
+            } else {
+                target
+            };
+            if expansion.child_count() != 0 {
+                let writes = flow::widen_writes(expansion, src, env);
+                if let Some(local) = &mut child_env {
+                    for name in writes {
+                        local.widen_unknown(&name);
+                    }
                 }
             }
-            match child.kind() {
+            match kind {
                 "variable_assignment" => {
                     let local = child_env.get_or_insert_with(|| env.clone());
                     self.assign(child, src, local, true);
                 }
-                "command_name" => {
-                    let target = child.named_child(0).unwrap_or(child);
-                    words.push(self.eval_word(target, src, env));
-                }
                 "comment" => {}
                 kind if syntax::is_redirect(kind) => self.children(child, src, env),
-                _ => words.push(self.eval_word(child, src, env)),
+                _ => words.push(self.eval_word(target, src, env)),
             }
         }
         self.command_path.push(node.byte_range());
