@@ -1,0 +1,431 @@
+"""Offline proof of the 24/7 gates, durable single tick, and user unit generator."""
+
+from __future__ import annotations
+
+import ast
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+import fcntl
+import hashlib
+import json
+from pathlib import Path
+import shutil
+import stat
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+from model_factory.domain.autopilot import (
+    AutopilotConfig, AutopilotMode, AutopilotSpendEntry, AutopilotState, AutopilotStatus,
+    apply_tick_outcome, classify_utc_window, compute_rolling_spend, evaluate_autopilot_tick,
+)
+from model_factory.domain.types import (
+    BacklogItem, BacklogStatus, ColabQuotaSnapshot, ColabRunRecord, ColabRunState,
+    ComputeBackend, ModelRole, ModelTrack, PrivacyViolationError, ValidationError,
+)
+from model_factory.shell.autopilot_daemon import AutopilotDaemon
+from model_factory.shell.store import FactoryStore
+from model_factory.shell.systemd_units import (
+    SERVICE_NAME, TIMER_NAME, install_systemd_units, render_systemd_units,
+    uninstall_systemd_units, verify_systemd_units_syntax,
+)
+
+
+NOW = datetime(2026, 12, 28, 12, tzinfo=UTC)
+QUOTA = ColabQuotaSnapshot(NOW.isoformat(), 50.0, 0.0, 0)
+LIVE = AutopilotConfig(mode=AutopilotMode.ARMED_LIVE, owner_approved_steps_1_2=True)
+TASK = BacklogItem(
+    backlog_id="train", priority="P1", track=ModelTrack.GATE2_152FZ, role=ModelRole.STUDENT,
+    status=BacklogStatus.QUEUED, title_ru="Обучение", user_benefit_ru="Проверка качества",
+    hypothesis_ru="Меньше ошибок", recommended_backend=ComputeBackend.COLAB_T4,
+    estimated_cu=2.0, estimated_usd=0.1, estimated_minutes=45, prerequisites_ru=(),
+    drop_reason_ru=None, return_trigger_ru="После проверки",
+)
+LOCAL = replace(TASK, backlog_id="local", recommended_backend=ComputeBackend.VINT_CPU,
+                estimated_cu=0.0, estimated_usd=0.0, priority="P2", status=BacklogStatus.READY)
+REPLY = {"outcome": "succeeded", "cycle_id": "cycle-1", "cu_spent": 1.8, "usd_spent": 0.09}
+
+
+def decide(config=LIVE, state=AutopilotState(), quota=QUOTA, *, items=(TASK,), now=NOW, release=False):
+    return evaluate_autopilot_tick(config, state, quota, backlog_items=items, now_utc=now,
+                                   has_unconfirmed_release=release)
+
+
+def spend(hours=1, cu=1.0, usd=0.05, *, outcome="succeeded", window="day", now=NOW):
+    return AutopilotSpendEntry((now - timedelta(hours=hours)).isoformat(), window,
+                               cu, usd, "past-cycle", outcome)
+
+
+class TestAdmission(unittest.TestCase):
+    def test_live_requires_explicit_boolean_approval_in_constructor_and_json(self):
+        self.assertEqual(AutopilotConfig.from_dict({}).mode, AutopilotMode.DISARMED)
+        self.assertEqual(AutopilotConfig.from_dict(json.loads(json.dumps(LIVE.to_dict()))), LIVE)
+        for value in (False, 1, None, "true"):
+            with self.subTest(value=value), self.assertRaises(ValidationError):
+                AutopilotConfig(mode=AutopilotMode.ARMED_LIVE, owner_approved_steps_1_2=value)
+            with self.assertRaises(ValidationError):
+                AutopilotConfig.from_dict({"mode": "ARMED_LIVE", "owner_approved_steps_1_2": value})
+        with self.assertRaises(ValidationError):
+            AutopilotConfig.from_dict({"mode": "ARMED_LIVE"})
+
+    def test_bad_configuration_and_corrupt_state_fail_closed(self):
+        for key, value in (
+            ("mode", "LIVE"), ("unknown", 1), ("day_start_hour_utc", -1),
+            ("day_end_hour_utc", 24), ("day_end_hour_utc", 6), ("night_cu_cap", True),
+            ("daily_cu_cap", float("nan")), ("day_usd_cap", float("inf")), ("min_reserve_cu", -1),
+            ("max_consecutive_failures", 0), ("cooldown_minutes_after_cycle", -1),
+            ("cooldown_minutes_after_failure", 1.5), ("timer_interval_minutes", 4),
+            ("allow_colab_in_day", 0), ("allow_colab_in_night", "false"),
+        ):
+            with self.subTest(key=key), self.assertRaises(ValidationError):
+                AutopilotConfig.from_dict({key: value})
+        for data in ({"spend_history": [{}]}, {"last_failure_at_utc": "yesterday"},
+                     {"consecutive_failures": -1}, {"circuit_breaker_tripped": 0},
+                     {"last_tick_status": "other"}, {"spend_history": [dict(spend().to_dict(), cu_spent=-1)]}):
+            with self.subTest(data=data), self.assertRaises(ValidationError):
+                AutopilotState.from_dict(data)
+
+    def test_priority_of_all_early_gates(self):
+        tripped = AutopilotState(circuit_breaker_tripped=True)
+        cooling = AutopilotState(last_failure_at_utc=NOW.isoformat())
+        busy = replace(QUOTA, active_assignments=1, balance_cu=0.0)
+        checks = (
+            (decide(AutopilotConfig(), tripped, busy, release=True), AutopilotStatus.DISARMED),
+            (decide(LIVE, tripped, busy, release=True), AutopilotStatus.TRIPPED_CIRCUIT_BREAKER),
+            (decide(LIVE, cooling, busy, release=True), AutopilotStatus.BLOCKED_UNCONFIRMED_RELEASE),
+            (decide(LIVE, cooling, busy), AutopilotStatus.BLOCKED_ACTIVE_VM),
+            (decide(quota=replace(QUOTA, active_session_names=("active",))), AutopilotStatus.BLOCKED_ACTIVE_VM),
+            (decide(LIVE, cooling, replace(QUOTA, balance_cu=25)), AutopilotStatus.BLOCKED_LOW_RESERVE),
+            (decide(state=cooling, items=()), AutopilotStatus.PAUSED_COOLDOWN),
+            (decide(items=()), AutopilotStatus.IDLE_NO_TASKS),
+        )
+        for decision, status in checks:
+            with self.subTest(status=status):
+                self.assertEqual(decision.status, status)
+                self.assertFalse(decision.should_run)
+                self.assertIsNone(decision.selected_backlog_id)
+                self.assertNotIn("\u2014", decision.reason_ru)
+
+    def test_window_boundaries_and_wraparound(self):
+        wrapped = replace(LIVE, day_start_hour_utc=22, day_end_hour_utc=6)
+        for hour in range(24):
+            now = NOW.replace(hour=hour)
+            self.assertEqual(classify_utc_window(now, LIVE), "day" if 6 <= hour < 22 else "night")
+            self.assertEqual(classify_utc_window(now, wrapped), "night" if 6 <= hour < 22 else "day")
+        with self.assertRaises(ValidationError):
+            classify_utc_window(NOW.replace(tzinfo=None), LIVE)
+
+    def test_night_includes_previous_date_but_not_previous_night(self):
+        now = NOW.replace(hour=2)
+        entries = (
+            spend(4, 1, 0.1, window="night", now=now),  # exactly 22:00 yesterday
+            spend(21, 2, 0.2, window="night", now=now),
+            spend(6, 1, 0.1, now=now, outcome="failed"),
+            spend(0, 1, 0.1, window="night", now=now, outcome="aborted"),
+            spend(1, 99, 99, window="night", now=now, outcome="dry_run"),
+            spend(24, 99, 99, window="night", now=now),
+            spend(-1, 99, 99, window="night", now=now),
+        )
+        self.assertEqual(compute_rolling_spend(entries, now, LIVE), {
+            "daily_cu_used": 5.0, "daily_usd_used": 0.5, "window_cu_used": 2.0, "window_usd_used": 0.2,
+        })
+        self.assertEqual(compute_rolling_spend(entries, now, replace(LIVE, day_start_hour_utc=22,
+                         day_end_hour_utc=6))["window_cu_used"], 0)
+
+    def test_each_cap_is_independent_and_exact_equality_fits(self):
+        for hour, window in ((12, "day"), (23, "night")):
+            now = NOW.replace(hour=hour)
+            state = AutopilotState(spend_history=(spend(1, 1.0, 0.2, window=window, now=now),))
+            config = replace(LIVE, **{f"{window}_cu_cap": 3, f"{window}_usd_cap": 0.30})
+            self.assertTrue(decide(config, state, now=now).should_run)
+            for key, value in ((f"{window}_cu_cap", 2.99), (f"{window}_usd_cap", 0.299)):
+                with self.subTest(key=key):
+                    decision = decide(replace(config, **{key: value}), state, now=now)
+                    self.assertEqual(decision.status, AutopilotStatus.PAUSED_BUDGET)
+                    self.assertFalse(decision.should_run)
+        state = AutopilotState(spend_history=(spend(10, 8, 0.50, window="night"),))
+        self.assertTrue(decide(state=state).should_run)
+        for config in (replace(LIVE, daily_cu_cap=9.99), replace(LIVE, daily_usd_cap=0.59)):
+            self.assertEqual(decide(config, state).status, AutopilotStatus.PAUSED_BUDGET)
+        expensive = replace(TASK, estimated_cu=5.0, estimated_usd=0.4)
+        self.assertFalse(decide(items=[expensive]).should_run)
+        self.assertTrue(decide(items=[expensive], now=NOW.replace(hour=1)).should_run)
+
+    def test_best_eligible_item_with_colab_policy_and_reserve(self):
+        urgent = replace(TASK, priority="P0", backlog_id="urgent", estimated_cu=3)
+        items = [LOCAL, TASK, urgent]
+        self.assertEqual(decide(items=items).selected_backlog_id, "urgent")
+        self.assertEqual(decide(replace(LIVE, day_cu_cap=2), items=items).selected_backlog_id, "train")
+        self.assertEqual(decide(quota=replace(QUOTA, balance_cu=27), items=items).selected_backlog_id, "train")
+        self.assertEqual(decide(quota=replace(QUOTA, balance_cu=26.99)).status, AutopilotStatus.BLOCKED_LOW_RESERVE)
+        self.assertEqual(decide(quota=replace(QUOTA, balance_cu=0), items=items).selected_backlog_id, "local")
+        for hour, key in ((8, "allow_colab_in_day"), (2, "allow_colab_in_night")):
+            config = replace(LIVE, **{key: False})
+            self.assertEqual(decide(config, items=items, now=NOW.replace(hour=hour)).selected_backlog_id, "local")
+            self.assertEqual(decide(config, now=NOW.replace(hour=hour)).status, AutopilotStatus.IDLE_NO_TASKS)
+        excluded = [replace(TASK, status=s) for s in (BacklogStatus.DONE, BacklogStatus.DROPPED,
+                                                      BacklogStatus.IN_PROGRESS_EXTERNAL)]
+        self.assertEqual(decide(items=excluded + [replace(TASK, priority="ARCHIVED")]).status,
+                         AutopilotStatus.IDLE_NO_TASKS)
+
+    def test_cooldowns_end_at_exact_minute(self):
+        for field, minutes in (("last_failure_at_utc", 120), ("last_cycle_finished_at_utc", 30)):
+            state = AutopilotState(**{field: NOW.isoformat()})
+            end = NOW + timedelta(minutes=minutes)
+            self.assertEqual(decide(state=state, now=end - timedelta(microseconds=1)).status,
+                             AutopilotStatus.PAUSED_COOLDOWN)
+            self.assertTrue(decide(state=state, now=end).should_run)
+
+    def test_live_outcomes_prune_history_and_success_resets_failure_count(self):
+        state = AutopilotState(spend_history=(spend(49), spend(48)))
+        for index, (outcome, count) in enumerate((("failed", 1), ("aborted", 1), ("succeeded", 0))):
+            config = replace(LIVE, cooldown_minutes_after_failure=0, cooldown_minutes_after_cycle=0)
+            state = apply_tick_outcome(state, config, decision=decide(config, state), outcome=outcome,
+                                       cycle_id=str(index), cu_spent=0.1, usd_spent=0.01, now_utc=NOW)
+            self.assertEqual(state.consecutive_failures, count)
+        self.assertEqual(state.spend_history[0], spend(48))
+        self.assertEqual(len(state.spend_history), 4)
+        self.assertEqual(state.total_live_cycles, 3)
+        self.assertEqual(AutopilotState.from_dict(json.loads(json.dumps(state.to_dict()))), state)
+
+
+class TempCase(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+
+
+class TestDaemon(TempCase):
+    def setUp(self):
+        super().setUp()
+        self.store = FactoryStore(self.root / "store.db", allowed_write_roots=[self.root])
+        self.store.initialize()
+        self.store.upsert_backlog_item(TASK)
+        self.directory = self.root / "autopilot"
+        self.daemon = self.reopen()
+        self.probe = Mock(return_value=QUOTA)
+        self.execute = Mock(return_value=REPLY)
+
+    def reopen(self):
+        return AutopilotDaemon(self.directory, allowed_write_roots=[self.root])
+
+    def tick(self, **kwargs):
+        return self.daemon.run_tick(store=self.store, quota_probe_fn=self.probe,
+                                    cycle_executor_fn=self.execute, now_utc=NOW, **kwargs)
+
+    def test_disarmed_dry_forced_dry_live_and_durable_journal(self):
+        self.assertEqual(self.tick()["status"], "DISARMED")
+        self.probe.assert_not_called()
+        self.execute.assert_not_called()
+        with self.assertRaises(ValidationError):
+            self.daemon.arm(AutopilotMode.ARMED_LIVE)
+        self.daemon.arm(AutopilotMode.ARMED_DRY_RUN, day_cu_cap=3)
+        self.assertEqual(self.tick()["outcome"], "dry_run")
+        self.execute.assert_called_once_with(backlog_id="train", dry_run=True)
+        self.daemon.arm(AutopilotMode.ARMED_LIVE, owner_approved_steps_1_2=True)
+        forced = self.tick(force_dry_run=True)
+        self.assertTrue(forced["decision"]["effective_dry_run"])
+        self.execute.assert_called_with(backlog_id="train", dry_run=True)
+        self.assertEqual(self.daemon.load_state().spend_history, ())
+        self.assertEqual(self.tick()["outcome"], "succeeded")
+        self.execute.assert_called_with(backlog_id="train", dry_run=False)
+        self.assertEqual(self.tick()["status"], "PAUSED_COOLDOWN")
+        self.assertEqual(self.execute.call_count, 3)
+        reopened = self.reopen()
+        state = reopened.load_state()
+        self.assertEqual((state.total_ticks, state.total_live_cycles, state.total_dry_run_ticks), (5, 1, 2))
+        self.assertEqual(state.spend_history[0].cu_spent, 1.8)
+        self.assertEqual(state.spend_history[0].usd_spent, 0.09)
+        self.assertEqual(reopened.load_config().day_cu_cap, 3)
+        rows = [json.loads(row) for row in (self.directory / "ticks.jsonl").read_text().splitlines()]
+        self.assertEqual(len(rows), 5)
+        self.assertEqual(reopened.recent_ticks(2), rows[:-3:-1])
+        self.assertEqual(reopened.recent_ticks(0), [])
+        snapshot = reopened.get_snapshot(QUOTA, has_unconfirmed_release=False, backlog_items=[TASK], now_utc=NOW)
+        self.assertEqual(snapshot["decision"]["daily_cu_used"], 1.8)
+        self.assertEqual(snapshot["state"], state.to_dict())
+        self.assertEqual(stat.S_IMODE(self.directory.stat().st_mode), 0o700)
+        for name in ("state.json", "config.json", "ticks.jsonl", "tick.lock"):
+            self.assertEqual(stat.S_IMODE((self.directory / name).stat().st_mode), 0o600)
+        self.assertFalse(reopened.disarm().owner_approved_steps_1_2)
+        self.assertEqual(reopened.load_config().mode, AutopilotMode.DISARMED)
+
+    def test_overlap_does_not_probe_execute_or_mutate_state(self):
+        self.daemon.save_config(LIVE)
+        with (self.directory / "tick.lock").open("a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertTrue(self.tick()["skipped_overlap"])
+        self.probe.assert_not_called()
+        self.execute.assert_not_called()
+        self.assertEqual(self.daemon.load_state(), AutopilotState())
+        self.assertEqual(self.daemon.recent_ticks(), [])
+        self.assertFalse(self.tick()["skipped_overlap"])
+        self.execute.assert_called_once()
+
+    def test_arm_never_reuses_an_earlier_approval(self):
+        self.daemon.save_config(LIVE)
+        for invalid in (None, False, 1, "true"):
+            with self.subTest(value=invalid), self.assertRaises(ValidationError):
+                self.daemon.arm(AutopilotMode.ARMED_LIVE, owner_approved_steps_1_2=invalid)
+        with self.assertRaises(ValidationError):
+            self.daemon.arm(None, owner_approved_steps_1_2=True)
+        self.assertEqual(self.daemon.load_config(), LIVE)
+
+    def test_loss_of_accounting_state_never_reopens_budget(self):
+        self.daemon.save_config(LIVE)
+        self.tick()
+        (self.directory / "state.json").unlink()
+        with self.assertRaises(ValidationError):
+            self.tick()
+        self.execute.assert_called_once()
+
+    def test_store_unconfirmed_release_preempts_probe(self):
+        self.daemon.save_config(LIVE)
+        record = ColabRunRecord("run", TASK.backlog_id, None, "job", "test-session", ComputeBackend.COLAB_T4,
+                                ColabRunState.RELEASE_UNCONFIRMED, NOW.isoformat())
+        self.store.upsert_colab_run(record)
+        self.assertEqual(self.tick()["status"], "BLOCKED_UNCONFIRMED_RELEASE")
+        self.probe.assert_not_called()
+        self.execute.assert_not_called()
+        self.store.upsert_colab_run(replace(record, state=ColabRunState.RELEASED))
+        self.probe.return_value = replace(QUOTA, active_assignments=1)
+        self.assertEqual(self.tick()["status"], "BLOCKED_ACTIVE_VM")
+        self.execute.assert_not_called()
+
+    def test_two_known_failures_trip_until_explicit_reset(self):
+        config = replace(LIVE, cooldown_minutes_after_cycle=0, cooldown_minutes_after_failure=0)
+        self.daemon.save_config(config)
+        self.execute.side_effect = [dict(REPLY, outcome="failed", cycle_id=f"fail-{i}", cu_spent=0.2,
+                                         usd_spent=0.01) for i in range(2)] + [REPLY]
+        self.assertFalse(self.tick()["state"]["circuit_breaker_tripped"])
+        self.assertTrue(self.tick()["state"]["circuit_breaker_tripped"])
+        self.assertEqual(self.tick()["decision"]["status"], "TRIPPED_CIRCUIT_BREAKER")
+        self.assertEqual(self.execute.call_count, 2)
+        self.assertEqual(self.daemon.reset_circuit_breaker().consecutive_failures, 0)
+        self.assertEqual(self.tick()["outcome"], "succeeded")
+        self.assertEqual(self.daemon.load_state().total_live_cycles, 3)
+
+    def test_interrupted_live_cycle_cannot_be_replayed_on_restart(self):
+        self.daemon.save_config(LIVE)
+        self.execute.side_effect = KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            self.tick()
+        self.daemon = self.reopen()
+        self.assertEqual(self.daemon.load_state().last_tick_status, AutopilotStatus.RUNNING)
+        self.assertEqual(self.tick()["status"], "TRIPPED_CIRCUIT_BREAKER")
+        self.execute.assert_called_once()
+        self.assertEqual(self.daemon.load_state().spend_history[-1].cu_spent, TASK.estimated_cu)
+
+    def test_unknown_executor_result_is_quarantined_without_exception_text(self):
+        self.daemon.save_config(LIVE)
+        self.execute.side_effect = TypeError("sensitive upstream detail")
+        result = self.tick()
+        self.assertEqual(result["status"], "TRIPPED_CIRCUIT_BREAKER")
+        self.assertNotIn("sensitive upstream detail", json.dumps(result))
+        self.execute.assert_called_once()
+        self.assertEqual(result["usd_spent"], TASK.estimated_usd)
+
+    def test_reject_unapproved_paths_symlinks_and_corrupted_inputs_before_execution(self):
+        with self.assertRaises(PrivacyViolationError):
+            AutopilotDaemon(self.root / "outside", allowed_write_roots=[self.directory])
+        self.daemon.save_config(LIVE)
+        path = self.directory / "state.json"
+        path.unlink()
+        path.symlink_to(self.root / "store.db")
+        with self.assertRaises(PrivacyViolationError):
+            self.tick()
+        path.unlink()
+        for document in ("{", "{}", '{"total_ticks":1,"total_ticks":0}', '{"reasoning_content":"bad"}'):
+            path.write_text(document)
+            with self.assertRaises((ValidationError, PrivacyViolationError)):
+                self.tick()
+        self.execute.assert_not_called()
+
+    def test_atomic_replace_failure_preserves_previous_configuration(self):
+        self.daemon.save_config(LIVE)
+        with patch("os.replace", side_effect=OSError("simulated write failure")), self.assertRaises(OSError):
+            self.daemon.disarm()
+        self.assertEqual(self.daemon.load_config(), LIVE)
+        self.assertFalse(list(self.directory.glob("*.tmp")))
+
+
+class TestUserUnits(TempCase):
+    def setUp(self):
+        super().setUp()
+        self.directory = self.root / "units"
+        self.options = {"factory_script": self.root / "factory.py", "repo_root": self.root,
+                        "data_dir": self.root / "data"}
+        self.service, self.timer = render_systemd_units(**self.options)
+
+    def install(self):
+        return install_systemd_units(self.directory, service_text=self.service, timer_text=self.timer,
+                                     allowed_write_roots=[self.root])
+
+    def test_hardening_interval_and_inhibitor(self):
+        service, timer = render_systemd_units(**self.options, interval_minutes=17,
+                                             inhibit_bin=Path("/usr/bin/vintctl-rs"), wall_timeout_s=300)
+        for line in ("Type=oneshot", "Slice=vintcheck.slice", "Nice=15", "IOSchedulingClass=best-effort",
+                     "IOSchedulingPriority=7", "MemoryHigh=384M", "MemoryMax=512M", "MemorySwapMax=0",
+                     "CPUQuota=100%", "TasksMax=128", "TimeoutStartSec=300", "NoNewPrivileges=yes",
+                     "PrivateTmp=yes", "UMask=0077"):
+            self.assertIn(line, service.splitlines())
+        self.assertIn(f"ExecStart=/usr/bin/vintctl-rs inhibit --name {SERVICE_NAME} --class batch --ttl 300 -- "
+                      f"/usr/bin/python3.13 -OB {self.root}/factory.py --repo-root {self.root} "
+                      f"--data-dir {self.root}/data autopilot tick\n", service)
+        for line in ("OnActiveSec=17min", "OnUnitInactiveSec=17min", "RandomizedDelaySec=60",
+                     "FixedRandomDelay=true", "AccuracySec=1s", "Persistent=false", f"Unit={SERVICE_NAME}"):
+            self.assertIn(line, timer.splitlines())
+
+    def test_reject_unit_argument_injection(self):
+        for field in ("factory_script", "data_dir", "repo_root", "python_bin", "inhibit_bin"):
+            for path in ("relative", "/tmp/%h", "/tmp/$var", "/bad \tpath", "/a\nExecStart=/other",
+                         "/bad\rpath", "/tmp/../outside", "/tmp/a\\b", "/tmp/quote'", "/tmp/\x00"):
+                with self.subTest(field=field, path=path), self.assertRaises(ValidationError):
+                    render_systemd_units(**{**self.options, field: Path(path)})
+        for bad in ({"slice_name": "x\nExecStart=/bin/true.slice"}, {"slice_name": "%i.slice"},
+                    {"interval_minutes": 4}, {"wall_timeout_s": True}):
+            with self.assertRaises(ValidationError):
+                render_systemd_units(**self.options, **bad)
+
+    def test_install_digests_and_idempotent_uninstall_without_manager_calls(self):
+        with patch("subprocess.run") as run:
+            digests = self.install()
+            for name, content in ((SERVICE_NAME, self.service), (TIMER_NAME, self.timer)):
+                path = self.directory / name
+                self.assertEqual(path.read_text(), content)
+                self.assertEqual(digests[name], hashlib.sha256(path.read_bytes()).hexdigest())
+            for expected in (True, False):
+                self.assertEqual(uninstall_systemd_units(self.directory, allowed_write_roots=[self.root]),
+                                 {SERVICE_NAME: expected, TIMER_NAME: expected})
+            run.assert_not_called()
+        self.assertEqual(list(self.directory.iterdir()), [])
+
+    def test_containment_and_symlink_checked_before_either_unit_write(self):
+        with self.assertRaises(PrivacyViolationError):
+            uninstall_systemd_units(self.root, allowed_write_roots=[self.directory])
+        self.directory.mkdir()
+        (self.directory / TIMER_NAME).symlink_to(self.root / "other")
+        with self.assertRaises(PrivacyViolationError):
+            self.install()
+        self.assertFalse((self.directory / SERVICE_NAME).exists())
+
+    @unittest.skipUnless(shutil.which("systemd-analyze"), "systemd-analyze unavailable")
+    def test_real_systemd_analyze_user_verify(self):
+        self.install()
+        result = verify_systemd_units_syntax(self.directory / SERVICE_NAME, self.directory / TIMER_NAME)
+        self.assertTrue(result["available"])
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["returncode"], 0)
+
+    def test_zero_assert_statements_in_all_four_files(self):
+        src = Path(__file__).resolve().parents[1] / "src" / "model_factory"
+        for path in (src / "domain/autopilot.py", src / "shell/autopilot_daemon.py",
+                     src / "shell/systemd_units.py", Path(__file__)):
+            with self.subTest(path=path.name):
+                tree = ast.parse(path.read_text(), filename=str(path))
+                self.assertFalse(any(isinstance(node, ast.Assert) for node in ast.walk(tree)))
+
+
+if __name__ == "__main__":
+    unittest.main()
