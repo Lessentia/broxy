@@ -78,12 +78,12 @@ impl<const N: usize> BigramIndex<N> {
         (count > 0).then_some((start, start + usize::from(count)))
     }
 
-    pub(super) fn scan(
+    pub(super) fn scan<B>(
         &self,
         tails: &[&[u8]; N],
         folded: &str,
-        mut on_match: impl FnMut(u8, usize) -> ControlFlow<()>,
-    ) -> ControlFlow<()> {
+        mut on_match: impl FnMut(u8, usize) -> ControlFlow<B>,
+    ) -> ControlFlow<B> {
         let total_len = folded.len();
         let mut rest = folded.as_bytes();
         while let Some((&b0, after_b0)) = rest.split_first() {

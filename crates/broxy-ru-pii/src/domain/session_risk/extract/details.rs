@@ -2,7 +2,7 @@
 
 mod bigram;
 
-use std::ops::ControlFlow;
+use std::{convert::Infallible, ops::ControlFlow};
 
 use bigram::BigramIndex;
 
@@ -63,7 +63,8 @@ pub(super) fn extract_clinical<T>(
 ) {
     let (mut best_personal, mut has_public_norm, mut best_rare) = (None, false, None);
     let (index, tails) = &CLINICAL;
-    let _ = index.scan(tails, folded, |raw_id, pos| {
+    // A later phrase can change priority or suppression, so this scan cannot stop early.
+    let ControlFlow::Continue(()) = index.scan::<Infallible>(tails, folded, |raw_id, pos| {
         let pat = usize::from(raw_id);
         if pat < CLIN_PERSONAL_LEN {
             best_personal = Some(best_personal.map_or(pat, |prev: usize| prev.min(pat)));
