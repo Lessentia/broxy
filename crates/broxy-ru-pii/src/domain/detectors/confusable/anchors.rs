@@ -2,16 +2,15 @@
 //! with per-occurrence technical-passport, product-series, and SQL-alias exclusions.
 
 use crate::domain::detectors::context::{
-    fold_lower_ru, is_left_boundary, is_right_boundary, window_has_word,
+    context_window, fold_lower_ru, is_left_boundary, is_right_boundary, window_has_word,
 };
 
 const TRAILING_ANCHOR_BYTES: usize = 32;
 
+mod labels;
 mod vocabulary;
-use vocabulary::{
-    NON_DOC_SERIES_PHRASES, POLIS_WORDS, SERIES_NOUN_WORDS, TECH_ADJECTIVE_WORDS,
-    TECH_PASSPORT_SUFFIXES,
-};
+pub(in crate::domain::detectors) use labels::names_product;
+use vocabulary::{NON_DOC_SERIES_PHRASES, POLIS_WORDS, SERIES_NOUN_WORDS, TECH_ADJECTIVE_WORDS};
 
 const CARRY_PASSPORT: u8 = 1 << 0;
 const CARRY_SNILS: u8 = 1 << 1;
@@ -96,11 +95,23 @@ fn is_preceded_by_tech_adj(folded: &str, pos: usize) -> bool {
         .any(|adj| is_preceded_by_word(folded, pos, adj))
 }
 
-fn is_tech_passport_occurrence(folded: &str, pos: usize) -> bool {
-    is_preceded_by_tech_adj(folded, pos)
-        || folded
-            .get(pos..)
-            .is_some_and(|tail| TECH_PASSPORT_SUFFIXES.iter().any(|p| tail.starts_with(p)))
+/// A qualified identifier, SQL alias or technical document cannot grant
+/// permission to relax digit checks. Keep the original byte offset for slicing.
+pub(super) fn excluded_field(text: &str, start: usize) -> bool {
+    let before = context_window(text, start, start, 64, 0);
+    before.ends_with('.')
+        || is_preceded_by_tech_adj(&before, before.len())
+        || labels::is_query_alias(&before)
+}
+
+fn is_personal_passport(folded: &str, pos: usize) -> bool {
+    let start = folded.floor_char_boundary(pos.saturating_sub(64));
+    let Some(before) = folded.get(start..pos) else {
+        return false;
+    };
+    !is_preceded_by_tech_adj(before, before.len())
+        && !labels::is_query_alias(before)
+        && !folded.get(pos..).is_some_and(labels::product_noun)
 }
 
 fn is_non_doc_series_occurrence(folded: &str, pos: usize) -> bool {
@@ -150,32 +161,12 @@ fn collect_passport_events(
     include_series: bool,
 ) -> Vec<(usize, bool)> {
     let mut events = Vec::new();
-    push_events(
-        folded,
-        orig,
-        "паспорт",
-        false,
-        |p| !is_tech_passport_occurrence(folded, p),
-        &mut events,
-    );
+    let personal = |p| is_personal_passport(folded, p);
+    push_events(folded, orig, "паспорт", false, personal, &mut events);
     push_events(folded, orig, "загранпаспорт", false, |_| true, &mut events);
     push_events(folded, orig, "загранпасп", true, |_| true, &mut events);
-    push_events(
-        folded,
-        orig,
-        "пасп",
-        true,
-        |p| !is_preceded_by_tech_adj(folded, p),
-        &mut events,
-    );
-    push_events(
-        folded,
-        orig,
-        "passport",
-        true,
-        |p| !is_preceded_by_word(folded, p, "as"),
-        &mut events,
-    );
+    push_events(folded, orig, "пасп", true, personal, &mut events);
+    push_events(folded, orig, "passport", true, personal, &mut events);
     push_events(folded, orig, "техпаспорт", false, |_| false, &mut events);
     push_events(folded, orig, "техпасп", true, |_| false, &mut events);
     push_events(folded, orig, "серийн", false, |_| false, &mut events);
