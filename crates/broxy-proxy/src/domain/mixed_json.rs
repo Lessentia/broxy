@@ -143,17 +143,17 @@ pub(super) fn has_closed_boundaries(body: &str) -> bool {
                     search_from = start + 1;
                     continue;
                 }
-                let Some(len) = scan::strict_balanced_json_end(tail) else {
+                let Some(frame) = scan::strict_balanced_json_end(tail) else {
                     return false;
                 };
                 // Delimiter balance alone cannot rule out a source-language
                 // literal started inside a malformed JSON value.
                 let mut quotes = MultilineQuoteState::default();
-                quotes.advance(&tail[..len]);
+                quotes.advance(&tail[..frame.end]);
                 if quotes.is_open() {
                     return false;
                 }
-                len
+                frame.end
             }
             None => break,
         };

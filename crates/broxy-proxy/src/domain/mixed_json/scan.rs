@@ -5,15 +5,22 @@ use super::JsonFrame;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum GapState {
     Normal,
-    InDouble,
-    InSingle,
-    InBacktick,
+    Quoted(u8),
+    TripleDouble,
+    TripleSingle,
     InRawRust(usize),
 }
 
-/// Returns the byte length of a strictly balanced `{...}` or `[...]` container at byte 0 of `tail`.
+pub(super) struct BalancedFrame {
+    pub(super) end: usize,
+    // A bracket inside a string can start a different candidate extending
+    // beyond this frame. Only structural openers inherit its inspection.
+    pub(super) recheck_from: usize,
+}
+
+/// Finds the first balanced object or array starting at byte zero.
 /// Rejects unclosed strings, mismatched delimiters (`{]` / `[}`), and unclosed containers.
-pub(super) fn strict_balanced_json_end(tail: &str) -> Option<usize> {
+pub(super) fn strict_balanced_json_end(tail: &str) -> Option<BalancedFrame> {
     let bytes = tail.as_bytes();
     let first = *bytes.first()?;
     let mut stack = vec![match first {
@@ -23,8 +30,12 @@ pub(super) fn strict_balanced_json_end(tail: &str) -> Option<usize> {
     }];
     let mut in_string = false;
     let mut escaped = false;
+    let mut recheck_from = tail.len();
     for (i, &b) in bytes.iter().enumerate().skip(1) {
         if in_string {
+            if matches!(b, b'{' | b'[') {
+                recheck_from = recheck_from.min(i);
+            }
             if escaped {
                 escaped = false;
             } else if b == b'\\' {
@@ -43,7 +54,11 @@ pub(super) fn strict_balanced_json_end(tail: &str) -> Option<usize> {
                     return None;
                 }
                 if stack.is_empty() {
-                    return Some(i + 1);
+                    let end = i + 1;
+                    return Some(BalancedFrame {
+                        end,
+                        recheck_from: recheck_from.min(end),
+                    });
                 }
             }
             _ => {}
@@ -70,15 +85,24 @@ fn advance_gap_state(gap: &str, state: &mut GapState, brackets: &mut Vec<u8>) ->
     while let Some(&b) = bytes.get(i) {
         match *state {
             GapState::Normal => {
+                if bytes.get(i..i + 3) == Some(b"\"\"\"") {
+                    *state = GapState::TripleDouble;
+                    i += 3;
+                    continue;
+                }
+                if bytes.get(i..i + 3) == Some(b"'''") {
+                    *state = GapState::TripleSingle;
+                    i += 3;
+                    continue;
+                }
                 if let Some((hashes, next_i)) = rust_raw_string_opener(bytes, i) {
                     *state = GapState::InRawRust(hashes);
                     i = next_i;
                     continue;
                 }
                 match b {
-                    b'"' => *state = GapState::InDouble,
-                    b'\'' if is_single_quote_opener(bytes, i) => *state = GapState::InSingle,
-                    b'`' => *state = GapState::InBacktick,
+                    b'"' | b'`' => *state = GapState::Quoted(b),
+                    b'\'' if is_single_quote_opener(bytes, i) => *state = GapState::Quoted(b),
                     b'{' => brackets.push(b'}'),
                     b'[' => brackets.push(b']'),
                     b'}' | b']' if brackets.pop() != Some(b) => return false,
@@ -86,32 +110,27 @@ fn advance_gap_state(gap: &str, state: &mut GapState, brackets: &mut Vec<u8>) ->
                 }
                 i += 1;
             }
-            GapState::InDouble => {
+            GapState::Quoted(delimiter) => {
                 if b == b'\\' {
                     i = i.saturating_add(2);
-                } else if b == b'"' {
+                } else if b == delimiter {
                     *state = GapState::Normal;
                     i += 1;
                 } else {
                     i += 1;
                 }
             }
-            GapState::InSingle => {
-                if b == b'\\' {
-                    i = i.saturating_add(2);
-                } else if b == b'\'' {
-                    *state = GapState::Normal;
-                    i += 1;
+            GapState::TripleDouble | GapState::TripleSingle => {
+                let close = if *state == GapState::TripleDouble {
+                    b"\"\"\""
                 } else {
-                    i += 1;
-                }
-            }
-            GapState::InBacktick => {
+                    b"'''"
+                };
                 if b == b'\\' {
                     i = i.saturating_add(2);
-                } else if b == b'`' {
+                } else if bytes.get(i..i + 3) == Some(close) {
                     *state = GapState::Normal;
-                    i += 1;
+                    i += 3;
                 } else {
                     i += 1;
                 }

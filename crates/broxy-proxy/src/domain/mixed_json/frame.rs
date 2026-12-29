@@ -17,7 +17,7 @@ pub enum JsonFrame {
 /// An unfinished credential field must never be downgraded to unstructured log text.
 pub fn json_frame(text: &str, eof: bool) -> Result<JsonFrame, ProxyError> {
     let mut resume = 0;
-    let mut inspected_to_eof = false;
+    let mut inspected_until = 0;
     for (start, _) in text.match_indices(['{', '[']) {
         if start < resume {
             continue;
@@ -36,20 +36,22 @@ pub fn json_frame(text: &str, eof: bool) -> Result<JsonFrame, ProxyError> {
                 // says nothing about private fields later in the same frame.
                 let looks_json = tail.starts_with('[') || trimmed.starts_with('"');
                 resume = start + fragment.len().saturating_sub(1);
-                // An earlier unclosed container already passed the private-field check
-                // through EOF. A nested balanced slice ends in ] or }, never a key.
-                // Keep parsing candidates for complete documents and shorter fragments.
-                if looks_json && inspected_to_eof {
+                // The enclosing frame has already been checked. Still parse
+                // complete documents above, but never rescan every nested tail.
+                if looks_json && start < inspected_until {
                     continue;
                 }
                 let inspect = if looks_json {
                     // A syntax error can precede a protected field on a later
                     // line. Keep the original frame until its boundary or EOF.
                     match super::scan::strict_balanced_json_end(tail) {
-                        Some(end) => tail.get(..end).unwrap_or(tail),
+                        Some(frame) => {
+                            inspected_until = start + frame.recheck_from;
+                            &tail[..frame.end]
+                        }
                         None if !eof => return Ok(JsonFrame::Pending(start)),
                         None => {
-                            inspected_to_eof = true;
+                            inspected_until = text.len();
                             tail
                         }
                     }

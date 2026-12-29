@@ -16,16 +16,21 @@ pub(crate) fn plan(text: &str, private_key: &dyn Fn(&str) -> bool) -> Option<Mix
         let input = text.get(offset..)?;
         let line = input.split_inclusive('\n').next()?;
         let (body, line_ending) = split_line_ending(line);
-        let end = offset.checked_add(line.len())?;
-        let multiline = multiline_end(input, body);
-        if multiline.is_none() && line_has_json_error_depth(body, 0, private_key) {
+        let len = multiline_end(input, line, private_key)?;
+        let end = offset.checked_add(len)?;
+        if len == line.len() && line_has_json_error_depth(body, 0, private_key) {
             let block = text.get(block_start..offset)?;
             if !block.is_empty() {
                 boundary = boundary.after_block(block)?;
                 segments.push(MixedSegment::Kept(block_start..offset));
+            } else if boundary == Boundary::Start {
+                // Even the first line can have a continuation. Consecutive
+                // omissions retain the proof required by the previous one.
+                boundary = Boundary::Omitted;
             }
             if !has_closed_boundaries(body) {
-                if !line_has_json_error(body)
+                if boundary == Boundary::CodeBlock
+                    || !line_has_json_error(body)
                     || !truncated_object(body)
                     || !text
                         .get(end..)?
@@ -40,17 +45,13 @@ pub(crate) fn plan(text: &str, private_key: &dyn Fn(&str) -> bool) -> Option<Mix
             omitted_lines = omitted_lines.checked_add(1)?;
             segments.push(MixedSegment::Omitted { line_ending });
             block_start = end;
-            offset = end;
         } else {
             if boundary == Boundary::Truncated && !independent_record(body) {
                 return None;
             }
             has_text |= is_non_json_text_line(body);
-            offset = match multiline {
-                Some(len) => offset.checked_add(len)?,
-                None => end,
-            };
         }
+        offset = end;
     }
     if omitted_lines == 0 || !has_text {
         return None;
@@ -68,16 +69,20 @@ pub(crate) fn plan(text: &str, private_key: &dyn Fn(&str) -> bool) -> Option<Mix
     })
 }
 
-// A valid sibling may have a private first member before its first newline.
-// Keep the whole frame together. Its continuation lines are never text witnesses.
-fn multiline_end(input: &str, body: &str) -> Option<usize> {
-    let Ok(super::JsonFrame::Pending(start)) = super::json_frame(body, false) else {
-        return None;
+// Return the length of the next physical line or complete multiline record.
+// A policy error in a multiline document invalidates the entire plan. Never
+// retry its continuation lines individually as ordinary text.
+fn multiline_end(input: &str, line: &str, private_key: &dyn Fn(&str) -> bool) -> Option<usize> {
+    let Ok(super::JsonFrame::Pending(start)) = super::json_frame(line, false) else {
+        return Some(line.len());
     };
     let tail = input.get(start..)?;
     let mut values = serde_json::Deserializer::from_str(tail).into_iter::<&super::RawValue>();
-    let doc = values.next()?.ok()?.get();
-    if !doc.contains('\n') || line_has_json_error(doc) {
+    let Some(Ok(raw)) = values.next() else {
+        return Some(line.len());
+    };
+    let doc = raw.get();
+    if line_has_json_error_depth(doc, 0, private_key) {
         return None;
     }
     let end = start.checked_add(doc.len())?;
@@ -87,7 +92,7 @@ fn multiline_end(input: &str, body: &str) -> Option<usize> {
     }
     let trailing = suffix.split_inclusive('\n').next()?;
     if !trailing.trim().is_empty() {
-        return None;
+        return Some(line.len());
     }
     end.checked_add(trailing.len())
 }
@@ -201,6 +206,25 @@ impl Boundary {
         match self {
             Self::Truncated => Some(Self::Truncated),
             Self::Start | Self::Omitted | Self::CodeBlock => Some(Self::Omitted),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plan;
+
+    #[test]
+    fn private_multiline_sibling_invalidates_the_plan_before_rendering() {
+        let key = "token";
+        let bad = format!("{{\"{key}\":NaN}}\n");
+        let sibling = "{\n  \"owner bob\": 1\n}\n";
+        for input in [
+            format!("log\n{bad}{sibling}"),
+            format!("log\n{sibling}{bad}"),
+        ] {
+            assert!(plan(&input, &|_| false).is_some());
+            assert!(plan(&input, &|field| field == "owner bob").is_none());
         }
     }
 }

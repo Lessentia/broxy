@@ -142,3 +142,120 @@ fn a_cut_requires_intact_fields_and_no_possible_continuation() -> Result<(), Pro
     }
     Ok(())
 }
+
+#[test]
+fn triple_quotes_survive_isolated_inner_quotes_across_json_gaps() -> Result<(), ProxyError> {
+    let engine = ScannerEngine::new()?;
+    let policy = ScanPolicy::default();
+    let mut vault = Vault::with_salt(VaultConfig::default(), SessionSalt::from_bytes([44; 32]));
+    let key = "token";
+    let bad = format!("{{\"{key}\": NaN}}");
+    for quote in ["'", "\""] {
+        let triple = quote.repeat(3);
+        for inner in [quote.to_owned(), quote.repeat(2)] {
+            let input = format!("log\nx = {triple}a{inner}{bad}\n{CANARY}\n{triple}\n");
+            let out =
+                Surface::Local.redact_mixed_transcript(&engine, &policy, &mut vault, &input, 1);
+            assert!(out.is_err());
+            for width in [1, 7, input.len()] {
+                assert!(render(&input, width, JsonRecovery::IsolateMixedLines).is_err());
+            }
+        }
+        let closed = format!("log\nx = {triple}a{quote}{bad}{triple}\n");
+        let expected = format!("log\n{NOTICE}\n");
+        let local =
+            Surface::Local.redact_mixed_transcript(&engine, &policy, &mut vault, &closed, 1)?;
+        assert!(local.text == expected);
+        assert!(render(&closed, 3, JsonRecovery::IsolateMixedLines)? == expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn short_private_keys_are_never_printed_or_renamed() -> Result<(), ProxyError> {
+    let engine = ScannerEngine::new()?;
+    let policy = ScanPolicy::default();
+    let mut vault = Vault::with_salt(VaultConfig::default(), SessionSalt::from_bytes([45; 32]));
+    for (index, key) in [
+        "user Alice",
+        "owner bob",
+        "tenant Acme",
+        "a-imac",
+        "a-macbook",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let doc = serde_json::json!({*key: 1}).to_string();
+        let mixed = format!("log\n{doc}\n");
+        for surface in [Surface::Local, Surface::Provider] {
+            assert!(
+                surface
+                    .content(&engine, &policy, &mut vault, &doc, 1)
+                    .is_err(),
+                "case {index}"
+            );
+            assert!(
+                surface
+                    .redact_mixed_transcript(&engine, &policy, &mut vault, &doc, 1)
+                    .is_err()
+            );
+        }
+        assert!(
+            Surface::Provider
+                .redact_mixed_transcript(&engine, &policy, &mut vault, &mixed, 1)
+                .is_err()
+        );
+        let expected = format!("log\n{NOTICE}\n");
+        let out =
+            Surface::Local.redact_mixed_transcript(&engine, &policy, &mut vault, &mixed, 1)?;
+        assert!(out.text == expected);
+        assert!(render(&mixed, 1, JsonRecovery::IsolateMixedLines)? == expected);
+        assert!(render(&mixed, 7, JsonRecovery::Strict).is_err());
+    }
+    for key in ["user_id", "content", "type", "messages", "well-known"] {
+        let doc = serde_json::json!({key: null}).to_string();
+        for surface in [Surface::Local, Surface::Provider] {
+            assert_eq!(surface.content(&engine, &policy, &mut vault, &doc, 1)?, doc);
+        }
+    }
+    // Null values never need transformation, so this counts key scans only.
+    let schema = br#"{"user_id":null,"content":null,"type":null,"messages":null}"#;
+    let mut visits = 0;
+    let body = broxy_proxy::redact_json_body(schema, &mut |_, field| {
+        visits += 1;
+        Ok(field.to_owned())
+    })?;
+    assert_eq!(visits, 0);
+    assert_eq!(body, schema);
+    Ok(())
+}
+
+#[test]
+fn nested_damage_does_not_hide_complete_documents_or_later_private_fields() {
+    use broxy_proxy::domain::mixed_json::{JsonFrame, json_frame};
+    let key = "token";
+    let bad = format!("{{\"{key}\": NaN}}");
+    // This candidate starts inside a quoted string and has no matching ']'
+    // inside the outer frame. Its private-field check must extend past '}'.
+    let crossing = format!("{{\"a\" \"[bad\"}}\n\"{key}\":\"{CANARY}\"\n");
+    assert!(json_frame(&crossing, true).is_err());
+    assert!(matches!(
+        json_frame(&crossing, false),
+        Ok(JsonFrame::Pending(_))
+    ));
+    for count in [1, 8, 256, 16_384] {
+        let prefix = "{\"a\" ".repeat(count);
+        let suffix = "}".repeat(count);
+        let outer = format!("{prefix}{suffix}");
+        assert!(matches!(json_frame(&outer, true), Ok(JsonFrame::Text)));
+        assert!(json_frame(&format!("{outer}{bad}"), true).is_err());
+        assert!(json_frame(&format!("{prefix}{bad}{suffix}"), true).is_err());
+        let doc = "{\"n\":1}";
+        let input = format!("{prefix}{doc}{suffix}");
+        let expected = prefix.len()..prefix.len() + doc.len();
+        assert!(
+            matches!(json_frame(&input, false), Ok(JsonFrame::Complete(span)) if span == expected)
+        );
+    }
+}

@@ -274,3 +274,60 @@ fn clean_controls_preserve_text_and_protect_valid_documents() -> Result {
     }
     Ok(())
 }
+
+#[test]
+fn leading_omissions_never_expose_member_or_literal_continuations() -> Result {
+    let engine = ScannerEngine::new()?;
+    let policy = ScanPolicy::default();
+    let mut vault = Vault::with_salt(VaultConfig::default(), SessionSalt::from_bytes([34; 32]));
+    let key = "token";
+    let bad = format!("{{\"{key}\": NaN}}\n");
+    let device = format!("{{\"deviceId\": \"dev1\", \"{key}\": NaN}}\n");
+    for (record, tail) in [
+        (&bad, r#""clientSecret": "xJ8""#),
+        (&bad, r#""token": "k9""#),
+        (&device, r#""label": "MyMacBook""#),
+        (&bad, "}"),
+        (&bad, "]"),
+        (&bad, ","),
+        (&bad, "\"\"\""),
+        (&bad, "'''"),
+        (&bad, "\"#;"),
+    ] {
+        for count in [1, 2, 4] {
+            for gap in ["", "\r\n \n"] {
+                let input = format!("{}{gap}{tail}\nlog\n", record.repeat(count));
+                let out =
+                    Surface::Local.redact_mixed_transcript(&engine, &policy, &mut vault, &input, 1);
+                assert!(out.is_err());
+                assert!(plan_mixed_isolation(&input).is_none());
+            }
+        }
+    }
+    let input = format!("{bad}{bad}log\n");
+    let out = Surface::Local.redact_mixed_transcript(&engine, &policy, &mut vault, &input, 1)?;
+    assert!(out.text == format!("{NOTICE}\n{NOTICE}\nlog\n"));
+    Ok(())
+}
+
+#[test]
+fn code_block_cannot_justify_a_second_open_object() -> Result {
+    let engine = ScannerEngine::new()?;
+    let policy = ScanPolicy::default();
+    let mut vault = Vault::with_salt(VaultConfig::default(), SessionSalt::from_bytes([35; 32]));
+    let (_, broken, clipped) = fixtures();
+    for prefix in ["fn report() {", "Some(row) => {", "+ if (verbose) {"] {
+        let input = format!("{prefix}\n{clipped}\nfinished\n");
+        assert!(plan_mixed_isolation(&input).is_none());
+        assert!(
+            Surface::Local
+                .redact_mixed_transcript(&engine, &policy, &mut vault, &input, 1)
+                .is_err()
+        );
+        let input = format!("{prefix}\n{broken}\nfinished\n");
+        let out =
+            Surface::Local.redact_mixed_transcript(&engine, &policy, &mut vault, &input, 1)?;
+        assert!(out.text == format!("{prefix}\n{NOTICE}\nfinished\n"));
+    }
+    Ok(())
+}

@@ -46,7 +46,8 @@ where
 pub(super) fn needs_key_scan(field: &str) -> bool {
     field.len() >= 20
         || field.contains(['/', '\\', '.', '@', ':', '=', '\'', '’'])
-        || (field.len() >= 10 && field.contains('-'))
+        || field.contains(char::is_whitespace)
+        || (field.len() >= 6 && field.contains('-'))
 }
 
 fn scrub(
