@@ -479,7 +479,16 @@ class ClosedLoopCycleRunner:
 
     def _existing(self, directory: Path, plan: CyclePlan) -> CycleRecord:
         record = load_cycle_record(directory)
-        if record.plan != plan:
+
+        def _plan_identity(item: CyclePlan) -> CyclePlan:
+            norm_spec = (
+                replace(item.zerocot_spec, created_at_utc="")
+                if item.zerocot_spec is not None
+                else None
+            )
+            return replace(item, created_at_utc="", zerocot_spec=norm_spec)
+
+        if _plan_identity(record.plan) != _plan_identity(plan):
             raise ValidationError("Cycle ID is already reserved for another plan")
         if record.state is CycleState.EVALUATING and record.stage_history:
             intent = record.stage_history[-1]
@@ -517,6 +526,8 @@ class ClosedLoopCycleRunner:
         for key in ("accepted_triplets", "rejected_triplets", "calls"):
             if key in result:
                 summary[key] = require_int(result[key], key, minimum=0)
+        if result.get("output_jsonl_sha256") is not None:
+            summary["output_jsonl_sha256"] = validate_sha256_hex(result["output_jsonl_sha256"])
         record = _save(directory, replace(record, synth_summary=summary))
         return record, triplets
 
@@ -531,6 +542,13 @@ class ClosedLoopCycleRunner:
         rows = json.loads((bundle_dir / "bundle_meta.json").read_text(encoding="utf-8"))["triplets"]
         if record.synth_summary and rows != record.synth_summary.get("accepted_triplets", rows):
             raise _Refusal("Synthesis count mismatch")
+        if (
+            record.synth_summary
+            and "output_jsonl_sha256" in record.synth_summary
+            and triplets is not None
+            and manifest.get("synth_triplets.jsonl") != record.synth_summary["output_jsonl_sha256"]
+        ):
+            raise _Refusal("Synthesis digest mismatch")
         manifest_bytes = _json_bytes(manifest)
         _atomic_write(directory / "bundle_manifest.json", manifest_bytes)
         record = _save(directory, _transition(
@@ -549,6 +567,8 @@ class ClosedLoopCycleRunner:
         training = self.train_executor(plan, bundle_dir, dict(manifest), run_dir)
         duration = time.monotonic() - started
         run = _colab_record(training)
+        if plan.backend is not ComputeBackend.VINT_CPU and run is None:
+            raise _Refusal("Missing Colab run record for non-CPU backend")
         if run is not None:
             record = replace(record, colab_run_id=run.run_id)
             if run.actual_cu_spent is not None:
@@ -559,6 +579,8 @@ class ClosedLoopCycleRunner:
                 raise _Refusal("RELEASE_UNCONFIRMED")
             if plan.dry_run and run.state is ColabRunState.PLANNED:
                 raise _Refusal("Dry run stopped after preparation")
+            if not plan.dry_run and run.post_active_assignments != 0:
+                raise _Refusal("RELEASE_UNCONFIRMED")
             if run.state is not ColabRunState.COMPLETED or run.backend != plan.backend or run.error_summary:
                 raise RuntimeError("Training did not complete")
         default_cu = run.actual_cu_spent if run else (0.0 if plan.backend is ComputeBackend.VINT_CPU else None)
@@ -586,7 +608,7 @@ class ClosedLoopCycleRunner:
             raise ValidationError("Offline evaluation did not produce a matching candidate")
         if self.store.get_experiment(bundle.experiment_id) is not None:
             raise _Refusal("Experiment ID is already in use")
-        if training.get("pilot_only") and bundle.artifact_sha256 is None:
+        if training.get("pilot_only"):
             raise _Refusal("Pilot statistics cannot establish model quality")
         bundle = replace(bundle, artifact_sha256=_model_digest(training, bundle))
         eval_dir = assert_path_allowed_for_write(eval_dir, [directory], repo_root=self.repo_root)

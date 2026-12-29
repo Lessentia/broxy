@@ -368,7 +368,6 @@ def _cmd_zerocot_synth(args: argparse.Namespace) -> int:
     spec_path = assert_path_allowed_for_read(
         Path(args.spec_json).resolve(),
         [data_dir, FACTORY_DIR, repo_root, Path(args.spec_json).resolve().parent],
-        repo_root=repo_root,
     )
     spec = ZeroCotDatasetSpec.from_dict(json.loads(spec_path.read_text(encoding="utf-8")))
     out_dir = Path(args.out_dir).resolve()
@@ -420,7 +419,30 @@ def _cmd_run_cycle(args: argparse.Namespace) -> int:
     if source_exp is None:
         raise ValidationError(f"Unknown source_experiment_id: {args.source_experiment_id}")
 
-    if args.probe_colab:
+    backend_override = None if args.backend == "auto" else ComputeBackend(args.backend)
+    dry_run = not bool(args.execute)
+
+    # Validate evaluation inputs upfront BEFORE any paid synthesis or Colab allocation.
+    preloaded_eval_bundle: EvaluationBundle | None = None
+    if args.eval_bundle_json:
+        eval_path = assert_path_allowed_for_read(
+            Path(args.eval_bundle_json).resolve(),
+            [data_dir, FACTORY_DIR, repo_root, Path(args.eval_bundle_json).resolve().parent],
+        )
+        raw_eval = json.loads(eval_path.read_text(encoding="utf-8"))
+        preloaded_eval_bundle = EvaluationBundle(
+            experiment_id=str(raw_eval["experiment_id"]),
+            candidate=EvalSnapshot.from_dict(raw_eval["candidate"]),
+            baseline=EvalSnapshot.from_dict(raw_eval["baseline"]) if raw_eval.get("baseline") else None,
+            artifact_sha256=raw_eval.get("artifact_sha256"),
+        )
+    elif not dry_run:
+        raise ValidationError("Live --execute requires a pre-validated --eval-bundle-json")
+
+    need_live_colab_probe = bool(args.probe_colab) or (
+        not dry_run and backend_override is not ComputeBackend.VINT_CPU
+    )
+    if need_live_colab_probe:
         quota = runner.probe_usage()
         store.record_quota_snapshot(quota)
     else:
@@ -434,8 +456,6 @@ def _cmd_run_cycle(args: argparse.Namespace) -> int:
                 source="unavailable",
             )
 
-    backend_override = None if args.backend == "auto" else ComputeBackend(args.backend)
-    dry_run = not bool(args.execute)
     cycle_id = args.cycle_id or f"cycle-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}"
     plan = plan_closed_loop_cycle(
         cycle_id=cycle_id,
@@ -453,20 +473,9 @@ def _cmd_run_cycle(args: argparse.Namespace) -> int:
     )
 
     def _eval_from_file(plan_arg, source_arg, train_result, eval_dir):
-        if not args.eval_bundle_json:
+        if preloaded_eval_bundle is None:
             raise ValidationError("Live evaluation requires --eval-bundle-json")
-        eval_path = assert_path_allowed_for_read(
-            Path(args.eval_bundle_json).resolve(),
-            [data_dir, FACTORY_DIR, repo_root, Path(args.eval_bundle_json).resolve().parent],
-            repo_root=repo_root,
-        )
-        raw = json.loads(eval_path.read_text(encoding="utf-8"))
-        return EvaluationBundle(
-            experiment_id=str(raw["experiment_id"]),
-            candidate=EvalSnapshot.from_dict(raw["candidate"]),
-            baseline=EvalSnapshot.from_dict(raw["baseline"]) if raw.get("baseline") else None,
-            artifact_sha256=raw.get("artifact_sha256"),
-        )
+        return preloaded_eval_bundle
 
     def _local_dry_train(plan_arg, bundle_dir, manifest, run_dir):
         if plan_arg.backend is ComputeBackend.VINT_CPU:
@@ -492,7 +501,9 @@ def _cmd_run_cycle(args: argparse.Namespace) -> int:
     )
     record = cycle_runner.run_cycle(plan, backlog_item, source_exp)
     print(json.dumps(record.to_dict(), ensure_ascii=False, indent=2))
-    return 0
+    if record.state.value == "recorded":
+        return 0
+    return 1
 
 
 def _cmd_backup(args: argparse.Namespace) -> int:
@@ -550,6 +561,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="factory.py",
         description="Broxy Model Factory CLI (Colab scheduler, verification bench, registry, and Zero-Trace dashboard)",
+        allow_abbrev=False,
     )
     parser.add_argument("--repo-root", default=str(repo_default), help="Worktree repository root")
     parser.add_argument("--data-dir", default=str(data_default), help="Factory state dir (.broxy/model-factory)")
@@ -570,7 +582,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_usage = sub.add_parser("colab-usage", help="Read-only probe of Colab CU balance and active assignments")
     p_usage.set_defaults(func=_cmd_colab_usage)
 
-    p_plan = sub.add_parser("plan-colab", help="Plan (dry-run default) a detached systemd-run + inhibit Colab job")
+    p_plan = sub.add_parser("plan-colab", help="Plan (dry-run default) a detached systemd-run + inhibit Colab job", allow_abbrev=False)
     p_plan.add_argument("--unit-name", required=True, help="Transient systemd user unit name")
     p_plan.add_argument("--backend", default="auto", choices=["auto", "vint_cpu", "colab_t4", "colab_l4", "colab_a100"])
     p_plan.add_argument("--track", default=ModelTrack.GATE2_152FZ.value)
@@ -605,14 +617,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_snap.add_argument("--output", default=None)
     p_snap.set_defaults(func=_cmd_snapshot)
 
-    p_zc = sub.add_parser("zerocot-synth", help="Run bounded Zero-CoT DeepSeek synthesis from a ZeroCotDatasetSpec JSON")
+    p_zc = sub.add_parser("zerocot-synth", help="Run bounded Zero-CoT DeepSeek synthesis from a ZeroCotDatasetSpec JSON", allow_abbrev=False)
     p_zc.add_argument("--spec-json", required=True)
     p_zc.add_argument("--out-dir", required=True)
     p_zc.add_argument("--max-usd", type=float, default=0.25)
     p_zc.add_argument("--execute", action="store_true", help="Actually call DeepSeek API (default is dry-run)")
     p_zc.set_defaults(func=_cmd_zerocot_synth)
 
-    p_cyc = sub.add_parser("run-cycle", help="Plan and execute one closed-loop Step 2 cycle (dry-run by default)")
+    p_cyc = sub.add_parser("run-cycle", help="Plan and execute one closed-loop Step 2 cycle (dry-run by default)", allow_abbrev=False)
     p_cyc.add_argument("--cycle-id", default=None)
     p_cyc.add_argument("--backlog-id", required=True)
     p_cyc.add_argument("--source-experiment-id", required=True)

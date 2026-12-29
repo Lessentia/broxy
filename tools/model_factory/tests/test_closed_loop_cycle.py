@@ -6,6 +6,7 @@ import ast
 from dataclasses import replace
 import hashlib
 import json
+import os
 from pathlib import Path
 import sqlite3
 import stat
@@ -527,6 +528,128 @@ class ClosedLoopTests(unittest.TestCase):
         self.assertEqual(dry_calls, [])
         self.assertEqual(dry_record.actual_usd_spent, 0.0)
         self.assertEqual(dry_record.state, CycleState.ABORTED)
+
+    def test_pilot_only_refuses_even_with_external_artifact_sha256(self):
+        self.train.side_effect = lambda *args: self._train(*args) | {"pilot_only": True}
+        self.evaluate.side_effect = None
+        self.evaluate.return_value = EvaluationBundle(
+            "exp-forged-pilot", self.candidate, self.baseline, artifact_sha256="a" * 64,
+        )
+        record = self._run()
+        self.assertEqual(record.state, CycleState.ABORTED)
+        self._check_isolation(CycleState.ABORTED)
+
+    def test_synthesis_digest_mismatch_aborts_before_training(self):
+        def synth_with_tampered_digest(spec, synth_dir, max_budget_usd, dry_run):
+            path = synth_dir / "accepted.jsonl"
+            path.write_text(json.dumps(TRIPLET) + "\n", encoding="utf-8")
+            return {
+                "synth_jsonl_path": path,
+                "accepted_triplets": 1,
+                "actual_usd_spent": 0.0003,
+                "output_jsonl_sha256": "b" * 64,
+            }
+
+        self.synth.side_effect = synth_with_tampered_digest
+        record = self._run()
+        self.assertEqual(record.state, CycleState.ABORTED)
+        self.train.assert_not_called()
+        self._check_isolation(CycleState.ABORTED)
+
+    def test_missing_colab_record_or_unconfirmed_post_assignments_aborts(self):
+        def train_no_colab(plan, bundle_dir, manifest, run_dir):
+            res = self._train(plan, bundle_dir, manifest, run_dir)
+            res.pop("colab_run_record", None)
+            return res
+
+        self.directory = self.cycles / "missing-colab-rec"
+        self.train.side_effect = train_no_colab
+        record_missing = self._run(cycle_id="missing-colab-rec")
+        self.assertEqual(record_missing.state, CycleState.ABORTED)
+        self.evaluate.assert_not_called()
+
+        self.directory = self.cycles / "none-post-assign"
+        self.colab = replace(self.colab, post_active_assignments=None)
+        self.train.side_effect = self._train
+        record_none = self._run(cycle_id="none-post-assign")
+        self.assertEqual(record_none.state, CycleState.ABORTED)
+        self.evaluate.assert_not_called()
+
+    def test_crash_repair_tolerates_different_plan_created_timestamp(self):
+        plan_t1 = self._plan(cycle_id="repair-ts", created_at_utc="2026-12-29T12:00:00Z")
+        plan_t2 = self._plan(cycle_id="repair-ts", created_at_utc="2026-12-29T12:00:05Z")
+        self.directory = self.cycles / "repair-ts"
+        real_save = cycle_runner._save
+        calls = {"n": 0}
+
+        def fail_final_save(directory, record):
+            calls["n"] += 1
+            if record.state is CycleState.RECORDED:
+                raise OSError("simulated crash after sqlite commit")
+            return real_save(directory, record)
+
+        with patch.object(cycle_runner, "_save", side_effect=fail_final_save):
+            with self.assertRaises(OSError):
+                self.runner.run_cycle(plan_t1, self.backlog, self.source)
+
+        self.assertEqual(load_cycle_record(self.directory).state, CycleState.EVALUATING)
+        repaired = self.runner.run_cycle(plan_t2, self.backlog, self.source)
+        self.assertEqual(repaired.state, CycleState.RECORDED)
+        self.assertEqual(self.synth.call_count, 1)
+        self.assertEqual(self.train.call_count, 1)
+
+    def test_cli_zerocot_synth_and_run_cycle_fail_closed(self):
+        factory_script = Path(__file__).resolve().parents[1] / "factory.py"
+        data_dir = self.root / "cli_data"
+        data_dir.mkdir()
+        spec_path = data_dir / "spec.json"
+        spec_path.write_text(json.dumps(self._plan().zerocot_spec.to_dict()), encoding="utf-8")
+        out_dir = data_dir / "zc_out"
+        env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"))
+
+        # 1. zerocot-synth dry-run must succeed cleanly (no repo_root TypeError).
+        proc = subprocess.run(
+            [
+                sys.executable, "-OB", str(factory_script),
+                "--data-dir", str(data_dir),
+                "zerocot-synth", "--spec-json", str(spec_path), "--out-dir", str(out_dir), "--max-usd", "0.25",
+            ],
+            capture_output=True, text=True, env=env, timeout=20,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        receipt = json.loads(proc.stdout)
+        self.assertEqual(receipt["status"], "dry_run")
+        self.assertEqual(receipt["calls_attempted"], 0)
+
+        # 2. Abbreviated --ex must be rejected (allow_abbrev=False).
+        abbr = subprocess.run(
+            [
+                sys.executable, "-OB", str(factory_script),
+                "--data-dir", str(data_dir),
+                "zerocot-synth", "--spec-json", str(spec_path), "--out-dir", str(out_dir), "--ex",
+            ],
+            capture_output=True, text=True, env=env, timeout=20,
+        )
+        self.assertNotEqual(abbr.returncode, 0)
+
+        # 3. run-cycle --execute without --eval-bundle-json fails upfront before any spend.
+        seed_proc = subprocess.run(
+            [sys.executable, "-OB", str(factory_script), "--data-dir", str(data_dir), "seed"],
+            capture_output=True, text=True, env=env, timeout=20,
+        )
+        self.assertEqual(seed_proc.returncode, 0, seed_proc.stderr)
+        no_eval = subprocess.run(
+            [
+                sys.executable, "-OB", str(factory_script), "--data-dir", str(data_dir),
+                "run-cycle",
+                "--backlog-id", "bl-p0-student-globaltail-v7c-wave6",
+                "--source-experiment-id", "exp-wave5-test1-globaltail-v7c",
+                "--execute",
+            ],
+            capture_output=True, text=True, env=env, timeout=20,
+        )
+        self.assertEqual(no_eval.returncode, 2)
+        self.assertIn("eval-bundle-json", no_eval.stderr)
 
     def test_zero_ast_assert_in_all_three_files(self):
         root = Path(__file__).resolve().parents[1] / "src" / "model_factory"
