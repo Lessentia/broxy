@@ -1,10 +1,17 @@
 //! SEC 1 §2.3.4 exact elliptic-curve public-key point validation for NIST P-256, P-384, and P-521.
 
+mod curves;
+mod field;
+#[cfg(test)]
+mod tests;
+
 use super::der::{
     crypto_error, expect_tag, read_der_tlv, validate_algorithm_id, validate_bit_string,
     validate_der_tree, validate_oid, validate_set_ordering,
 };
 use crate::ProxyError;
+use curves::{Curve, P256, P384, P521, curve_rhs, resolve_compressed_y};
+use field::{PrimeField, from_be_bytes_lt, to_be_bytes};
 use zeroize::Zeroizing;
 
 const EC_PUBLIC_KEY_OID: &[u8] = &[42, 134, 72, 206, 61, 2, 1];
@@ -12,196 +19,79 @@ const P256_OID: &[u8] = &[42, 134, 72, 206, 61, 3, 1, 7];
 const P384_OID: &[u8] = &[43, 129, 4, 0, 34];
 const P521_OID: &[u8] = &[43, 129, 4, 0, 35];
 
-type Big = [u64; 9];
-
-const ZERO: Big = [0; 9];
-const ONE: Big = [1, 0, 0, 0, 0, 0, 0, 0, 0];
-const THREE: Big = [3, 0, 0, 0, 0, 0, 0, 0, 0];
-
-struct Curve {
-    coord_len: usize,
-    bits: usize,
-    p: Big,
-    b: Big,
-    sqrt_exp: Big,
+enum PointEncoding {
+    Uncompressed,
+    CompressedEven,
+    CompressedOdd,
 }
 
-mod curves;
-use curves::{P256, P384, P521};
-
-fn ge(a: &Big, b: &Big) -> bool {
-    for i in (0..9).rev() {
-        let ai = a.get(i).copied().unwrap_or(0);
-        let bi = b.get(i).copied().unwrap_or(0);
-        if ai != bi {
-            return ai > bi;
+impl PointEncoding {
+    fn parse(prefix: u8) -> Result<Self, ProxyError> {
+        match prefix {
+            0x04 => Ok(Self::Uncompressed),
+            0x02 => Ok(Self::CompressedEven),
+            0x03 => Ok(Self::CompressedOdd),
+            0x00..=0x01 | 0x05..=0xff => Err(crypto_error()),
         }
     }
-    true
 }
 
-fn raw_add(a: &Big, b: &Big) -> Big {
-    let mut out = ZERO;
-    let mut carry: u128 = 0;
-    for i in 0..9 {
-        let sum = u128::from(a.get(i).copied().unwrap_or(0))
-            + u128::from(b.get(i).copied().unwrap_or(0))
-            + carry;
-        if let Some(slot) = out.get_mut(i) {
-            *slot = u64::try_from(sum & u128::from(u64::MAX)).unwrap_or(0);
-        }
-        carry = sum >> 64;
-    }
-    out
-}
-
-fn raw_sub(a: &Big, b: &Big) -> Big {
-    let mut out = ZERO;
-    let mut borrow: u64 = 0;
-    for i in 0..9 {
-        let ai = a.get(i).copied().unwrap_or(0);
-        let bi = b.get(i).copied().unwrap_or(0);
-        let (d1, b1) = ai.overflowing_sub(bi);
-        let (d2, b2) = d1.overflowing_sub(borrow);
-        if let Some(slot) = out.get_mut(i) {
-            *slot = d2;
-        }
-        borrow = u64::from(b1 || b2);
-    }
-    out
-}
-
-fn add_mod(a: &Big, b: &Big, p: &Big) -> Big {
-    let s = raw_add(a, b);
-    if ge(&s, p) { raw_sub(&s, p) } else { s }
-}
-
-fn sub_mod(a: &Big, b: &Big, p: &Big) -> Big {
-    if ge(a, b) {
-        raw_sub(a, b)
-    } else {
-        raw_sub(&raw_add(a, p), b)
-    }
-}
-
-fn bit_at(a: &Big, bit: usize) -> bool {
-    let limb = a.get(bit / 64).copied().unwrap_or(0);
-    (limb >> (bit % 64)) & 1 != 0
-}
-
-fn mul_mod(a: &Big, b: &Big, p: &Big, bits: usize) -> Big {
-    let mut acc = ZERO;
-    let mut cur = *a;
-    for i in 0..bits {
-        if bit_at(b, i) {
-            acc = add_mod(&acc, &cur, p);
-        }
-        cur = add_mod(&cur, &cur, p);
-    }
-    acc
-}
-
-fn pow_mod(base: &Big, exp: &Big, p: &Big, bits: usize) -> Big {
-    let mut res = ONE;
-    let mut cur = *base;
-    for i in 0..bits {
-        if bit_at(exp, i) {
-            res = mul_mod(&res, &cur, p, bits);
-        }
-        cur = mul_mod(&cur, &cur, p, bits);
-    }
-    res
-}
-
-fn from_be_bytes_lt(bytes: &[u8], p: &Big) -> Result<Big, ProxyError> {
-    let mut out = ZERO;
-    for (idx, &byte) in bytes.iter().rev().enumerate() {
-        let limb_idx = idx / 8;
-        let shift = (idx % 8) * 8;
-        if let Some(slot) = out.get_mut(limb_idx) {
-            *slot |= u64::from(byte) << shift;
-        } else if byte != 0 {
-            return Err(crypto_error());
-        }
-    }
-    if ge(&out, p) {
+fn validate_uncompressed_point<const N: usize, F: PrimeField<N>>(
+    curve: &Curve<N, F>,
+    coords: &[u8],
+) -> Result<(), ProxyError> {
+    if coords.len() != curve.coord_len * 2 {
         return Err(crypto_error());
     }
-    Ok(out)
-}
-
-fn to_be_bytes(a: &Big, out: &mut [u8]) {
-    for (idx, byte) in out.iter_mut().rev().enumerate() {
-        let limb = a.get(idx / 8).copied().unwrap_or(0);
-        *byte = u8::try_from((limb >> ((idx % 8) * 8)) & 0xff).unwrap_or(0);
+    let p = curve.field.modulus();
+    let (xb, yb) = coords
+        .split_at_checked(curve.coord_len)
+        .ok_or_else(crypto_error)?;
+    let x = from_be_bytes_lt(xb, p).ok_or_else(crypto_error)?;
+    let y = from_be_bytes_lt(yb, p).ok_or_else(crypto_error)?;
+    if curve.field.mul_mod(&y, &y) != curve_rhs(curve, &x) {
+        return Err(crypto_error());
     }
+    Ok(())
 }
 
-fn curve_rhs(curve: &Curve, x: &Big) -> Big {
-    let x2 = mul_mod(x, x, &curve.p, curve.bits);
-    let x3 = mul_mod(&x2, x, &curve.p, curve.bits);
-    let three_x = mul_mod(&THREE, x, &curve.p, curve.bits);
-    add_mod(&sub_mod(&x3, &three_x, &curve.p), &curve.b, &curve.p)
-}
-
-fn validate_curve_point(curve: &Curve, key_bytes: &[u8]) -> Result<(), ProxyError> {
+fn validate_curve_point<const N: usize, F: PrimeField<N>>(
+    curve: &Curve<N, F>,
+    key_bytes: &[u8],
+) -> Result<(), ProxyError> {
     let (&prefix, coords) = key_bytes.split_first().ok_or_else(crypto_error)?;
-    match prefix {
-        0x04 => {
-            if coords.len() != curve.coord_len * 2 {
-                return Err(crypto_error());
-            }
-            let (xb, yb) = coords
-                .split_at_checked(curve.coord_len)
-                .ok_or_else(crypto_error)?;
-            let x = from_be_bytes_lt(xb, &curve.p)?;
-            let y = from_be_bytes_lt(yb, &curve.p)?;
-            if mul_mod(&y, &y, &curve.p, curve.bits) != curve_rhs(curve, &x) {
-                return Err(crypto_error());
-            }
+    match PointEncoding::parse(prefix)? {
+        PointEncoding::Uncompressed => validate_uncompressed_point(curve, coords),
+        PointEncoding::CompressedEven | PointEncoding::CompressedOdd => {
+            let _ = resolve_compressed_y(curve, prefix, coords).ok_or_else(crypto_error)?;
             Ok(())
         }
-        0x02 | 0x03 => {
-            if coords.len() != curve.coord_len {
-                return Err(crypto_error());
-            }
-            let x = from_be_bytes_lt(coords, &curve.p)?;
-            let rhs = curve_rhs(curve, &x);
-            let y = pow_mod(&rhs, &curve.sqrt_exp, &curve.p, curve.bits);
-            if mul_mod(&y, &y, &curve.p, curve.bits) != rhs || (y == ZERO && prefix == 0x03) {
-                return Err(crypto_error());
-            }
-            Ok(())
-        }
-        _ => Err(crypto_error()),
     }
 }
 
 /// Validate and normalize a NIST P-256 point (`0x04`, `0x02`, or `0x03`) into its canonical 65-byte uncompressed form.
 pub(crate) fn decompress_p256_point(key_bytes: &[u8]) -> Result<[u8; 65], ProxyError> {
-    validate_curve_point(&P256, key_bytes)?;
     let (&prefix, coords) = key_bytes.split_first().ok_or_else(crypto_error)?;
-    if prefix == 0x04 {
-        return <[u8; 65]>::try_from(key_bytes).map_err(|_| crypto_error());
+    match PointEncoding::parse(prefix)? {
+        PointEncoding::Uncompressed => {
+            validate_uncompressed_point(&P256, coords)?;
+            <[u8; 65]>::try_from(key_bytes).map_err(|_| crypto_error())
+        }
+        PointEncoding::CompressedEven | PointEncoding::CompressedOdd => {
+            let y = resolve_compressed_y(&P256, prefix, coords).ok_or_else(crypto_error)?;
+            let mut out = [0u8; 65];
+            if let Some(first) = out.first_mut() {
+                *first = 0x04;
+            }
+            if let Some(x_dst) = out.get_mut(1..33) {
+                x_dst.copy_from_slice(coords);
+            }
+            if let Some(y_dst) = out.get_mut(33..65) {
+                to_be_bytes(&y, y_dst);
+            }
+            Ok(out)
+        }
     }
-    let x = from_be_bytes_lt(coords, &P256.p)?;
-    let rhs = curve_rhs(&P256, &x);
-    let mut y = pow_mod(&rhs, &P256.sqrt_exp, &P256.p, P256.bits);
-    let want_odd = prefix == 0x03;
-    if y != ZERO && bit_at(&y, 0) != want_odd {
-        y = sub_mod(&P256.p, &y, &P256.p);
-    }
-    let mut out = [0u8; 65];
-    if let Some(first) = out.first_mut() {
-        *first = 0x04;
-    }
-    if let Some(x_dst) = out.get_mut(1..33) {
-        x_dst.copy_from_slice(coords);
-    }
-    if let Some(y_dst) = out.get_mut(33..65) {
-        to_be_bytes(&y, y_dst);
-    }
-    Ok(out)
 }
 
 /// Validate an EC public key point against its named curve per SEC 1 §2.3.4 & RFC 5480 §2.1.1.
@@ -214,11 +104,11 @@ pub(crate) fn validate_ec_public_key(curve_oid: &[u8], key_bytes: &[u8]) -> Resu
         validate_curve_point(&P521, key_bytes)
     } else {
         let (&prefix, coords) = key_bytes.split_first().ok_or_else(crypto_error)?;
-        match prefix {
-            0x04 if coords.len() >= 32 && coords.len() % 2 == 0 => Ok(()),
-            0x02 | 0x03 if coords.len() >= 16 => Ok(()),
-            _ => Err(crypto_error()),
-        }
+        let valid_len = match PointEncoding::parse(prefix)? {
+            PointEncoding::Uncompressed => coords.len() >= 32 && coords.len().is_multiple_of(2),
+            PointEncoding::CompressedEven | PointEncoding::CompressedOdd => coords.len() >= 16,
+        };
+        valid_len.then_some(()).ok_or_else(crypto_error)
     }
 }
 
