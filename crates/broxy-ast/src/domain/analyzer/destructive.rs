@@ -2,7 +2,7 @@
 
 use super::effects::Effect;
 use super::options::{Arity, Options};
-use super::{Word, WordKind};
+use super::{Arguments, Word, WordKind};
 use std::path::{Component, Path};
 
 pub(super) fn target_risk(target: &WordKind) -> Option<&'static str> {
@@ -64,12 +64,23 @@ pub(super) fn recursive(command: &str, opts: &Options, operands: &[&Word]) -> Ve
     effects
 }
 
-pub(super) fn dd(word: &Word) -> Vec<Effect> {
+pub(super) fn dd(word: &Word, arguments: Arguments) -> Vec<Effect> {
     match word.literal() {
-        Some(s) if let Some(dest) = s.strip_prefix("of=") => vec![
-            Effect::DeleteTree(vec![WordKind::from_literal(Some(dest))]),
-            Effect::write(WordKind::from_literal(Some(dest))),
-        ],
+        Some(s) if let Some(dest) = s.strip_prefix("of=") => {
+            let target = WordKind::from_text(dest);
+            // The null device discards bytes. Keep ordinary write policy,
+            // and never generalize the exception to other /dev paths.
+            if arguments == Arguments::Complete
+                && dest == "/dev/null"
+                && !word.raw.contains(['$', '`'])
+            {
+                return vec![Effect::write(target)];
+            }
+            vec![
+                Effect::DeleteTree(vec![target.clone()]),
+                Effect::write(target),
+            ]
+        }
         Some(s) if let Some(src) = s.strip_prefix("if=") => {
             vec![Effect::Read(WordKind::from_literal(Some(src)))]
         }

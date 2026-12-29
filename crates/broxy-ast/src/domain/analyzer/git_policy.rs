@@ -1,9 +1,11 @@
 //! Armored Lock policies for Git commands, hook-bypass environment variables,
 //! and sensitive `.git` metadata paths (INV-6, INV-7).
 
+mod config;
+
 use super::effects::Effect;
 use super::options::Options;
-use super::{TaintEnv, Word};
+use super::{Arguments, TaintEnv, Word};
 
 const GIT_CONFIG_ENV_VARS: &[&str] = &[
     "GIT_CONFIG_PARAMETERS",
@@ -29,7 +31,7 @@ const SENSITIVE_FORCE_ADD_NAMES: &[&str] = &[
 const SENSITIVE_FORCE_ADD_EXTS: &[&str] = &[".pem", ".key", ".p12", ".pfx", ".kdbx"];
 
 /// Additional policy-tampering effects for `git` invocations beyond destructive ref/worktree ops.
-pub(super) fn effects(global: &Options, args: &[Word]) -> Vec<Effect> {
+pub(super) fn effects(global: &Options, args: &[Word], arguments: Arguments) -> Vec<Effect> {
     let mut out = Vec::new();
     if let Some(reason) = forbidden_global_config(global, args) {
         out.push(Effect::UnverifiedWrite(reason));
@@ -37,16 +39,21 @@ pub(super) fn effects(global: &Options, args: &[Word]) -> Vec<Effect> {
     let Some(&index) = global.operands.first() else {
         return out;
     };
-    let Some(sub) = args.get(index).and_then(Word::literal) else {
+    let Some((word, sub_args)) = args.get(index..).and_then(<[_]>::split_first) else {
         return out;
     };
+    let Some(sub) = word.literal() else {
+        return out;
+    };
+    let opts = Options::parse(sub, sub_args);
+    if sub == "config" && config::access(&opts, sub_args, arguments) == config::Access::Read {
+        return out;
+    }
     if HOOK_SENSITIVE_SUBCOMMANDS.contains(&sub) && has_external_git_dir(global, args) {
         out.push(Effect::UnverifiedWrite(
             "overriding `--git-dir` on hook/index-sensitive git command is forbidden",
         ));
     }
-    let sub_args = args.get(index + 1..).unwrap_or(&[]);
-    let opts = Options::parse(sub, sub_args);
     match sub {
         "commit" if no_verify_active(&opts, true) => out.push(Effect::UnverifiedWrite(
             "bypassing git commit hooks (`-n`/`--no-verify`) is forbidden",
@@ -87,6 +94,7 @@ pub(super) fn env_bypass(
     exec_index: usize,
     args: &[Word],
     env: &TaintEnv,
+    arguments: Arguments,
 ) -> Option<String> {
     for &var in GIT_CONFIG_ENV_VARS {
         if env.is_exported(var) {
@@ -98,8 +106,7 @@ pub(super) fn env_bypass(
     if env.is_exported("HUSKY") && env.get_value("HUSKY") != Some("1") {
         return Some("disabling git hooks via `HUSKY` is forbidden".into());
     }
-    let sensitive_sub =
-        git_subcommand(args).is_some_and(|s| HOOK_SENSITIVE_SUBCOMMANDS.contains(&s));
+    let sensitive_sub = hook_sensitive(args, arguments);
     if sensitive_sub
         && env.is_exported("GIT_DIR")
         && !env.get_value("GIT_DIR").is_some_and(is_local_dot_git)
@@ -180,10 +187,21 @@ fn matches_subdir_config_or_hooks(sub: &str) -> bool {
         || sub.contains("/hooks/")
 }
 
-fn git_subcommand(args: &[Word]) -> Option<&str> {
+fn hook_sensitive(args: &[Word], arguments: Arguments) -> bool {
     let global = Options::parse("git", args);
-    let &index = global.operands.first()?;
-    args.get(index)?.literal()
+    let Some(&index) = global.operands.first() else {
+        return false;
+    };
+    let Some((sub, tail)) = args.get(index..).and_then(<[_]>::split_first) else {
+        return false;
+    };
+    match sub.literal() {
+        Some("config") => {
+            config::access(&Options::parse("config", tail), tail, arguments) != config::Access::Read
+        }
+        Some(name) => HOOK_SENSITIVE_SUBCOMMANDS.contains(&name),
+        None => false,
+    }
 }
 
 fn is_local_dot_git(val: &str) -> bool {
@@ -239,10 +257,6 @@ fn no_verify_active(opts: &Options, allow_short_n: bool) -> bool {
 }
 
 fn mutates_protected_config_key(opts: &Options, args: &[Word]) -> bool {
-    let read_only = opts.has(&["--get", "--get-all", "--get-regexp", "--list", "-l"]);
-    if read_only {
-        return false;
-    }
     opts.operands.iter().any(|&i| {
         args.get(i).is_some_and(|w| {
             let k = w.spelling().trim();

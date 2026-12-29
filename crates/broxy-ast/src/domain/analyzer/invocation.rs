@@ -49,7 +49,7 @@ impl AstGuard {
         input: Input,
         prefix: bool,
     ) -> bool {
-        let index = executable(words);
+        let (index, arguments) = executable(words);
         let incoming = input.tainted() || prefix || words.iter().take(index).any(Word::tainted);
         let Some((name, args)) = words.get(index..).and_then(<[_]>::split_first) else {
             return incoming;
@@ -71,12 +71,12 @@ impl AstGuard {
             );
         }
         if cmd == "git"
-            && let Some(reason) = git_policy::env_bypass(words, index, args, env)
+            && let Some(reason) = git_policy::env_bypass(words, index, args, env, arguments)
         {
             report.reject(ViolationKind::PolicyTampering, reason, snippet);
         }
         self.apply(
-            effects::lower(cmd, args),
+            effects::lower(cmd, args, arguments),
             (cmd, snippet),
             args,
             env,

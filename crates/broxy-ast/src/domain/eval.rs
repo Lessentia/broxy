@@ -72,6 +72,17 @@ impl Word {
         self.value.kind.literal()
     }
 
+    /// A word whose shape cannot change through expansion, splitting or globbing.
+    /// Needed where an option is proof that a command will not execute or write.
+    pub(super) fn fixed_literal(&self) -> Option<&str> {
+        let text = self.literal()?;
+        let quoted = ['\'', '"']
+            .into_iter()
+            .any(|q| self.raw.strip_prefix(q).and_then(|s| s.strip_suffix(q)) == Some(text));
+        let plain = self.raw == text && !text.contains(['*', '?', '[', '{', '~', '$', '`']);
+        (plain || quoted).then_some(text)
+    }
+
     pub fn may_be_literal(&self, target: &str) -> bool {
         self.value.kind.may_be_literal(target)
     }

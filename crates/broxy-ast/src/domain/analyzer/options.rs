@@ -48,8 +48,8 @@ fn grammar(command: &str) -> [&'static str; 3] {
         ],
         "commit" => [
             "-anvseqpz --all --amend --no-verify --verify --signoff --no-edit --allow-empty --quiet --verbose --patch",
-            "-mFcC --message --file --reuse-message --reedit-message --author --date --cleanup",
-            "--gpg-sign --untracked-files",
+            "-mFcCt --message --file --reuse-message --reedit-message --author --date --cleanup --template",
+            "-Su --gpg-sign --untracked-files",
         ],
         "push" => [
             "-fn --force --dry-run --no-dry-run --no-verify --verify",
@@ -67,8 +67,8 @@ fn grammar(command: &str) -> [&'static str; 3] {
             "",
         ],
         "config" => [
-            "-l --list --get --get-all --get-regexp --local --global --system --worktree --unset --unset-all --add --replace-all",
-            "-f --file --blob",
+            "-lz --list --get --get-all --get-regexp --get-urlmatch --get-color --get-colorbool --local --global --system --worktree --unset --unset-all --add --replace-all --path --all --show-origin --show-scope --includes --no-includes --null --name-only --fixed-value --regexp --bool --int --bool-or-int",
+            "-f --file --blob --type --default",
             "",
         ],
         "reset" => ["--hard", "--pathspec-from-file", ""],
@@ -127,10 +127,15 @@ pub(in crate::domain) struct Flag {
 }
 
 impl Flag {
+    pub(super) fn separate_value<'a>(&self, args: &'a [Word]) -> Option<&'a Word> {
+        let (index, 0) = self.value? else {
+            return None;
+        };
+        args.get(index)
+    }
+
     pub fn target(&self, args: &[Word]) -> super::WordKind {
-        if let Some((i, 0)) = self.value
-            && let Some(w) = args.get(i)
-        {
+        if let Some(w) = self.separate_value(args) {
             return w.value.kind.clone();
         }
         super::WordKind::from_literal(self.value(args))
