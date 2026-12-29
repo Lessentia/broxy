@@ -127,8 +127,12 @@ pub fn structural_diff_summary(
     if let (Ok(ta), Ok(tb)) = (std::str::from_utf8(bytes_a), std::str::from_utf8(bytes_b))
         && let Some((fmt, va, vb)) = detect_and_parse(ta, tb, hint_a, hint_b)
     {
-        let (mut delta, mut path) = (Changes::default(), Vec::new());
-        compare_trees(&mut path, "", &va, &vb, &mut delta);
+        let mut delta = Changes::default();
+        // Compare once at the root for equal documents with different layouts.
+        // Repeating this check at every depth would rescan each matching prefix.
+        if va != vb {
+            compare_trees(&mut Vec::new(), "", &va, &vb, &mut delta);
+        }
         let (changes, total) = delta.into_parts();
         let (identical, truncated) = (total == 0, total > changes.len());
         let out = serde_json::to_string(&StructuralDiff {
