@@ -60,9 +60,7 @@ fn fresh_wal_dir(tag: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
         "broxy-bw-t1b-{tag}-{}-{n}",
         std::process::id()
     ));
-    if dir.exists() {
-        fs::remove_dir_all(&dir)?;
-    }
+    fs::create_dir(&dir)?;
     Ok(dir)
 }
 

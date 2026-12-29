@@ -121,14 +121,7 @@ fn eval_autorotate_doc(
             if !regions.is_empty() {
                 apply_opaque_mask(&mut masked, &regions, ttf_sans)?;
             }
-            let leaks = verify_post_mask_leaks(
-                doc,
-                &masked,
-                ocr,
-                vision,
-                (false, false, true),
-                Some(&gate),
-            )?;
+            let leaks = verify_post_mask_leaks(doc, &masked, ocr, vision, &gate)?;
             let acc = char_accuracy(&doc.expected_lines.join("\n"), &scan.ocr_doc.full_text);
             Ok(json!({
                 "scenario": doc.name,

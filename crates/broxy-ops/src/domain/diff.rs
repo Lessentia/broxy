@@ -35,7 +35,7 @@ pub fn diff_bytes(a: &[u8], b: &[u8], label_a: &str, label_b: &str) -> DiffOutco
     }
 }
 
-fn text(bytes: &[u8]) -> Option<&str> {
+pub(super) fn text(bytes: &[u8]) -> Option<&str> {
     if bytes.contains(&0) {
         return None;
     }

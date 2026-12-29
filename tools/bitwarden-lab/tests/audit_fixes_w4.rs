@@ -34,9 +34,7 @@ type TestRes = Result<(), Box<dyn std::error::Error>>;
 
 fn temp_dir(tag: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
     let dir = std::env::temp_dir().join(format!("broxy-w4-audit-{tag}-{}", std::process::id()));
-    if dir.exists() {
-        fs::remove_dir_all(&dir)?;
-    }
+    fs::create_dir(&dir)?;
     Ok(dir)
 }
 

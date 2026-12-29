@@ -59,22 +59,18 @@ pub fn extract_clinical_signals(text: &str) -> ClinicalSignals {
     let mut pending_vital: Option<VitalKind> = None;
     let mut pending_lab: Option<&'static str> = None;
 
-    for tok in text.split(is_signal_delim).filter(|s| !s.is_empty()) {
+    let mut rest = text;
+    while let Some((tok, tail)) = next_token(rest, pending_vital, &mut lower_buf) {
+        rest = tail;
         extract_icd10_from_token(tok, &mut signals.icd10_codes);
         pending_num = step_dosage(tok, pending_num, &mut lower_buf, &mut signals.dosages);
         if let Some(kind) = pending_vital {
             record_vital(kind, tok, &mut signals.vitals);
         }
-        if tok.contains('=') {
-            pending_vital = None;
-            pending_lab =
-                step_labs_split_eq(tok, pending_lab, &mut lower_buf, &mut signals.lab_tokens);
-        } else {
-            if let Some(canonical) = pending_lab {
-                record_lab(canonical, tok, &mut signals.lab_tokens);
-            }
-            (pending_vital, pending_lab) = classify_marker(tok, &mut lower_buf);
+        if let Some(canonical) = pending_lab {
+            record_lab(canonical, tok, &mut signals.lab_tokens);
         }
+        (pending_vital, pending_lab) = classify_marker(tok, &mut lower_buf);
     }
     signals
 }
@@ -101,7 +97,54 @@ pub fn verify_signal_preservation(original: &str, scrubbed: &str) -> SignalPrese
 }
 
 fn is_signal_delim(c: char) -> bool {
-    c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')' | ':' | '"')
+    c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')' | ':' | '=' | '"')
+}
+
+fn next_token<'a>(
+    text: &'a str,
+    vital: Option<VitalKind>,
+    lower_buf: &mut [u8; STACK_LOWER_CAP],
+) -> Option<(&'a str, &'a str)> {
+    let text = text.trim_start_matches(is_signal_delim);
+    for (i, sep) in text.match_indices(is_signal_delim) {
+        let (tok, suffix) = text.split_at_checked(i)?;
+        let rest = suffix.get(sep.len()..)?;
+        if sep == ","
+            && tok.bytes().all(|b| b.is_ascii_digit())
+            && starts_fraction(rest, vital, lower_buf)
+        {
+            continue;
+        }
+        return Some((tok, rest));
+    }
+    (!text.is_empty()).then_some((text, ""))
+}
+
+fn starts_fraction(
+    after_comma: &str,
+    vital: Option<VitalKind>,
+    lower_buf: &mut [u8; STACK_LOWER_CAP],
+) -> bool {
+    let rest = after_comma.trim_start_matches(|ch: char| ch.is_ascii_digit());
+    // In "HR 80,0.5 mg" the digits start a dose with its own decimal point.
+    if rest.len() == after_comma.len()
+        || rest
+            .strip_prefix('.')
+            .is_some_and(|s| s.starts_with(|ch: char| ch.is_ascii_digit()))
+    {
+        return false;
+    }
+    match vital {
+        // SpO2 is integral. In "SpO2 98,0,5 mg" the second comma belongs to the dose.
+        Some(VitalKind::SpO2) if rest.starts_with(',') => false,
+        Some(VitalKind::SpO2 | VitalKind::Hr | VitalKind::Temp) => rest
+            .trim_start()
+            .split(is_signal_delim)
+            .next()
+            .and_then(|unit| match_dosage_unit(unit, lower_buf))
+            .is_none(),
+        Some(VitalKind::Bp) | None => true,
+    }
 }
 
 fn extract_icd10_from_token(token: &str, out: &mut BTreeSet<String>) {
@@ -200,21 +243,6 @@ fn record_lab(canonical: &str, next: &str, out: &mut BTreeSet<String>) {
     if is_plain_number(stripped) {
         insert_if_new(out, [canonical, " ", stripped, ""]);
     }
-}
-
-fn step_labs_split_eq(
-    tok: &str,
-    mut pending_lab: Option<&'static str>,
-    lower_buf: &mut [u8; STACK_LOWER_CAP],
-    out: &mut BTreeSet<String>,
-) -> Option<&'static str> {
-    for sub in tok.split('=').filter(|s| !s.is_empty()) {
-        if let Some(canonical) = pending_lab {
-            record_lab(canonical, sub, out);
-        }
-        pending_lab = classify_marker(sub, lower_buf).1;
-    }
-    pending_lab
 }
 
 fn insert_if_new(out: &mut BTreeSet<String>, parts: [&str; 4]) {

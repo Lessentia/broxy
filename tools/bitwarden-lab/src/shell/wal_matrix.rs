@@ -5,7 +5,7 @@ use crate::shell::rotation::{CrashPoint, WalRotationPort};
 use crate::shell::rotation_mocks::{MockSiteAdapter, MockVaultStore};
 use crate::shell::wal_matrix_helpers::{
     FinishMeta, WAL_AEAD_KEY, WAL_NEW_PW, WAL_ORIGIN, WAL_PREV_PW, finish_scenario,
-    has_recoverable_password, make_spec, make_vault_and_pending, open_faulty,
+    fresh_run, has_recoverable_password, make_spec, make_vault_and_pending, open_faulty,
 };
 use crate::shell::wal_matrix_tail::{
     run_s08_lost_response_after_submit_intent, run_s09_reconcile_new_ok, run_s10_reconcile_prev_ok,
@@ -54,6 +54,7 @@ pub struct ScenarioOutcome {
 
 /// Runs all 14 mandatory WAL fault-injection scenarios on real `0700`/`0600` filesystem storage.
 pub fn run_all_14_wal_scenarios(base_dir: &Path) -> Result<Vec<ScenarioOutcome>, String> {
+    let base_dir = &fresh_run(base_dir)?;
     Ok(vec![
         run_s01_happy_path(base_dir)?,
         run_s02_origin_mismatch(base_dir)?,

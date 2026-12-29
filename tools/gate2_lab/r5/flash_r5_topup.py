@@ -9,7 +9,6 @@ import hashlib
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import flash_r5
@@ -90,12 +89,13 @@ def submit_one(job: dict, prompt_pairs: str):
 
 
 def main():
+    decode_only = flash_r5.parse_decode_only()
     TOP_ROOT.mkdir(parents=True, exist_ok=True)
     prompt_pairs = (flash_r5.LAB / "prompt_pairs.txt").read_text(encoding="utf-8")
     jobs = build_topup_jobs()
     print(json.dumps({"topup_jobs": len(jobs)}), flush=True)
     counts = {}
-    if "--decode-only" not in sys.argv:
+    if not decode_only:
         with concurrent.futures.ThreadPoolExecutor(max_workers=10) as ex:
             for _, st in (f.result() for f in [ex.submit(submit_one, j, prompt_pairs) for j in jobs]):
                 counts[st] = counts.get(st, 0) + 1

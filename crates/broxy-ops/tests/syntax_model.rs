@@ -90,6 +90,8 @@ fn sql_grammar_boundaries() {
         "EXPLAIN QUERY PLAN SELECT 1; EXPLAIN (ANALYZE true, BUFFERS, FORMAT JSON) SELECT 1",
         "INSERT OR REPLACE INTO t DEFAULT VALUES RETURNING *; UPDATE OR IGNORE t SET v=1,w=2",
         "ALTER TABLE t RENAME COLUMN old TO new; DROP VIEW IF EXISTS v CASCADE",
+        "DROP INDEX CONCURRENTLY IF EXISTS idx",
+        "DROP TABLE \"concurrently\"",
         "PRAGMA foreign_keys = ON; VACUUM main; ANALYZE t; ATTACH DATABASE 'a' AS other; DETACH DATABASE other",
         "SET search_path TO public; SHOW search_path; RESET ALL; TRUNCATE TABLE a,b",
     ] {
@@ -97,6 +99,11 @@ fn sql_grammar_boundaries() {
     }
     for sql in [
         "SELECT 1 +",
+        "DROP TABLE CONCURRENTLY t",
+        "DROP DATABASE CONCURRENTLY db",
+        "DROP MATERIALIZED VIEW CONCURRENTLY v",
+        "DROP INDEX CONCURRENTLY a,b",
+        "DROP INDEX CONCURRENTLY idx CASCADE",
         "INSERT INTO VALUES",
         "CREATE TABLE t",
         "SELECT $$; $tag$",

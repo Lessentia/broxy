@@ -42,6 +42,7 @@ from eval_v2 import (
     _is_valid_evcache_file,
     _model_key_hex,
     _posix_raw_path,
+    _strict_json_loads,
     attach_provenance,
     collect_provenance,
     ensure_engine_binary,
@@ -814,6 +815,12 @@ def _validate_gold_and_polarity(rows: list[dict[str, Any]], expected_tier: str) 
     for r in rows:
         rid = r.get("id")
         require(isinstance(rid, str) and bool(rid.strip()), "canary row missing id")
+        require(isinstance(r.get("stratum"), str), f"missing stratum on {rid}")
+        require(r.get("pair_id") is None or isinstance(r["pair_id"], str), f"invalid pair_id on {rid}")
+        for flag in ("doctor_probe", "local_audit_only"):
+            require(isinstance(r.get(flag, False), bool), f"invalid {flag} on {rid}")
+        tokens = r.get("must_preserve_tokens", [])
+        require(isinstance(tokens, list) and all(isinstance(t, str) for t in tokens), f"invalid tokens on {rid}")
         require(r.get("tier") == expected_tier, f"mixed/invalid tier on {rid}: {r.get('tier')} != {expected_tier}")
         if expected_tier == "audit":
             require(r.get("local_audit_only") is True, f"audit row missing local_audit_only: {rid}")
@@ -830,6 +837,8 @@ def _validate_gold_and_polarity(rows: list[dict[str, Any]], expected_tier: str) 
             for sp in spans:
                 sub = sp.get("substring") if isinstance(sp, dict) else None
                 require(isinstance(sub, str) and bool(sub) and sub in txt, f"invalid gold span in {rid}")
+                require(sp.get("kind") in ("person", "address", "patient", "employee", "commercial_secret"),
+                        f"invalid gold span kind in {rid}")
         else:
             require(len(spans) == 0, f"clean row {rid} must have empty gold_spans")
         entity_types = r.get("gold_entity_types", [])
@@ -1269,6 +1278,21 @@ def _clear_canary_cold_cache_dir(
     return len(to_unlink)
 
 
+def _corpus_tier(path: Path, expected: str | None) -> str:
+    # The engine rejects mixed corpora. Check every row before cold mode can
+    # delete any cache entries, even when the caller supplied a tier.
+    with path.open(encoding="utf-8") as stream:
+        rows = [_strict_json_loads(line, f"corpus line {i}") for i, line in enumerate(stream, 1) if line.strip()]
+    require(bool(rows), f"empty corpus: {path}")
+    require(all(isinstance(row, dict) for row in rows), "canary row must be an object")
+    for row in rows:
+        row.setdefault("gold_spans", [])  # The engine defaults missing spans to an empty list.
+    tier = rows[0].get("tier") if expected is None else expected
+    require(tier in ("dev", "audit"), f"invalid expected_tier: {tier}")
+    _validate_gold_and_polarity(rows, tier)
+    return tier
+
+
 def cmd_run(args: argparse.Namespace) -> dict[str, Any]:
     no_build = bool(getattr(args, "no_build", False))
     engine = ensure_engine_binary(no_build=no_build)
@@ -1283,36 +1307,34 @@ def cmd_run(args: argparse.Namespace) -> dict[str, Any]:
     out_raw = _posix_raw_path(args.out) if args.out else None
     coeff_path = _posix_raw_path(args.coefficients) if args.coefficients else (REPO / ".broxy/gate2-round6-cascade/coefficients.json")
     cas_path = _posix_raw_path(args.cascade_fit) if args.cascade_fit else (REPO / ".broxy/gate2-round6-cascade/cascade_fit.json")
-    if args.cold:
-        _clear_canary_cold_cache_dir(
-            cache_raw,
-            small_dir=small_raw,
-            base_dir=base_raw,
-            runtime=runtime_raw,
-            engine=engine,
-            gate2d_bin=gate2d_bin,
-            extra_protected=[p for p in (corpus_raw, e8_raw, coeff_path, cas_path, out_raw) if p is not None],
-        )
     small_dir = small_raw.resolve()
     base_dir = base_raw.resolve()
     runtime = runtime_raw.resolve()
     corpus_path = corpus_raw.resolve()
 
-    expected_tier = args.expected_tier
-    if not expected_tier:
-        first_line = next((l for l in corpus_path.read_text(encoding="utf-8").splitlines() if l.strip()), "")
-        require(bool(first_line), f"empty corpus: {corpus_path}")
-        expected_tier = json.loads(first_line).get("tier")
-    require(expected_tier in ("dev", "audit"), f"invalid expected_tier: {expected_tier}")
+    expected_tier = _corpus_tier(corpus_path, args.expected_tier)
 
     coeffs = json.loads(coeff_path.read_text(encoding="utf-8"))
     cas_cfg = json.loads(cas_path.read_text(encoding="utf-8"))["report"]["config"]
 
     tmp_dir = Path(tempfile.mkdtemp(prefix="canary-v2-run-", dir="/dev/shm"))
+    purge_seconds = 0.0
     t0 = time.monotonic()
     try:
         pol_path = tmp_dir / "policy.json"
         make_policy_file(pol_path, small_dir, base_dir, runtime, args.stage, coeffs, cas_cfg)
+        if args.cold:
+            purge_start = time.monotonic()
+            _clear_canary_cold_cache_dir(
+                cache_raw,
+                small_dir=small_raw,
+                base_dir=base_raw,
+                runtime=runtime_raw,
+                engine=engine,
+                gate2d_bin=gate2d_bin,
+                extra_protected=[p for p in (corpus_raw, e8_raw, coeff_path, cas_path, out_raw) if p is not None],
+            )
+            purge_seconds = time.monotonic() - purge_start
         out_path = tmp_dir / "canary_out.json"
         cmd = [
             str(engine),
@@ -1337,7 +1359,7 @@ def cmd_run(args: argparse.Namespace) -> dict[str, Any]:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
     validate_canary_report(res)
-    res["wall_ms"] = round((time.monotonic() - t0) * 1000.0, 2)
+    res["wall_ms"] = round((time.monotonic() - t0 - purge_seconds) * 1000.0, 2)
     res["mode"] = "cold" if args.cold else "warm"
     attach_provenance(res, prov)
     if args.out:
@@ -1356,7 +1378,7 @@ def run_self_tests() -> dict[str, Any]:
     require("row/петр петров прислал отчет вчера утром" in ks_a, "missing row key")
     require(norm_keys("OK 2026") == {"row/ok 2026"}, "short row key failed")
 
-    scratch = Path(tempfile.mkdtemp(prefix="canary-v2-selftest-", dir="/dev/shm"))
+    scratch = Path(tempfile.mkdtemp(prefix="canary-v2-selftest-"))
     try:
         def expect_fail(fn, label: str) -> None:
             try:
