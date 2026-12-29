@@ -15,7 +15,7 @@ fn agent_digest_points_to_bounded_lookups_without_growing() -> Result {
     let daemon = SessionDaemon::spawn(Default::default(), Default::default(), Default::default())?;
     let _ipc = IpcServer::bind(dir.path().join("s"), daemon.client())?;
     let raw: String = (0..1000)
-        .map(|i| format!("artifact number {i} is ready for inspection\n"))
+        .map(|i| format!("artifact number {i} status=ready for inspection\n"))
         .collect();
     std::fs::write(dir.path().join("build.log"), raw)?;
     let output = Command::new(env!("CARGO_BIN_EXE_broxy"))
@@ -35,17 +35,21 @@ fn agent_digest_points_to_bounded_lookups_without_growing() -> Result {
     let legacy = "drill: broxy log slice <ref> <a..b> | grep <ref> <pat> | facts <ref> <key>";
     assert!(hint.len() <= legacy.len());
     eprintln!("{} bytes, {} hint bytes: {hint}", digest.len(), hint.len());
-    assert!(hint.contains("broxy log facts <ref> <key>"), "{header}");
-    assert!(hint.contains("grep <ref> <pat> -C 2") && hint.contains("triage <ref>"));
+    assert_eq!(
+        hint,
+        "broxy log facts --field F <ref> KEY | grep -C 4 <ref> REGEX | triage <ref>"
+    );
     assert!(!hint.contains("slice"));
-    for lookup in [
-        &["facts", handle, "997"][..],
-        &["grep", handle, "997", "-C", "2"],
-        &["triage", handle],
-    ] {
-        let out = cli(dir.path(), "nav_digest", lookup)?;
-        assert!(out.status.success() && !out.stdout.is_empty());
-    }
+    let run = |args: &[&str]| cli(dir.path(), "nav_digest", args);
+    let facts = run(&["facts", "--field", "status", handle, "997"])?;
+    assert!(facts.status.success());
+    assert!(String::from_utf8(facts.stdout)?.contains("status=ready"));
+    let grep = run(&["grep", "-C", "4", handle, "997"])?;
+    assert!(grep.status.success());
+    let context = String::from_utf8(grep.stdout)?;
+    assert!(context.contains("artifact number 993") && !context.contains("artifact number 992"));
+    let triage = run(&["triage", handle])?;
+    assert!(triage.status.success() && !triage.stdout.is_empty());
     Ok(())
 }
 

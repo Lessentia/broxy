@@ -8,7 +8,7 @@ pub mod cli {
     pub mod config;
 }
 
-use cli::config::{BroxyConfig, FreeTextPolicy};
+use cli::config::{BroxyConfig, ConfigError, FreeTextPolicy, Toggle};
 use proptest::prelude::*;
 
 fn gate_cases(default: u32) -> u32 {
@@ -53,6 +53,27 @@ fn build_toml(c: RuCase<'_>) -> String {
          contour_read_only = {read_only}\n\
          contour_max_rows = {max_rows}\n"
     )
+}
+
+#[test]
+fn gate1_acknowledgement_does_not_authorize_a_project_verifier() -> Result<(), ConfigError> {
+    let mut policy = BroxyConfig::default().compliance.ru_152fz;
+    policy.enabled = Toggle::On;
+    policy.free_text = FreeTextPolicy::AllowAfterGate1;
+    policy.acknowledge_free_text_leak_liability = Toggle::On;
+    let mut project = policy.clone();
+    project.gate2_socket = "/tmp/project.sock".into();
+    assert!(matches!(
+        policy.verify_no_downgrade(&project),
+        Err(ConfigError::ArmoredLock(_))
+    ));
+    assert_eq!(policy.tighten(&project), policy);
+
+    // The first layer enabling RU protection can still configure its own verifier.
+    let inactive = BroxyConfig::default().compliance.ru_152fz;
+    inactive.verify_no_downgrade(&project)?;
+    assert_eq!(inactive.tighten(&project), project);
+    Ok(())
 }
 
 proptest! {

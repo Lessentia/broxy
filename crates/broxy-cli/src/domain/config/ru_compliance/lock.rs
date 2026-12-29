@@ -89,14 +89,14 @@ impl Ru152FzConfig {
         }
         if self.free_text == FreeTextPolicy::StrictDrop
             && self.gate2_socket.is_empty()
-            && (candidate.free_text != FreeTextPolicy::StrictDrop
-                || !candidate.gate2_socket.is_empty())
+            && candidate.free_text != FreeTextPolicy::StrictDrop
         {
             return Err(ConfigError::ArmoredLock(
                 "compliance.ru_152fz effective free-text policy is locked to `strict_drop`".into(),
             ));
         }
-        if !self.gate2_socket.is_empty() && candidate.gate2_socket != self.gate2_socket {
+        // The owner pins the verifier, including the choice to run without one.
+        if candidate.gate2_socket != self.gate2_socket {
             return Err(ConfigError::ArmoredLock(
                 "compliance.ru_152fz.gate2_socket is owner-pinned".into(),
             ));
