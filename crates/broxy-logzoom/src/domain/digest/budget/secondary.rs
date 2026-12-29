@@ -34,7 +34,7 @@ pub(super) fn build_bounded_tail(
         used += row.len();
         // Only an admitted, complete headline proves that this exact source
         // coordinate was shown. Never infer coverage from the text alone.
-        if raw.len() <= limit
+        if trimmed.len() <= limit
             && plans
                 .binary_search_by_key(&source, |p| p.source_line)
                 .ok()
@@ -43,7 +43,7 @@ pub(super) fn build_bounded_tail(
         {
             continue;
         }
-        selected.push((idx, row));
+        selected.push((idx, trimmed, row));
     }
     if selected.is_empty() {
         let saved = if used > "[TAIL]\n".len() { used } else { 0 };
@@ -51,25 +51,25 @@ pub(super) fn build_bounded_tail(
     }
     selected.reverse();
     let mut out = String::from("[TAIL]\n");
-    for group in selected.chunk_by(|(a, _), (b, _)| {
+    for group in selected.chunk_by(|(a, left, _), (b, right, _)| {
         *b == a + 1
             && *b != spec.boundary
             && map.source(a + 1).checked_add(1) == Some(map.source(b + 1))
-            && lines.get(*a) == lines.get(*b)
+            && left == right
     }) {
         if group.len() >= 3
-            && let Some((idx, _)) = group.first()
-            && let Some(raw) = lines.get(*idx).filter(|s| s.len() <= limit)
+            && let Some((idx, trimmed, _)) = group.first()
+            && trimmed.len() <= limit
         {
             let first = map.source(idx + 1);
             let last = map.source(idx + group.len());
-            let folded = format!("L{first}..{last} [x{}] {raw}\n", group.len());
-            if folded.len() < group.iter().map(|(_, row)| row.len()).sum::<usize>() {
+            let folded = format!("L{first}..{last} [x{}] {trimmed}\n", group.len());
+            if folded.len() < group.iter().map(|(_, _, row)| row.len()).sum::<usize>() {
                 out.push_str(&folded);
                 continue;
             }
         }
-        for (_, row) in group {
+        for (_, _, row) in group {
             out.push_str(row);
         }
     }

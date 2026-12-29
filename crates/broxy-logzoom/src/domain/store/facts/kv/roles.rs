@@ -133,7 +133,7 @@ pub(super) fn scan_quoted(line: &str, start: usize, quote: char) -> (String, usi
     (out, line.len(), false)
 }
 
-pub(super) fn scan_unquoted_end(slice: &str, allow_multiword: bool) -> UnquotedScan {
+pub(super) fn scan_unquoted_end(slice: &str, words: Option<FieldContext>) -> UnquotedScan {
     let structured = slice.starts_with(['{', '[', '(']);
     let mut brace = 0usize;
     let mut bracket = 0usize;
@@ -148,7 +148,7 @@ pub(super) fn scan_unquoted_end(slice: &str, allow_multiword: bool) -> UnquotedS
             continue;
         }
         let in_container = brace > 0 || bracket > 0 || paren > 0;
-        if (in_container || allow_multiword) && starts_inner_quote(ch, prev_ch, in_container) {
+        if (in_container || words.is_some()) && starts_inner_quote(ch, prev_ch, in_container) {
             quote_state = ScanQuote::InQuote {
                 quote: ch,
                 escaped: false,
@@ -166,9 +166,12 @@ pub(super) fn scan_unquoted_end(slice: &str, allow_multiword: bool) -> UnquotedS
             _ if !in_container => {
                 let stop = matches!(ch, ',' | ';' | '|' | '}' | ']' | ')')
                     || (ch.is_whitespace()
-                        && (!allow_multiword
-                            || (!prev_ch.is_some_and(char::is_whitespace)
-                                && next_token_starts_field(slice.get(pos..).unwrap_or("")))));
+                        && words.is_none_or(|context| {
+                            !prev_ch.is_some_and(char::is_whitespace)
+                                && slice
+                                    .get(pos..)
+                                    .is_some_and(|rest| next_token_starts_field(rest, context))
+                        }));
                 if stop {
                     return UnquotedScan {
                         end: pos,
@@ -277,7 +280,34 @@ pub(super) fn ident_prefix_len(text: &str) -> usize {
     text.len()
 }
 
-pub(super) fn next_token_starts_field(rest: &str) -> bool {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum FieldContext {
+    Column,
+    Prose,
+    RecordHeader,
+}
+
+impl FieldContext {
+    pub(super) fn after_key(key: &str) -> Self {
+        match classify_field_role(key) {
+            FieldRole::NonIdentity => Self::Prose,
+            FieldRole::PrimaryId | FieldRole::MetaId | FieldRole::Neutral => Self::Column,
+        }
+    }
+
+    // A padded label starts a row or follows a column. Identity claims
+    // always delimit records, even after free text or an empty value.
+    pub(super) fn padded_colon(self, key: &str, tail: &str) -> bool {
+        tail.starts_with([' ', '\t'])
+            && tail
+                .trim_start_matches([' ', '\t'])
+                .strip_prefix(':')
+                .is_some_and(|s| s.starts_with([' ', '\t']))
+            && (self == Self::Column || is_continuation_id_field(key))
+    }
+}
+
+pub(super) fn next_token_starts_field(rest: &str, context: FieldContext) -> bool {
     let trimmed = rest.trim_start();
     let token = trimmed.split_whitespace().next().unwrap_or("");
     if let Some((lhs, rhs)) = token.split_once('=') {
@@ -289,6 +319,8 @@ pub(super) fn next_token_starts_field(rest: &str) -> bool {
     if let Some((lhs, rhs)) = token.split_once(':') {
         return is_field_ident(lhs) && !rhs.is_empty() && !rhs.starts_with(['/', ':']);
     }
-    let after_tok = trimmed.get(token.len()..).unwrap_or("").trim_start();
-    is_field_ident(token) && after_tok.starts_with('=')
+    is_field_ident(token)
+        && trimmed.get(token.len()..).is_some_and(|tail| {
+            tail.trim_start().starts_with('=') || context.padded_colon(token, tail)
+        })
 }

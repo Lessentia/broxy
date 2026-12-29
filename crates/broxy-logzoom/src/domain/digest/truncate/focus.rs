@@ -2,6 +2,11 @@
 
 use super::{MAX_TAIL_SCAN_HALF, slice_around_anchor, truncate_error_head};
 
+fn visible_difference(line: &str, value: &str, shared: usize, limit: usize) -> bool {
+    line.len() <= limit
+        || line.len() - value.len() + shared < super::safe_prefix_cut(line, limit.saturating_sub(3))
+}
+
 /// Reuse the headline allowance for a late result cluster. A real cause
 /// window takes precedence at the call site. Do not project or infer values.
 pub(in super::super) fn metric_head(line: &str, cut: usize, limit: usize) -> Option<String> {
@@ -9,7 +14,7 @@ pub(in super::super) fn metric_head(line: &str, cut: usize, limit: usize) -> Opt
         return None;
     }
     let scan = line.floor_char_boundary(
-        cut.saturating_sub(16)
+        cut.saturating_sub(32)
             .max(line.len().saturating_sub(MAX_TAIL_SCAN_HALF)),
     );
     let tail = line.get(scan..)?;
@@ -28,10 +33,10 @@ pub(in super::super) fn metric_head(line: &str, cut: usize, limit: usize) -> Opt
             let left = line.get(..start)?.chars().next_back()?;
             let right = line.get(start + key.len()..)?.trim_start();
             let boundary = left.is_whitespace() || matches!(left, ',' | ';' | '{' | '|');
-            let numeric = right
-                .trim_start_matches('-')
-                .starts_with(|c: char| c.is_ascii_digit());
-            (boundary && numeric && start + key.len() + 1 >= cut).then_some(start)
+            let magnitude = right.strip_prefix('-').map_or(right, |s| s);
+            let digits = magnitude.bytes().take_while(u8::is_ascii_digit).count();
+            let end = line.len() - magnitude.len() + digits;
+            (boundary && digits > 0 && end > cut).then_some(start)
         })
     })
     .min()?;
@@ -47,7 +52,7 @@ pub(in super::super) fn comparison_row(
     index: usize,
     limit: usize,
 ) -> Option<String> {
-    let line = *rows.get(index)?;
+    let line = rows.get(index)?.trim_end_matches('\r');
     if line.len() <= limit || limit < 64 {
         return None;
     }
@@ -59,8 +64,8 @@ pub(in super::super) fn comparison_row(
         _ => return None,
     };
     let value = line.trim_start().strip_prefix(label)?.trim_start();
-    let peer = rows
-        .get(other)?
+    let peer_line = rows.get(other)?.trim_end_matches('\r');
+    let peer = peer_line
         .trim_start()
         .strip_prefix(other_label)?
         .trim_start();
@@ -71,7 +76,13 @@ pub(in super::super) fn comparison_row(
         .count();
     let start = line.len() - value.len();
     let diff = start + shared;
-    if diff < limit - 3 || value == peer || start > limit / 3 {
+    // A nominally visible byte may be inside an omitted handle or code
+    // point. Both rows must show the difference, even with unequal labels.
+    if value == peer
+        || start > limit / 3
+        || (visible_difference(line, value, shared, limit)
+            && visible_difference(peer_line, peer, shared, limit))
+    {
         return None;
     }
     let anchor = line.floor_char_boundary(diff.min(line.len() - 1));

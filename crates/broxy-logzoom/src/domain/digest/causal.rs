@@ -86,6 +86,10 @@ pub(super) fn classify_errors(
                 &mut tb_file_indent,
                 &mut pytest_exc,
                 trace,
+                lines
+                    .get(end - 1)
+                    .copied()
+                    .filter(|_| failure && error_rows.get(end) == Some(&false)),
             ) {
                 state = next_state;
                 key.push('\n');
@@ -260,14 +264,25 @@ fn structured_capture_limit(state: BlockKind, config_limit: usize) -> usize {
     }
 }
 
+pub(super) fn is_indented_cause(previous: &str, line: &str) -> bool {
+    previous.trim() == "Caused by:"
+        && line.starts_with([' ', '\t'])
+        && !line.trim().is_empty()
+        && !BlockKind::is_indented_block_boundary(line)
+}
+
 fn advance_causal_line<'a>(
     state: BlockKind,
     tb_base_indent: usize,
     tb_file_indent: &mut Option<usize>,
     pytest_exc: &mut Option<&'a str>,
     trace: &'a str,
+    cause_marker: Option<&str>,
 ) -> Option<BlockKind> {
     match state {
+        BlockKind::Generic if cause_marker.is_some_and(|prev| is_indented_cause(prev, trace)) => {
+            Some(state)
+        }
         BlockKind::Traceback => BlockKind::step_traceback(tb_base_indent, tb_file_indent, trace),
         BlockKind::PytestError => BlockKind::step_pytest_error(pytest_exc, trace),
         BlockKind::Idle

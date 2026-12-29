@@ -2,7 +2,7 @@
 
 use super::super::super::diagnostics::BlockKind;
 use super::super::super::window::LineMap;
-use super::super::causal::ErrorBlock;
+use super::super::causal::{ErrorBlock, is_indented_cause};
 use super::super::salience::{
     LineTier, SpanKind, classify_before_tiers, classify_trace_tiers, measure_span_with_gaps,
     render_span_with_gaps,
@@ -217,6 +217,17 @@ fn collect_trace(
     let mut raw_tiers = classify_trace_tiers(block.kind, trace_lines);
     if spec.is_failure && block.kind == BlockKind::PytestError {
         prioritize_diff(trace_lines, &mut raw_tiers);
+    }
+    // Keep the payload with the marker when the soft context allowance
+    // is exhausted. Framing already enforced source and stream continuity.
+    if spec.is_failure && block.kind == BlockKind::Generic {
+        for (pair, tier) in trace_lines.windows(2).zip(raw_tiers.iter_mut().skip(1)) {
+            if let [marker, payload] = pair
+                && is_indented_cause(marker, payload)
+            {
+                *tier = LineTier::Decisive;
+            }
+        }
     }
     let trace_start = block.rows.start + 1;
     let mut entries = Vec::with_capacity(trace_lines.len());
