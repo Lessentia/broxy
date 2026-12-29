@@ -1,7 +1,5 @@
 use zeroize::Zeroize;
 
-pub(super) const CHUNK_BYTES: usize = 2048;
-
 pub(super) const fn is_label_separator(ch: char) -> bool {
     matches!(ch, '_' | '-' | ' ' | '.' | '/' | '\\')
 }
@@ -60,58 +58,4 @@ pub(super) fn contains_invisible(text: &str) -> bool {
         }
     }
     false
-}
-
-pub(super) struct FoldScratch {
-    compact: [u8; CHUNK_BYTES],
-    orig_pos: [u16; CHUNK_BYTES],
-}
-
-impl FoldScratch {
-    pub(super) const fn new() -> Self {
-        Self {
-            compact: [0_u8; CHUNK_BYTES],
-            orig_pos: [0_u16; CHUNK_BYTES],
-        }
-    }
-
-    /// Every trigger starts on a UTF-8 boundary. Map those bytes back to
-    /// the input for card pairs, including pairs that span two chunks.
-    pub(super) fn fold_chunk(&mut self, chunk: &str) -> Option<(&[u8], &[u16])> {
-        let mut len = 0;
-        for (pos, ch) in chunk.char_indices() {
-            if is_label_separator(ch) {
-                continue;
-            }
-            let folded = fold_char(ch)?;
-            let end = len + folded.len_utf8();
-            folded.encode_utf8(self.compact.get_mut(len..end)?);
-            *self.orig_pos.get_mut(len)? = u16::try_from(pos).ok()?;
-            len = end;
-        }
-        Some((self.compact.get(..len)?, self.orig_pos.get(..len)?))
-    }
-}
-
-impl Drop for FoldScratch {
-    fn drop(&mut self) {
-        self.compact.zeroize();
-        self.orig_pos.zeroize();
-    }
-}
-
-fn fold_char(ch: char) -> Option<char> {
-    if ch.is_ascii() {
-        return Some(ch.to_ascii_lowercase());
-    }
-    if matches!(ch, 'а'..='я') {
-        return Some(ch);
-    }
-    let mut lower = ch.to_lowercase();
-    let first = lower.next()?;
-    // Expansions like U+0130 need the full scanner's Unicode handling.
-    if lower.next().is_some() {
-        return None;
-    }
-    Some(if first == 'ё' { 'е' } else { first })
 }

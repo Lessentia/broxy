@@ -1,9 +1,8 @@
 use super::{Label, fold::StackBuf};
 
 const LOWER_CAP: usize = 256;
-pub(super) const WINDOW_BYTES: usize = 144;
-pub(super) const DIRECT_PREFIXES: [&str; 6] =
-    ["sk-", "ghp_", "github_pat_", "xoxb-", "xoxp-", "glpat-"];
+const WINDOW_BYTES: usize = 144;
+const DIRECT_PREFIXES: [&str; 6] = ["sk-", "ghp_", "github_pat_", "xoxb-", "xoxp-", "glpat-"];
 
 const STOPWORDS: &[&str] = &[
     "год",

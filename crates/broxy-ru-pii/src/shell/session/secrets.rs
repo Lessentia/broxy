@@ -2,7 +2,6 @@
 mod fold;
 mod labels;
 mod nearby;
-mod prefilter;
 
 use crate::domain::homoglyph::strip_invisibles;
 use broxy_vault::iter_handles;
@@ -40,11 +39,13 @@ pub fn ranges(text: &str) -> Vec<Range<usize>> {
 }
 
 fn scan(text: &str) -> Vec<Range<usize>> {
-    if text.len() < 7 || !prefilter::may_contain_secret(text) {
+    if text.len() < 7 {
         return Vec::new();
     }
     let mut hits = Vec::new();
     let mut repeats = HashSet::new();
+    // Filter each value here. The context window determines where a label
+    // can start after clipping or removing invisible characters.
     for (span, value) in words(text) {
         if text.as_bytes().get(span.end) == Some(&b'(') || !could_accept_any(value) {
             continue;
