@@ -10,14 +10,18 @@ struct CountingWriter {
     bytes: Vec<u8>,
     flushes: usize,
     reset_after_first_event: Option<RuGuardClient>,
+    stop_after_first_event: Option<RuGuardActor>,
 }
 impl Write for CountingWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.bytes.extend_from_slice(buf);
-        if buf.windows(6).any(|bytes| bytes == b"first ")
-            && let Some(client) = self.reset_after_first_event.take()
-        {
-            client.burn_and_reseed().map_err(io::Error::other)?;
+        if buf.windows(6).any(|bytes| bytes == b"first ") {
+            if let Some(client) = self.reset_after_first_event.take() {
+                client.burn_and_reseed().map_err(io::Error::other)?;
+            }
+            if let Some(mut guard) = self.stop_after_first_event.take() {
+                guard.shutdown();
+            }
         }
         Ok(buf.len())
     }
@@ -38,6 +42,38 @@ fn ru_cfg() -> RuGuardConfig {
 
 fn sse_head() -> Result<HttpResponseHead, ProxyError> {
     HttpResponseHead::parse_head(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")
+}
+
+#[test]
+fn ru_sse_rechecks_guard_after_emitting_each_complete_event() -> Result<(), ProxyError> {
+    let vcfg = VaultConfig::default();
+    let daemon = SessionDaemon::spawn(vcfg, ScanPolicy::default(), AntiSpinConfig::default())?;
+    let guard = RuGuardActor::spawn(ru_cfg(), vcfg)?;
+    let ctx = ctx_with(&daemon, &guard)?;
+    let first = b"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"first event\"}}]}\n\n";
+    let second = b"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"next event\"}}]}\n\n";
+    let body = [first.as_slice(), second.as_slice()].concat();
+    let mut writer = CountingWriter {
+        stop_after_first_event: Some(guard),
+        ..CountingWriter::default()
+    };
+    let result = stream_sse_response(
+        sse_head()?,
+        BodyPlan::UntilEof,
+        body,
+        &mut io::empty(),
+        &mut writer,
+        &ctx,
+        &VisualReplyContext::default(),
+    );
+    assert!(writer.stop_after_first_event.is_none());
+    assert_eq!(result, Err(ProxyError::ActorClosed));
+    let text = String::from_utf8_lossy(&writer.bytes);
+    assert!(text.contains("first event"));
+    assert!(!text.contains("next event"));
+    assert!(!writer.bytes.ends_with(b"0\r\n\r\n"));
+    assert_eq!(writer.flushes, 1);
+    Ok(())
 }
 
 #[test]

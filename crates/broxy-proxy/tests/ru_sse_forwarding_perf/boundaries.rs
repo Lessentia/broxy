@@ -135,6 +135,17 @@ fn ru_sse_1000_events_byte_identical_across_batch_and_small_chunk_splits() -> Te
         );
     }
     let text = std::str::from_utf8(baseline)?;
+    let mut events = text.lines().filter_map(|line| line.strip_prefix("data: "));
+    for index in 0..1000 {
+        let event = events.next().ok_or("missing streamed event")?;
+        let data: serde_json::Value = serde_json::from_str(event)?;
+        let content = data["choices"][0]["delta"]["content"]
+            .as_str()
+            .ok_or("missing event content")?;
+        assert!(content.starts_with(&format!("#{index} ")), "event {index}");
+    }
+    assert_eq!(events.next(), Some("[DONE]"));
+    assert_eq!(events.next(), None);
     assert!(
         text.contains("{{ref:org_"),
         "expected decoded @O1 canonical org handle"

@@ -118,8 +118,9 @@ impl SsePipeline {
         let result = Self::decode_ru_block(guard, block, |decoded| {
             // Feed the parser a line at a time so a later parse error cannot
             // discard an earlier complete event.
-            wrote |= self.push_bytes(decoded, env, client)?;
-            Ok(())
+            let emitted = self.push_bytes(decoded, env, client)?;
+            wrote |= emitted;
+            Ok(emitted)
         });
         // Flush the successful prefix even on error, without finishing the stream.
         result.and(flush_if_written(client, wrote))
@@ -128,24 +129,26 @@ impl SsePipeline {
     fn decode_ru_block(
         guard: &RuGuardClient,
         block: &[u8],
-        mut emit: impl FnMut(&[u8]) -> Result<(), ProxyError>,
+        mut emit: impl FnMut(&[u8]) -> Result<bool, ProxyError>,
     ) -> Result<(), ProxyError> {
         let mut pos = 0usize;
         while pos < block.len() {
             let end = next_newline_batch(block, pos);
             if let Some(batch) = block.get(pos..end) {
-                // A write can block while the session is reset. Never resolve
-                // aliases for a later line before emitting the current one.
-                for (index, line) in batch.split_inclusive(|&b| b == b'\n').enumerate() {
-                    if line.contains(&b'@') {
+                // Writes may block while the session resets or the guard stops.
+                // Recheck admission after each write and resolve aliases only
+                // when their own line reaches the parser.
+                let mut needs_admission = true;
+                for line in batch.split_inclusive(|&b| b == b'\n') {
+                    needs_admission = if line.contains(&b'@') {
                         let decoded = guard.decode_inbound_text(line.to_vec())?;
-                        emit(&decoded)?;
+                        emit(&decoded)?
                     } else {
-                        if index == 0 {
+                        if needs_admission {
                             check_ru_guard_ready(guard)?;
                         }
-                        emit(line)?;
-                    }
+                        emit(line)?
+                    };
                 }
             }
             pos = end;
