@@ -1,17 +1,25 @@
 //! Sanitized Git subprocess helpers for `broxy check` and `broxy doctor`.
-//! Uses NUL-delimited `--numstat -z` and bounded `git cat-file blob` reads so
-//! quoted/octal/space-containing filenames and oversized disguised blobs never escape.
+//! Uses NUL-delimited `--numstat -z`, batched `git cat-file --batch`, and bounded
+//! streaming NUL detection so special filenames and oversized disguised blobs never escape.
+
+mod batch;
+mod batch_proto;
+mod paths;
+
+use paths::{BinaryPath, Change};
 
 use super::super::guarded::sanitize_child_env;
 use broxy_ast::CommitIndexScope;
 use broxy_ops::read_bounded;
 use std::fs;
+use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 pub(super) const MAX_CHECK_INPUT_BYTES: usize = 16 * 1024 * 1024;
 pub(super) const MAX_BINARY_BLOB_INSPECT_BYTES: usize = 2 * 1024 * 1024;
+const STREAM_CHUNK_BYTES: usize = 8 * 1024;
 
 pub(super) enum BlobInspection {
     GenuineBinary,
@@ -68,8 +76,10 @@ pub(super) fn read_git_diff(
 pub(super) fn list_binary_paths(
     repo_dir: Option<&Path>,
     scope: &CommitIndexScope,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<BinaryPath>, String> {
     let mut args = numstat_args(repo_dir, scope);
+    args.push("--raw".into());
+    args.push("--no-abbrev".into());
     args.push("--numstat".into());
     args.push("-z".into());
     let output = git_cmd(repo_dir)
@@ -79,70 +89,112 @@ pub(super) fn list_binary_paths(
     if !output.status.success() {
         return Err("git diff --numstat -z failed".into());
     }
-    Ok(parse_numstat_z_binary_paths(&output.stdout))
+    paths::parse(&output.stdout)
 }
 
-/// Inspects a staged or worktree binary-flagged path with bounded streaming I/O.
-/// Fails closed if a disguised text blob exceeds 2 MiB or cannot be read.
-pub(super) fn inspect_binary_path(
+/// Hand each result to the scanner before reading the next path. No list of
+/// unmasked file contents is retained, even for text marked binary by Git.
+pub(super) fn inspect_binary_paths(
     repo_dir: Option<&Path>,
     scope: &CommitIndexScope,
-    path: &str,
-) -> Result<BlobInspection, String> {
-    let bytes = match scope {
+    paths: &[BinaryPath],
+    mut visit: impl FnMut(&str, BlobInspection) -> Result<(), String>,
+) -> Result<(), String> {
+    match scope {
         CommitIndexScope::StagedOnly | CommitIndexScope::PrecededByStaging => {
-            read_staged_blob_bounded(repo_dir, path)?
+            batch::inspect_staged_paths(repo_dir, paths, visit)
         }
         CommitIndexScope::AllTracked | CommitIndexScope::Paths(_) => {
-            let full = repo_dir.map_or_else(|| PathBuf::from(path), |d| d.join(path));
-            if !full.exists() {
-                return Ok(BlobInspection::GenuineBinary);
+            for entry in paths {
+                let item = match entry.change {
+                    Change::Deleted => BlobInspection::GenuineBinary,
+                    Change::Present(_) => inspect_worktree_path(repo_dir, &entry.path)?,
+                };
+                visit(&entry.path, item)?;
             }
-            let file = fs::File::open(&full)
-                .map_err(|e| format!("failed to read binary-flagged path {path}: {e}"))?;
-            read_bounded(file, MAX_BINARY_BLOB_INSPECT_BYTES + 1)
-                .map_err(|e| format!("failed to read binary-flagged path {path}: {e}"))?
+            Ok(())
         }
-    };
-    if bytes.contains(&0u8) {
-        return Ok(BlobInspection::GenuineBinary);
     }
-    if bytes.len() > MAX_BINARY_BLOB_INSPECT_BYTES {
-        return Err(format!(
-            "binary-flagged text blob `{path}` exceeds 2 MiB check limit"
-        ));
-    }
-    Ok(BlobInspection::DisguisedText(bytes))
 }
 
-fn read_staged_blob_bounded(repo_dir: Option<&Path>, path: &str) -> Result<Vec<u8>, String> {
-    let check_exists = git_cmd(repo_dir)
-        .args(["cat-file", "-e", &format!(":{path}")])
-        .output()
-        .map_err(|e| format!("failed to inspect staged blob `{path}`: {e}"))?;
-    if !check_exists.status.success() {
-        // Staged deletion has no index blob to scan.
-        return Ok(vec![0u8]);
+fn inspect_worktree_path(repo_dir: Option<&Path>, path: &str) -> Result<BlobInspection, String> {
+    let full = repo_dir.map_or_else(|| PathBuf::from(path), |d| d.join(path));
+    let file = match fs::File::open(&full) {
+        Ok(file) => file,
+        Err(e) => return Err(format!("failed to read binary-flagged path {path}: {e}")),
+    };
+    let limit = u64::try_from(MAX_BINARY_BLOB_INSPECT_BYTES)
+        .map_err(|_| "blob inspection limit overflow".to_owned())?;
+    if let Ok(meta) = file.metadata()
+        && meta.is_file()
+        && meta.len() > limit
+    {
+        return Err(oversized_blob_err(path));
     }
-    let mut child = git_cmd(repo_dir)
-        .args(["cat-file", "blob", &format!(":{path}")])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("failed to read staged blob `{path}`: {e}"))?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| "git cat-file stdout unavailable".to_owned())?;
-    let bytes = read_bounded(stdout, MAX_BINARY_BLOB_INSPECT_BYTES + 1)
-        .map_err(|e| format!("failed to stream staged blob `{path}`: {e}"))?;
-    let status = child
-        .wait()
-        .map_err(|e| format!("failed waiting for git cat-file: {e}"))?;
-    if !status.success() && bytes.len() <= MAX_BINARY_BLOB_INSPECT_BYTES {
-        return Err(format!("git cat-file blob failed for `{path}`"));
+    inspect_reader_bounded(file, path)
+}
+
+fn inspect_reader_bounded<R: Read>(mut reader: R, path: &str) -> Result<BlobInspection, String> {
+    let mut text = Vec::new();
+    let mut total_read = 0usize;
+    let mut saw_nul = false;
+    let mut buf = [0u8; STREAM_CHUNK_BYTES];
+    loop {
+        let limit = MAX_BINARY_BLOB_INSPECT_BYTES;
+        if total_read == limit {
+            if has_more_bytes(&mut reader, path)? {
+                return Err(oversized_blob_err(path));
+            }
+            return Ok(if saw_nul {
+                BlobInspection::GenuineBinary
+            } else {
+                BlobInspection::DisguisedText(text)
+            });
+        }
+        let max_read = buf.len().min(limit.saturating_sub(total_read));
+        let Some(dst) = buf.get_mut(..max_read) else {
+            return Err(format!("invalid inspection buffer slice for `{path}`"));
+        };
+        let n = read_retry_eintr(&mut reader, dst, path)?;
+        if n == 0 {
+            return Ok(if saw_nul {
+                BlobInspection::GenuineBinary
+            } else {
+                BlobInspection::DisguisedText(text)
+            });
+        }
+        total_read = total_read.saturating_add(n);
+        if !saw_nul {
+            let Some(slice) = buf.get(..n) else {
+                return Err(format!("invalid read length for `{path}`"));
+            };
+            if slice.contains(&0u8) {
+                saw_nul = true;
+                text.clear();
+            } else {
+                text.extend_from_slice(slice);
+            }
+        }
     }
-    Ok(bytes)
+}
+
+fn has_more_bytes<R: Read>(reader: &mut R, path: &str) -> Result<bool, String> {
+    let mut one = [0u8; 1];
+    Ok(read_retry_eintr(reader, &mut one, path)? > 0)
+}
+
+fn read_retry_eintr<R: Read>(reader: &mut R, dst: &mut [u8], path: &str) -> Result<usize, String> {
+    loop {
+        match reader.read(dst) {
+            Ok(n) => return Ok(n),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(format!("failed to read binary-flagged path {path}: {e}")),
+        }
+    }
+}
+
+fn oversized_blob_err(path: &str) -> String {
+    format!("binary-flagged text blob `{path}` exceeds 2 MiB check limit")
 }
 
 /// Resolves Git's effective hook directory (supporting linked worktrees and `core.hooksPath`).
@@ -221,33 +273,4 @@ fn numstat_args(repo_dir: Option<&Path>, scope: &CommitIndexScope) -> Vec<String
         }
     }
     args
-}
-
-fn parse_numstat_z_binary_paths(raw: &[u8]) -> Vec<String> {
-    let mut paths = Vec::new();
-    let mut parts = raw.split(|&b| b == 0u8);
-    while let Some(record) = parts.next() {
-        if record.is_empty() {
-            continue;
-        }
-        let Some(rest) = record.strip_prefix(b"-\t-\t") else {
-            // Non-binary entry; still skip rename target record if path field was empty.
-            if record.ends_with(b"\t") {
-                let _old = parts.next();
-                let _new = parts.next();
-            }
-            continue;
-        };
-        if rest.is_empty() {
-            let _old = parts.next();
-            if let Some(new_path) = parts.next()
-                && !new_path.is_empty()
-            {
-                paths.push(String::from_utf8_lossy(new_path).into_owned());
-            }
-        } else {
-            paths.push(String::from_utf8_lossy(rest).into_owned());
-        }
-    }
-    paths
 }
