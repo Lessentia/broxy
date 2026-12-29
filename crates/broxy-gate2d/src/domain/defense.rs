@@ -140,7 +140,8 @@ pub(crate) fn expand(
 }
 
 fn covered(text: &str, hits: Vec<Hit>, mode: Mode) -> Result<Vec<Hit>, &'static str> {
-    let locks = broxy_proxy::domain::gate2_proto::armored_ranges(text);
+    // All predictions and expanded clauses refer to the same immutable request.
+    let locks = super::reverify::ArmoredLocks::scan(text);
     let points = breaks(text);
     let mut ranges = Vec::new();
     for hit in hits {
@@ -158,10 +159,7 @@ fn covered(text: &str, hits: Vec<Hit>, mode: Mode) -> Result<Vec<Hit>, &'static 
         {
             let start = cursor + delta;
             let span = start..start + hit.substring.len();
-            if locks
-                .iter()
-                .any(|lock| lock.start < span.end && span.start < lock.end)
-            {
+            if locks.overlaps(&span) {
                 return Err("armored range");
             }
             if ranges.len() >= 8192 {
@@ -169,7 +167,7 @@ fn covered(text: &str, hits: Vec<Hit>, mode: Mode) -> Result<Vec<Hit>, &'static 
             }
             if full {
                 let clause = expand(text, span, &points)?;
-                super::reverify::widen(text, clause, hit.kind, &mut ranges)?;
+                super::reverify::widen_with_locks(text, clause, hit.kind, &locks, &mut ranges)?;
             } else {
                 ranges.push((span, hit.kind));
             }
