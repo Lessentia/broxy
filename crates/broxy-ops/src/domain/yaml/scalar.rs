@@ -1,5 +1,6 @@
 //! YAML 1.2 core-schema scalar identity (sections 3.2.1.3 and 10.3.2).
-//! Keep exact decimal values: rounding a key through f64 can merge distinct mappings.
+//! Keep exact values: rounding a key through f64 can merge distinct mappings.
+use super::integer::Radix;
 use saphyr_parser::ScalarStyle;
 
 pub(super) const CORE: &str = "tag:yaml.org,2002:";
@@ -69,10 +70,10 @@ fn digits(s: &str) -> bool {
 
 fn integer(text: &str) -> Option<String> {
     if let Some(hex) = text.strip_prefix("0x") {
-        return radix_to_decimal(hex, 16);
+        return Radix::Hex.canonical(hex);
     }
     if let Some(octal) = text.strip_prefix("0o") {
-        return radix_to_decimal(octal, 8);
+        return Radix::Octal.canonical(octal);
     }
     let (sign, mag) = signed(text);
     if !digits(mag) {
@@ -84,31 +85,6 @@ fn integer(text: &str) -> Option<String> {
     } else {
         format!("{sign}{mag}")
     })
-}
-
-// Eight decimal digits per limb leave room for multiplication by 16 in u32.
-fn radix_to_decimal(input: &str, radix: u32) -> Option<String> {
-    const BASE: u32 = 100_000_000;
-    if input.is_empty() {
-        return None;
-    }
-    let mut limbs = vec![0u32];
-    for digit in input.chars() {
-        let mut carry = digit.to_digit(radix)?;
-        for limb in &mut limbs {
-            let n = *limb * radix + carry;
-            *limb = n % BASE;
-            carry = n / BASE;
-        }
-        if carry != 0 {
-            limbs.push(carry);
-        }
-    }
-    let mut out = limbs.pop()?.to_string();
-    for limb in limbs.iter().rev() {
-        out.push_str(&format!("{limb:08}"));
-    }
-    Some(out)
 }
 
 fn float(text: &str) -> Option<String> {
