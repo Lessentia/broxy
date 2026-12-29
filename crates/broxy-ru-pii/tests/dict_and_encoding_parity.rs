@@ -12,6 +12,24 @@ use proptest::prelude::*;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[test]
+fn date_search_keeps_the_first_possible_year_after_a_separator() {
+    for prefix in [
+        "", "a", "bЯ", "a🙂", "xyzё", "——", "界界", "01-", "4026-00-",
+    ] {
+        for count in 1..=32 {
+            let lead = format!("{prefix}{}", "-".repeat(count));
+            let input = format!("{lead}3900-01-01-4100-12-31");
+            let (text, maps) = normalize_1c_dates(&input);
+            assert_eq!(text, format!("{lead}1900-01-01-2100-12-31"));
+            assert_eq!(maps.len(), 2);
+            assert_eq!(maps.first().map(|m| m.byte_start), Some(lead.len()));
+            assert_eq!(maps.last().map(|m| m.byte_end), Some(input.len()));
+            assert_eq!((text, maps), oracle_normalize_1c_dates(&input));
+        }
+    }
+}
+
+#[test]
 fn dictionary_matches_baseline_across_clean_inflected_unicode_and_boundaries() -> TestResult {
     let (dict, oracle) = shared_fixture()?;
     assert!(

@@ -208,25 +208,17 @@ fn normalize_1c_dates_cow(input: &str) -> (Cow<'_, str>, Vec<Date1cMapping>) {
 
 fn find_next_plus2000_date(input: &str, min_start: usize) -> Option<(usize, String)> {
     let bytes = input.as_bytes();
-    let mut search_from = min_start;
-    while let Some(rest) = input.get(search_from..) {
-        let rel_hyphen = rest.find('-')?;
-        let hyphen_pos = search_from + rel_hyphen;
-        let Some(start) = hyphen_pos.checked_sub(4) else {
-            search_from = hyphen_pos + 1;
-            continue;
-        };
-        if start < min_start {
-            search_from = hyphen_pos + 1;
-            continue;
-        }
-        if start + 10 > bytes.len() {
-            return None;
-        }
+    let mut cursor = min_start;
+    while cursor + 10 <= bytes.len() {
+        // Four ASCII year digits must precede the separator. A rejected hyphen
+        // cannot be one of them, and rounding forward cannot skip ASCII.
+        let from = input.ceil_char_boundary(cursor + 4);
+        let hyphen_pos = from + input.get(from..)?.find('-')?;
+        let start = hyphen_pos - 4;
         if let Some(rewritten) = parse_plus2000_date(bytes, start) {
             return Some((start, rewritten));
         }
-        search_from = hyphen_pos + 1;
+        cursor = hyphen_pos + 1;
     }
     None
 }
