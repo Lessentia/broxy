@@ -86,3 +86,8 @@ fn a_private_container_hides_its_descendants_but_not_neighbors() {
             .all(|s| out.contains(s))
     );
 }
+
+#[path = "layer_b_struct_diff/privacy_and_dialects.rs"]
+mod privacy_and_dialects;
+#[path = "layer_b_struct_diff/traversal.rs"]
+mod traversal;

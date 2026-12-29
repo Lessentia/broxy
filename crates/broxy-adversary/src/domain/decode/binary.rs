@@ -1,49 +1,3 @@
-/// Standard RFC-4648 Base64 encoder.
-#[must_use]
-pub fn encode_base64(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let b0 = u32::from(chunk.first().copied().unwrap_or(0));
-        let b1 = u32::from(chunk.get(1).copied().unwrap_or(0));
-        let b2 = u32::from(chunk.get(2).copied().unwrap_or(0));
-        let n = (b0 << 16) | (b1 << 8) | b2;
-        push_table_char(&mut out, TABLE, (n >> 18) & 63);
-        push_table_char(&mut out, TABLE, (n >> 12) & 63);
-        if chunk.len() > 1 {
-            push_table_char(&mut out, TABLE, (n >> 6) & 63);
-        } else {
-            out.push('=');
-        }
-        if chunk.len() > 2 {
-            push_table_char(&mut out, TABLE, n & 63);
-        } else {
-            out.push('=');
-        }
-    }
-    out
-}
-
-/// Lowercase hexadecimal encoder.
-#[must_use]
-pub fn encode_hex_lower(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        push_table_char(&mut out, HEX, u32::from(b >> 4));
-        push_table_char(&mut out, HEX, u32::from(b & 0x0f));
-    }
-    out
-}
-
-fn push_table_char(out: &mut String, table: &[u8], idx: u32) {
-    if let Ok(i) = usize::try_from(idx)
-        && let Some(&b) = table.get(i)
-    {
-        out.push(char::from(b));
-    }
-}
-
 pub(super) fn decode_base64_utf8(token: &str) -> Option<String> {
     if token.len() < 8 || !token.len().is_multiple_of(4) {
         return None;
@@ -89,11 +43,9 @@ pub(super) fn decode_hex_utf8(token: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-pub(super) fn extract_encoded_tokens(input: &str) -> Vec<String> {
+pub(super) fn iter_encoded_tokens(input: &str) -> impl Iterator<Item = &str> {
     input
         .split(|c: char| !c.is_ascii_alphanumeric() && c != '+' && c != '/' && c != '=')
         .filter(|tok| tok.len() >= 8)
         .take(32)
-        .map(str::to_string)
-        .collect()
 }
