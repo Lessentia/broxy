@@ -117,9 +117,16 @@ impl<T: AsRef<str>> Evidence<T> {
             stdout.lines().count()
         };
         let error_rows: Vec<bool> = lines.iter().map(|line| is_error_line(line)).collect();
-        let errors = classify_errors(&self.map, &lines, &error_rows, config, boundary);
-        let unique_errors = errors.len();
         let failure = self.outcome.and_then(ExitOutcome::failure);
+        let errors = classify_errors(
+            &self.map,
+            &lines,
+            &error_rows,
+            config,
+            boundary,
+            failure.is_some(),
+        );
+        let unique_errors = errors.len();
         let tail_window =
             effective_tail_window(failure.is_some(), unique_errors, config.tail_lines);
 
@@ -234,7 +241,7 @@ fn build_header(
         digest.push_str("start `broxy proxy` for slice/grep]\n");
     } else {
         digest.push_str(
-            "drill: broxy log slice <ref> <a..b> | grep <ref> <pat> | facts <ref> <key>\n",
+            "broxy log facts --field F <ref> KEY | grep -C 4 <ref> REGEX | triage <ref>\n",
         );
     }
     (digest, percent_start)
