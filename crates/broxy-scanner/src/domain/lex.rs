@@ -23,6 +23,17 @@ use token::uri;
 pub(super) const NORMAL_LIMIT: usize = 4096;
 pub(super) const FRAME: usize = 256;
 
+/// Credential literals at a token boundary, even if the body is incomplete.
+pub(super) fn has_credential_prefix(text: &str) -> bool {
+    RULES.iter().any(|(rule, literals)| match rule {
+        // Field names and auth schemes need a separator and a value.
+        Key | Auth => false,
+        Run(..) | Rule::Jwt | Rule::Sendgrid | Rule::Uri => {
+            literals.iter().any(|prefix| text.starts_with(prefix))
+        }
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Space {
     Horizontal,
