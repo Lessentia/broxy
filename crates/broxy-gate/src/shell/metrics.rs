@@ -1,38 +1,39 @@
+mod batch;
+
 use super::process::{Result, git};
 use crate::domain::ratchet::{Metrics, Table, add};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, fs, path::Path};
 
-fn inventory(repo: &Path, revision: Option<&str>) -> Result<Table> {
-    let paths = match revision {
-        Some(commit) => git(
-            repo,
-            &["ls-tree", "-rz", "--name-only", commit, "--", "crates"],
-        )?,
-        None => git(
-            repo,
-            &[
-                "ls-files",
-                "-z",
-                "--cached",
-                "--others",
-                "--exclude-standard",
-                "--deduplicate",
-                "--",
-                "crates",
-            ],
-        )?,
-    };
+fn worktree_inventory(repo: &Path) -> Result<Table> {
+    let paths = git(
+        repo,
+        &[
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "--deduplicate",
+            "--",
+            "crates",
+        ],
+    )?;
     let mut totals = Table::new();
     for path in paths.split_terminator('\0').filter(|p| p.ends_with(".rs")) {
-        let content = match revision {
-            Some(commit) => git(repo, &["show", &format!("{commit}:{path}")])?,
-            None if repo.join(path).try_exists()? => fs::read_to_string(repo.join(path))?,
-            None => continue,
-        };
-        add(&mut totals, path, &content)?;
+        let file = repo.join(path);
+        if file.try_exists()? {
+            add(&mut totals, path, &fs::read_to_string(file)?)?;
+        }
     }
     Ok(totals)
+}
+
+fn inventory(repo: &Path, revision: Option<&str>) -> Result<Table> {
+    match revision {
+        Some(commit) => batch::revision_inventory(repo, commit),
+        None => worktree_inventory(repo),
+    }
 }
 pub fn measure(repo: &Path, baseline: Option<&str>) -> Result<Value> {
     let table = inventory(repo, None)?;
