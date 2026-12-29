@@ -3,6 +3,8 @@
 pub mod declension;
 pub mod morphology;
 
+use std::borrow::Cow;
+
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder, MatchKind};
 use zeroize::Zeroize;
 
@@ -117,6 +119,9 @@ impl SessionDictionaryBuilder {
     }
 
     fn push_pattern(&mut self, pattern: String, kind: RuEntityKind, canonical_key: &str) {
+        if pattern.is_empty() {
+            return;
+        }
         self.patterns.push(pattern);
         self.metas.push(PatternMeta {
             kind,
@@ -156,14 +161,31 @@ impl SessionDictionary {
         let Some(ac) = &self.automaton else {
             return Vec::new();
         };
-        let (folded, byte_map) = fold_with_byte_map(text);
-        let mut out = Vec::new();
+        if text.is_empty() {
+            return Vec::new();
+        }
+        let (folded, offset_mode) = fold_for_scan(text);
+        let folded_str: &str = &folded;
+        let mut matches = ac.find_iter(folded_str).peekable();
+        if matches.peek().is_none() {
+            return Vec::new();
+        }
 
-        for mat in ac.find_iter(&folded) {
-            let (Some(&orig_start), Some(&orig_end)) =
-                (byte_map.get(mat.start()), byte_map.get(mat.end()))
-            else {
-                continue;
+        let byte_map = match offset_mode {
+            OffsetMode::Exact => None,
+            OffsetMode::Mapped => Some(build_byte_map(text, folded_str.len())),
+        };
+        let mut out = Vec::new();
+        for mat in matches {
+            let (orig_start, orig_end) = match &byte_map {
+                None => (mat.start(), mat.end()),
+                Some(map) => {
+                    let (Some(&start), Some(&end)) = (map.get(mat.start()), map.get(mat.end()))
+                    else {
+                        continue;
+                    };
+                    (start, end)
+                }
             };
             if !is_left_boundary(text, orig_start) || !is_right_boundary(text, orig_end) {
                 continue;
@@ -231,21 +253,95 @@ fn is_org_entity(kind: RuEntityKind) -> bool {
     }
 }
 
-/// Folds `text` to lowercase (`ё -> е`) while recording a byte-index mapping back to `text`
-/// (with sentinel entry at `folded.len() -> text.len()`).
-fn fold_with_byte_map(text: &str) -> (String, Vec<usize>) {
-    let mut folded = String::with_capacity(text.len());
-    let mut map = Vec::with_capacity(text.len() + 1);
+/// Whether folded UTF-8 byte offsets equal original byte offsets 1-to-1 or require a map.
+enum OffsetMode {
+    Exact,
+    Mapped,
+}
+
+fn fast_fold_char(ch: char) -> Option<char> {
+    if ch.is_ascii() {
+        return Some(ch.to_ascii_lowercase());
+    }
+    if matches!(ch, 'а'..='я') {
+        return Some(ch);
+    }
+    if matches!(ch, 'А'..='Я') {
+        return char::from_u32(u32::from(ch) + 0x20);
+    }
+    matches!(ch, 'Ё' | 'ё').then_some('е')
+}
+
+/// Folds `text` to lowercase (`ё -> е`) lazily without allocating a byte map on the hot path.
+fn fold_for_scan(text: &str) -> (Cow<'_, str>, OffsetMode) {
+    let mut folded: Option<String> = None;
+    let mut mode = OffsetMode::Exact;
+    let mut copied = 0usize;
+
+    for (idx, ch) in text.char_indices() {
+        let fast = fast_fold_char(ch);
+        if fast == Some(ch) {
+            continue;
+        }
+        if fast.is_none() {
+            let mut lower = ch.to_lowercase();
+            if matches!(
+                (lower.next(), lower.next()),
+                (Some(first), None) if first == ch && first != 'ё'
+            ) {
+                continue;
+            }
+        }
+        let buf = folded.get_or_insert_with(|| String::with_capacity(text.len()));
+        if let Some(chunk) = text.get(copied..idx) {
+            buf.push_str(chunk);
+        }
+        match fast {
+            Some(mapped) => buf.push(mapped),
+            None => {
+                if !emit_unicode_fold(ch, |mapped| buf.push(mapped)) {
+                    mode = OffsetMode::Mapped;
+                }
+            }
+        }
+        copied = idx + ch.len_utf8();
+    }
+
+    match folded {
+        None => (Cow::Borrowed(text), OffsetMode::Exact),
+        Some(mut buf) => {
+            if let Some(tail) = text.get(copied..) {
+                buf.push_str(tail);
+            }
+            (Cow::Owned(buf), mode)
+        }
+    }
+}
+
+fn emit_unicode_fold(ch: char, mut emit: impl FnMut(char)) -> bool {
+    let mut count = 0usize;
+    let mut emitted_len = 0usize;
+    for lower in ch.to_lowercase() {
+        let mapped = if lower == 'ё' { 'е' } else { lower };
+        count += 1;
+        emitted_len += mapped.len_utf8();
+        emit(mapped);
+    }
+    count == 1 && emitted_len == ch.len_utf8()
+}
+
+/// Lazily maps folded byte offsets back to `text` when length-changing Unicode folding matched.
+fn build_byte_map(text: &str, folded_len: usize) -> Vec<usize> {
+    let mut map = Vec::with_capacity(folded_len + 1);
     for (orig_idx, ch) in text.char_indices() {
-        for lower in ch.to_lowercase() {
-            let mapped_ch = if lower == 'ё' { 'е' } else { lower };
-            let start_len = folded.len();
-            folded.push(mapped_ch);
-            for _ in start_len..folded.len() {
-                map.push(orig_idx);
+        let mut push_orig = |mapped: char| map.resize(map.len() + mapped.len_utf8(), orig_idx);
+        match fast_fold_char(ch) {
+            Some(mapped) => push_orig(mapped),
+            None => {
+                let _ = emit_unicode_fold(ch, push_orig);
             }
         }
     }
     map.push(text.len());
-    (folded, map)
+    map
 }
