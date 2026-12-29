@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="factory-csrf" content="">
+  <title>Фабрика моделей Broxy — Локальный пульт владельца</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand-group">
+        <div class="brand-mark" aria-hidden="true">BF</div>
+        <div>
+          <h1 class="brand-title">Фабрика моделей Broxy</h1>
+          <p class="brand-subtitle">Обучение, строгая оффлайн-проверка, Zero-CoT дистилляция и понятные отчёты</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <span class="shield-chip" id="topbar-shield">127.0.0.1 · Zero-Trace</span>
+        <button type="button" class="btn btn-secondary" id="btn-sync">Синхронизировать</button>
+        <button type="button" class="btn btn-primary" id="btn-export-snapshot">Скачать HTML-снимок</button>
+      </div>
+    </header>
+
+    <div class="toast-slot" id="toast-slot" role="status" aria-live="polite"></div>
+
+    <nav class="tab-nav" role="tablist" aria-label="Разделы фабрики моделей">
+      <button type="button" class="tab-btn is-active" role="tab" aria-selected="true" data-tab="overview">
+        1. Обзор
+      </button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="experiments">
+        2. Эксперименты и «Объяснялка»
+      </button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="backlog">
+        3. Очередь моделей
+      </button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="colab">
+        4. Colab, Бюджет и Защита
+      </button>
+    </nav>
+
+    <main class="main-content">
+      <!-- TAB 1: OVERVIEW -->
+      <section class="tab-panel is-active" id="panel-overview" role="tabpanel">
+        <div id="champion-banner" class="champion-banner"></div>
+
+        <div class="kpi-grid" id="overview-kpis"></div>
+
+        <div class="two-col-grid">
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <h2>Прогресс Gate 2 · до vs после</h2>
+                <p class="card-hint">Сравнение утечек и ложных срабатываний по прогонам</p>
+              </div>
+            </div>
+            <div id="chart-gate2" class="chart-host"></div>
+          </article>
+
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <h2>Бюджет Colab GPU и ночных циклов</h2>
+                <p class="card-hint">Доступные CU сверх резерва 25 CU и стоимость DeepSeek Zero-CoT</p>
+              </div>
+            </div>
+            <div id="chart-budget" class="chart-host"></div>
+          </article>
+        </div>
+
+        <div class="two-col-grid">
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <h2>Что делать дальше</h2>
+                <p class="card-hint">Ближайшие шаги с наибольшей пользой для пользователя Broxy</p>
+              </div>
+            </div>
+            <div id="overview-next-steps" class="stack-list"></div>
+          </article>
+
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <h2>Ступеньки развития (1 / 2 / 3) и синхронизация</h2>
+                <p class="card-hint">Порядок внедрения без переделок и статус внешних отчётов</p>
+              </div>
+            </div>
+            <div id="overview-ladder" class="stack-list"></div>
+            <div class="divider"></div>
+            <h3 class="subhead">Внешние источники</h3>
+            <div id="overview-sync" class="sync-list"></div>
+          </article>
+        </div>
+      </section>
+
+      <!-- TAB 2: EXPERIMENTS & EXPLAINER -->
+      <section class="tab-panel" id="panel-experiments" role="tabpanel">
+        <div class="filter-bar card">
+          <div class="filter-group">
+            <span class="filter-label">Трек:</span>
+            <div class="pill-row" id="exp-track-filters"></div>
+          </div>
+          <div class="filter-group">
+            <span class="filter-label">Вердикт:</span>
+            <div class="pill-row" id="exp-verdict-filters"></div>
+          </div>
+        </div>
+
+        <div class="experiments-layout">
+          <aside class="card exp-list-panel">
+            <div class="card-header">
+              <h2>Записи (<span id="exp-count">0</span>)</h2>
+            </div>
+            <div id="exp-list" class="exp-list"></div>
+          </aside>
+
+          <article class="card exp-detail-panel" id="exp-detail">
+            <p class="empty-state">Выберите эксперимент слева, чтобы открыть полную «Объяснялку» из 6 разделов.</p>
+          </article>
+        </div>
+      </section>
+
+      <!-- TAB 3: BACKLOG -->
+      <section class="tab-panel" id="panel-backlog" role="tabpanel">
+        <div class="filter-bar card">
+          <div class="filter-group">
+            <span class="filter-label">Приоритет:</span>
+            <div class="pill-row" id="backlog-prio-filters"></div>
+          </div>
+          <div class="filter-group">
+            <span class="filter-label">Трек:</span>
+            <div class="pill-row" id="backlog-track-filters"></div>
+          </div>
+        </div>
+
+        <div id="backlog-groups" class="stack-list"></div>
+      </section>
+
+      <!-- TAB 4: COLAB, BUDGET & SECURITY -->
+      <section class="tab-panel" id="panel-colab" role="tabpanel">
+        <div class="two-col-grid">
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <h2>Живая квота Google Colab</h2>
+                <p class="card-hint">Запрос идёт через изолированный colab-cli с защитой CSRF</p>
+              </div>
+              <button type="button" class="btn btn-primary" id="btn-refresh-colab">
+                Обновить баланс Colab
+              </button>
+            </div>
+            <div id="colab-alert-slot"></div>
+            <div id="colab-quota-card"></div>
+          </article>
+
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <h2>Калькулятор ночного цикла</h2>
+                <p class="card-hint">Расчёт CU и бюджета DeepSeek Zero-CoT до запуска</p>
+              </div>
+            </div>
+            <form id="cycle-calc-form" class="calc-grid" autocomplete="off">
+              <label class="field">
+                <span>Запусков за цикл</span>
+                <input type="number" id="calc-runs" min="1" max="30" step="1" value="1">
+              </label>
+              <label class="field">
+                <span>Уровень GPU</span>
+                <select id="calc-gpu">
+                  <option value="vint_cpu">CPU Vint (0.00 CU/ч)</option>
+                  <option value="colab_t4" selected>Colab T4 (1.96 CU/ч)</option>
+                  <option value="colab_l4">Colab L4 (4.82 CU/ч)</option>
+                  <option value="colab_a100">Colab A100 (11.77 CU/ч)</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Длительность запуска, мин</span>
+                <input type="number" id="calc-minutes" min="5" max="180" step="5" value="45">
+              </label>
+              <label class="field">
+                <span>Принятых триплетов Zero-CoT</span>
+                <input type="number" id="calc-triplets" min="0" max="50000" step="500" value="2000">
+              </label>
+            </form>
+            <div id="calc-output" class="calc-output"></div>
+          </article>
+        </div>
+
+        <article class="card">
+          <div class="card-header">
+            <div>
+              <h2>История запусков Colab</h2>
+              <p class="card-hint">Контроль жизненного цикла, расхода CU и подтверждения освобождения VM</p>
+            </div>
+          </div>
+          <div class="table-wrap" id="colab-runs-table"></div>
+        </article>
+
+        <article class="card">
+          <div class="card-header">
+            <div>
+              <h2>Чек-лист защиты Zero-Trace</h2>
+              <p class="card-hint">Автоматические барьеры приватности и сетевой изоляции пульта</p>
+            </div>
+          </div>
+          <div id="security-checklist" class="checklist-grid"></div>
+        </article>
+      </section>
+    </main>
+  </div>
+
+  <script src="/static/app.js" defer></script>
+</body>
+</html>
