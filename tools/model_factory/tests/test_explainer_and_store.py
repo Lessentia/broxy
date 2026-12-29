@@ -29,6 +29,7 @@ from model_factory.domain.types import (
     ColabRunRecord,
     ColabRunState,
     ComputeBackend,
+    ExperimentRecord,
     ModelTrack,
     PlainCard,
     PrivacyViolationError,
@@ -64,7 +65,7 @@ class TestPlainExplainerAndSeedData(unittest.TestCase):
                 msg=f"Found forbidden ast.Assert in {file_path}",
             )
 
-    def test_all_9_seeded_experiments_pass_plain_lint_and_privacy_guard(self) -> None:
+    def test_seeded_experiments_roundtrip_and_pass_plain_lint_and_privacy_guard(self) -> None:
         experiments = build_seeded_experiments()
         expected_ids = [
             "exp-r4-dual3-champion",
@@ -77,10 +78,16 @@ class TestPlainExplainerAndSeedData(unittest.TestCase):
             "exp-visual-w4-axis-d-pplcnet",
             "exp-bitwarden-w4-vault-crypto",
             "exp-wave6c-student-v7c-interim",
+            "exp-wave6c-v2-guard-a",
         ]
         self.assertEqual([rec.experiment_id for rec in experiments], expected_ids)
 
         for rec in experiments:
+            self.assertEqual(ExperimentRecord.from_dict(rec.to_dict()), rec)
+            for digest in (rec.dataset.sha256, rec.training.review_sha256, rec.artifact_sha256):
+                if digest is not None:
+                    self.assertRegex(digest, r"^[a-f0-9]{64}$")
+                    self.assertFalse(digest.endswith("0" * 16))
             self.assertEqual(
                 scan_payload(rec.to_dict(), location=rec.experiment_id),
                 (),
@@ -112,6 +119,7 @@ class TestPlainExplainerAndSeedData(unittest.TestCase):
             for idx, sec in enumerate(sections, start=1):
                 self.assertTrue(sec.strip(), msg=f"Empty section {idx} in {rec.experiment_id}")
                 self.assertNotIn(EM_DASH, sec, msg=f"Em-dash in section {idx} of {rec.experiment_id}")
+                self.assertRegex(sec, r"[А-Яа-яЁё] / [A-Za-z]", msg=f"{rec.experiment_id} section {idx}")
 
             self.assertEqual(scan_payload(card.to_dict(), location=f"card:{rec.experiment_id}"), ())
 
@@ -119,8 +127,31 @@ class TestPlainExplainerAndSeedData(unittest.TestCase):
                 self.assertIn("$0.003628", card.section_5_distillation_ru)
                 self.assertIn("= 0", card.section_5_distillation_ru)
                 self.assertIn("6.04", card.section_5_distillation_ru)
+            elif rec.experiment_id == "exp-wave6c-student-v7c-interim":
+                self.assertIn("$0.269674290", card.section_5_distillation_ru)
             else:
                 self.assertIn("$0.00", card.section_5_distillation_ru)
+
+    def test_unknown_measurements_are_not_zero_or_inferred_from_candidate(self) -> None:
+        rec = build_seeded_experiments()[-1]
+        card = build_plain_card(replace(
+            rec,
+            dataset=replace(rec.dataset, row_count=None, sha256=None),
+            training=replace(rec.training, duration_seconds=None, cu_spent=None),
+            distillation=replace(rec.distillation, cost_usd=None),
+            baseline_eval=None,
+            candidate_eval=replace(rec.candidate_eval, vmhwm_mib=None, model_size_mib=None),
+        ))
+        self.assertIn("не зафиксирована", card.section_4_training_ru)
+        self.assertIn("н/д", card.section_4_training_ru)
+        self.assertIn("н/д", card.section_3_dataset_ru)
+        self.assertIn("н/д", card.section_5_distillation_ru)
+        self.assertIn("VmHWM н/д", card.section_6_result_explainer_ru)
+        self.assertNotIn("p50=", card.section_2_before_state_ru)
+        self.assertTrue(card.style_lint_passed, card.style_lint_warnings)
+        text = json.dumps(card.to_dict(), ensure_ascii=False)
+        for invented in ("0 сек", "0 мин Colab GPU", "0 строк", "0 записей", "$0.00", "None"):
+            self.assertNotIn(invented, text)
 
     def test_lint_plain_card_catches_style_and_privacy_violations(self) -> None:
         base_rec = build_seeded_experiments()[0]
@@ -162,6 +193,8 @@ class TestPlainExplainerAndSeedData(unittest.TestCase):
         ok_pair, warn_pair = lint_plain_card(no_ru_en)
         self.assertFalse(ok_pair)
         self.assertIn("missing_ru_en_term_pair", warn_pair)
+        one_unpaired_section = replace(good_card, section_4_training_ru="Обучение заняло минуту.")
+        self.assertIn("missing_ru_en_term_pair", lint_plain_card(one_unpaired_section)[1])
 
         leaky_card = replace(
             good_card,
@@ -173,6 +206,8 @@ class TestPlainExplainerAndSeedData(unittest.TestCase):
         ok_priv, warn_priv = lint_plain_card(leaky_card)
         self.assertFalse(ok_priv)
         self.assertTrue(any(w.startswith("privacy_violation:") for w in warn_priv))
+        with self.assertRaises(PrivacyViolationError):
+            build_plain_card(replace(base_rec, user_value_ru=leaky_card.section_6_result_explainer_ru))
 
         dirty_upstream_rec = replace(
             base_rec,
@@ -182,9 +217,19 @@ class TestPlainExplainerAndSeedData(unittest.TestCase):
         self.assertTrue(sanitized_card.style_lint_passed)
         self.assertNotIn(EM_DASH, sanitized_card.section_2_before_state_ru)
 
-    def test_seeded_backlog_covers_4_tracks_and_3_archived_drops(self) -> None:
+    def test_seeded_backlog_prioritizes_contrasts_before_bounded_stage_2(self) -> None:
         items = build_seeded_backlog()
-        self.assertEqual(len(items), 14)
+        self.assertEqual(len(items), 15)
+        synthesis, stage2 = [item for item in items if item.priority == "P0"]
+        self.assertEqual((synthesis.status, stage2.status), (BacklogStatus.READY, BacklogStatus.QUEUED))
+        self.assertEqual(synthesis.track, ModelTrack.DATA_DISTILLATION)
+        for target in ("Zero-CoT", "медицинск", "коммерческ", "неславянск", "вывес"):
+            self.assertIn(target, synthesis.title_ru + synthesis.hypothesis_ru)
+        self.assertIn("Stage 2", stage2.title_ru)
+        self.assertEqual(stage2.recommended_backend, ComputeBackend.COLAB_T4)
+        self.assertEqual(stage2.estimated_minutes, 3)
+        for limit in ("90", "150", "180"):
+            self.assertIn(limit, stage2.hypothesis_ru)
         tracks = {item.track for item in items}
         self.assertEqual(
             tracks,
@@ -218,6 +263,7 @@ class TestPlainExplainerAndSeedData(unittest.TestCase):
             self.assertNotIn(EM_DASH, item.hypothesis_ru)
             self.assertNotIn(EM_DASH, item.return_trigger_ru)
             if item.status == BacklogStatus.DROPPED:
+                self.assertTrue(item.return_trigger_ru.strip())
                 self.assertIsNotNone(item.drop_reason_ru)
                 if item.drop_reason_ru is not None:
                     self.assertNotIn(EM_DASH, item.drop_reason_ru)
@@ -291,7 +337,7 @@ class TestFactoryStoreAndExternalSync(unittest.TestCase):
         )
         counts_1 = seed_store(self.store, initial_quota=quota)
         counts_2 = seed_store(self.store, initial_quota=quota)
-        self.assertEqual(counts_1, {"experiments": 10, "backlog_items": 14, "quota_snapshots": 1})
+        self.assertEqual(counts_1, {"experiments": 11, "backlog_items": 15, "quota_snapshots": 1})
         self.assertEqual(counts_2, counts_1)
 
         champ = self.store.get_experiment("exp-r4-dual3-champion")
@@ -306,12 +352,13 @@ class TestFactoryStoreAndExternalSync(unittest.TestCase):
             track=ModelTrack.GATE2_152FZ,
             verdict=Verdict.HOLD,
         )
-        self.assertEqual(len(gate2_holds), 5)
+        self.assertEqual(len(gate2_holds), 6)
 
         promotes = self.store.list_experiments(verdict=Verdict.PROMOTE_CANDIDATE)
         self.assertEqual(len(promotes), 4)
 
         all_backlog = self.store.list_backlog()
+        self.assertEqual(all_backlog[:2], build_seeded_backlog()[:2])
         self.assertEqual(all_backlog[0].priority, "P0")
         self.assertEqual(all_backlog[-1].priority, "ARCHIVED")
         dropped_backlog = self.store.list_backlog(status=BacklogStatus.DROPPED)
@@ -410,7 +457,7 @@ class TestFactoryStoreAndExternalSync(unittest.TestCase):
             self.store.record_sync_status(
                 "bad_source",
                 "synced",
-                ("-" * 5) + "BEGIN RSA " + "PRIVATE KEY" + ("-" * 5),
+                "".join(("-" * 5, "BEGIN RSA ", "PRIVATE ", "KEY", "-" * 5)),
                 "2026-12-26T09:20:00Z",
             )
         self.assertEqual(self.store.list_sync_status(), [])
@@ -461,8 +508,8 @@ class TestFactoryStoreAndExternalSync(unittest.TestCase):
         )
         self.assertEqual(stat.S_IMODE(os.stat(snapshot_path).st_mode), 0o600)
         parsed_snap = json.loads(snapshot_path.read_text(encoding="utf-8"))
-        self.assertEqual(len(parsed_snap["experiments"]), 10)
-        self.assertEqual(len(parsed_snap["backlog_items"]), 14)
+        self.assertEqual(len(parsed_snap["experiments"]), 11)
+        self.assertEqual(len(parsed_snap["backlog_items"]), 15)
         self.assertEqual(len(parsed_snap["colab_runs"]), 1)
         self.assertEqual(len(parsed_snap["quota_snapshots"]), 1)
         self.assertEqual(len(parsed_snap["sync_status"]), 1)
@@ -490,8 +537,8 @@ class TestFactoryStoreAndExternalSync(unittest.TestCase):
             self.db_path,
             allowed_write_roots=[self.root],
         )
-        self.assertEqual(len(restored_same.list_experiments()), 10)
-        self.assertEqual(len(restored_same.list_backlog()), 14)
+        self.assertEqual(len(restored_same.list_experiments()), 11)
+        self.assertEqual(len(restored_same.list_backlog()), 15)
         self.assertEqual(len(restored_same.list_colab_runs()), 1)
         self.assertIsNone(restored_same.get_colab_run("run-post-backup-only"))
         self.assertEqual(restored_same.get_colab_run("run-backup-test"), run)
@@ -526,6 +573,36 @@ class TestFactoryStoreAndExternalSync(unittest.TestCase):
                 self.root / "symlink_target" / "factory.sqlite3",
                 allowed_write_roots=[self.root],
             )
+
+    def test_sync_hashes_only_approved_reports_and_persists_safe_summaries(self) -> None:
+        repo = self.root / "repo"
+        reports = {
+            "model_experiments_ledger": repo / "docs/engineering/knowledge/MODEL-EXPERIMENTS-LEDGER.md",
+            "wave6_ml": repo / "tools/gate2_lab/wave6_ml/RESULTS-WAVE6C.md",
+        }
+        for name, path in reports.items():
+            path.parent.mkdir(parents=True)
+            path.write_bytes(f"# Test {name}\r\n| `KEEP` | private fixture |\n".encode())
+        result = sync_external_sources(self.store, repo, synced_at_utc="2026-12-29T00:00:00Z")
+        saved = {row["source_name"]: row for row in self.store.list_sync_status()}
+        for name, path in reports.items():
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            self.assertEqual(result[name]["status"], "synced")
+            self.assertEqual(result[name]["sha256"], digest)
+            self.assertIn(digest, saved[name]["detail"])
+            self.assertEqual(result[name]["headings"], 1)
+            self.assertNotIn("private fixture", str(result[name]))
+        self.assertEqual(result["model_experiments_ledger"]["keep_rows"], 1)
+        self.assertEqual(scan_payload(saved), ())
+        wave = reports["wave6_ml"]
+        wave.write_text("".join(("sk", "-", "secret", "1234567890abcdef")), encoding="utf-8")
+        with self.assertRaises(PrivacyViolationError):
+            sync_external_sources(self.store, repo, synced_at_utc="2026-12-29T00:01:00Z")
+        self.assertEqual(scan_payload(self.store.list_sync_status()), ())
+        wave.unlink()
+        wave.symlink_to(reports["model_experiments_ledger"])
+        with self.assertRaises(PrivacyViolationError):
+            sync_external_sources(self.store, repo, synced_at_utc="2026-12-29T00:02:00Z")
 
     def test_sync_external_sources_unavailable_synced_and_rejects_symlinks_or_forbidden(self) -> None:
         fake_repo = self.root / "fake_repo"

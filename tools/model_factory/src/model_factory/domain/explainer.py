@@ -11,6 +11,7 @@ Follows the `plain` style contract strictly:
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from typing import Mapping
 
 from model_factory.domain.privacy_guard import scan_payload
@@ -21,6 +22,7 @@ from model_factory.domain.types import (
     ModelRole,
     ModelTrack,
     PlainCard,
+    PrivacyViolationError,
     Verdict,
 )
 
@@ -108,16 +110,16 @@ _CAUSE_EXPLAIN_RU: Mapping[FailureRootCause, str] = {
 
 def sanitize_plain_ru(text: str) -> str:
     """Remove em-dashes and normalize whitespace for clean plain-Russian text."""
-    cleaned = text.replace(f" {EM_DASH} ", ": ").replace(EM_DASH, "-")
+    cleaned = text.replace(EM_DASH, "-")
     cleaned = re.sub(r"[ \t]+", " ", cleaned).strip()
     return cleaned
 
 
-def _format_duration_ru(seconds: float) -> str:
-    if seconds <= 0.0:
-        return "не зафиксирована (промежуточный или статический этап)"
+def _format_duration_ru(seconds: float | None) -> str:
+    if seconds is None or seconds <= 0.0:
+        return "не зафиксирована"
     if seconds < 60.0:
-        return f"{seconds:.1f} сек"
+        return f"{seconds:g} сек"
     total_sec = int(round(seconds))
     hours, rem = divmod(total_sec, 3600)
     minutes, secs = divmod(rem, 60)
@@ -128,28 +130,40 @@ def _format_duration_ru(seconds: float) -> str:
     return f"{minutes} мин {secs} сек"
 
 
-def _format_usd(amount: float) -> str:
+def _format_usd(amount: float | None) -> str:
+    if amount is None:
+        return "н/д"
     if amount <= 0.0:
         return "$0.00"
-    if amount < 0.01:
+    # The campaign ledger records integer nano-USD. Preserve its precision.
+    if amount != round(amount, 6):
+        return f"${amount:.9f}"
+    if amount < 0.01 or amount != round(amount, 4):
         return f"${amount:.6f}"
     return f"${amount:.4f}"
 
 
+def _memory_ru(mib: float | None) -> str:
+    amount = f"{mib:.2f} MiB" if mib is not None and mib > 0 else "н/д"
+    return f"пиковая память / VmHWM {amount}"
+
+
 def _format_key_params(params: Mapping[str, object]) -> str:
     if not params:
-        return "базовые параметры по умолчанию"
+        return "н/д"
     parts: list[str] = []
     for key in sorted(params.keys()):
         value = params[key]
-        if isinstance(value, (list, tuple)):
+        if value is None:
+            parts.append(f"{key}=н/д")
+        elif isinstance(value, (list, tuple)):
             rendered = ", ".join(str(item) for item in value[:4])
             if len(value) > 4:
                 rendered = f"{rendered}, ..."
             parts.append(f"{key}=[{rendered}]")
         else:
             parts.append(f"{key}={value}")
-    return sanitize_plain_ru("; ".join(parts[:8]))
+    return sanitize_plain_ru(", ".join(parts[:8]))
 
 
 def _build_section_1(record: ExperimentRecord) -> str:
@@ -157,20 +171,19 @@ def _build_section_1(record: ExperimentRecord) -> str:
     role_desc = _ROLE_DESC_RU[record.role]
     benefit = sanitize_plain_ru(record.user_value_ru).rstrip(".")
     return (
-        f"Это {role_desc} для направления: {track_desc}. "
-        f"Система работает локально и не выпускает лишнее наружу. "
+        f"Это {role_desc}. Задача направления: {track_desc}. "
         f"{USER_BENEFIT_MARKER}: {benefit}."
     )
 
 
 def _build_section_2(record: ExperimentRecord) -> str:
-    ref_eval = record.baseline_eval if record.baseline_eval is not None else record.candidate_eval
-    lines: list[str] = [f"Исходное состояние: {sanitize_plain_ru(record.before_summary_ru).rstrip('.')}."]
-    metrics_bits: list[str] = []
-    if ref_eval.model_size_mib > 0.0:
+    ref_eval = record.baseline_eval
+    lines = [f"База сравнения / baseline: {sanitize_plain_ru(record.before_summary_ru).rstrip('.')}."]
+    if ref_eval is None:
+        return lines[0]
+    metrics_bits = [_memory_ru(ref_eval.vmhwm_mib)]
+    if ref_eval.model_size_mib is not None and ref_eval.model_size_mib > 0.0:
         metrics_bits.append(f"размер модели {ref_eval.model_size_mib:.3f} MiB")
-    if ref_eval.vmhwm_mib > 0.0:
-        metrics_bits.append(f"пиковая память / VmHWM {ref_eval.vmhwm_mib:.1f} MiB")
     if ref_eval.latency_p50_ms is not None and ref_eval.latency_p95_ms is not None:
         metrics_bits.append(
             f"задержка / latency p50={ref_eval.latency_p50_ms:.2f} мс, "
@@ -179,9 +192,7 @@ def _build_section_2(record: ExperimentRecord) -> str:
     elif ref_eval.latency_p50_ms is not None:
         metrics_bits.append(f"задержка / latency p50={ref_eval.latency_p50_ms:.2f} мс")
     if ref_eval.canary_recall_leaks is not None:
-        metrics_bits.append(
-            f"пропуск утечки / recall leak = {ref_eval.canary_recall_leaks}"
-        )
+        metrics_bits.append(f"пропуски на проверке модели / DEV misses = {ref_eval.canary_recall_leaks}")
     if ref_eval.canary_clean_fp is not None:
         metrics_bits.append(
             f"ложное срабатывание / false positive = {ref_eval.canary_clean_fp}"
@@ -189,16 +200,9 @@ def _build_section_2(record: ExperimentRecord) -> str:
     if ref_eval.canary_clean_fast_exit_rate is not None:
         pct = ref_eval.canary_clean_fast_exit_rate * 100.0
         metrics_bits.append(f"быстрый выход / fast-exit = {pct:.2f}%")
-    if metrics_bits:
-        lines.append("Опорные цифры до старта: " + ", ".join(metrics_bits) + ".")
-    else:
-        lines.append(
-            "Опорные метрики до старта зафиксированы по пропускам утечек "
-            "(пропуск утечки / recall leak) и ложным срабатываниям "
-            "(ложное срабатывание / false positive) из базового отчёта."
-        )
+    lines.append("Замеры до старта: " + ", ".join(metrics_bits) + ".")
     if ref_eval.slice_deficits:
-        weak = "; ".join(
+        weak = ", ".join(
             f"{sanitize_plain_ru(item.description_ru)} ({item.missed_count}/{item.total_count})"
             for item in ref_eval.slice_deficits[:3]
         )
@@ -208,19 +212,15 @@ def _build_section_2(record: ExperimentRecord) -> str:
 
 def _build_section_3(record: ExperimentRecord) -> str:
     ds = record.dataset
-    sources_text = ", ".join(sanitize_plain_ru(src) for src in ds.sources) if ds.sources else "синтетический набор"
-    licenses_text = ", ".join(sanitize_plain_ru(lic) for lic in ds.licenses) if ds.licenses else "разрешённые открытые лицензии"
+    sources_text = ", ".join(sanitize_plain_ru(src) for src in ds.sources) or "н/д"
+    licenses_text = ", ".join(sanitize_plain_ru(lic) for lic in ds.licenses) or "н/д"
     sha_note = f" Контрольная сумма / SHA-256: {ds.sha256[:12]}." if ds.sha256 else ""
-    volume_text = (
-        f"{ds.row_count} записей"
-        if ds.row_count > 0
-        else "не зафиксирован в промежуточном отчёте"
-    )
+    volume_text = str(ds.row_count) if ds.row_count is not None and ds.row_count > 0 else "н/д"
     return (
         f"Набор данных: {sanitize_plain_ru(ds.name)}. "
         f"Источники: {sources_text}. "
-        f"Зелёные лицензии / green licenses: {licenses_text}. "
-        f"Объём: {volume_text} (контрфактные пары / counterfactual pairs и контрольные срезы). "
+        f"Лицензии / licenses: {licenses_text}. "
+        f"Число строк: {volume_text}. "
         f"Дедупликация и чистота: {sanitize_plain_ru(ds.dedup_summary_ru).rstrip('.')}. "
         f"Пересечение с тестом / leak overlap = {ds.leak_overlaps}. "
         f"Реальные персональные данные / real PII = {ds.real_pii_count}.{sha_note}"
@@ -231,11 +231,12 @@ def _build_section_4(record: ExperimentRecord) -> str:
     tr = record.training
     backend_short = _BACKEND_LABEL_RU[tr.backend]
     duration_text = _format_duration_ru(tr.duration_seconds)
+    cu_text = f"{tr.cu_spent:.2f} CU" if tr.cu_spent is not None else "н/д"
     params_text = _format_key_params(tr.key_params)
     text = (
-        f"Железо: {backend_short} ({sanitize_plain_ru(tr.hardware_label)}). "
+        f"Оборудование / hardware: {backend_short} ({sanitize_plain_ru(tr.hardware_label)}). "
         f"Длительность: {duration_text}. "
-        f"Расход вычислений / CU: {tr.cu_spent:.2f} CU. "
+        f"Расход вычислений / CU: {cu_text}. "
         f"Метод: {sanitize_plain_ru(tr.method_ru).rstrip('.')}. "
         f"Ключевые параметры: {params_text}."
     )
@@ -268,7 +269,7 @@ def _build_section_5(record: ExperimentRecord) -> str:
             f"Эффект до -> после: {sanitize_plain_ru(dist.gain_before_after_ru).rstrip('.')}."
         )
     return (
-        f"Дистилляция знаний / knowledge distillation через DeepSeek в этом запуске не применялась. "
+        f"В этом запуске не было новых запросов к DeepSeek для дистилляции знаний / knowledge distillation. "
         f"Почему нет: {sanitize_plain_ru(dist.why_ru).rstrip('.')}. "
         f"Расход API: {cost_str}. "
         f"Сохранённые токены рассуждений / CoT tokens = {dist.reasoning_tokens_saved}. "
@@ -287,18 +288,16 @@ def _build_section_6(record: ExperimentRecord) -> str:
         else ""
     )
     cand = record.candidate_eval
-    cand_bits: list[str] = []
-    if cand.model_size_mib > 0.0:
+    cand_bits = [_memory_ru(cand.vmhwm_mib)]
+    if cand.model_size_mib is not None and cand.model_size_mib > 0.0:
         cand_bits.append(f"размер {cand.model_size_mib:.3f} MiB")
-    if cand.vmhwm_mib > 0.0:
-        cand_bits.append(f"пиковая память / VmHWM {cand.vmhwm_mib:.1f} MiB")
     if cand.canary_recall_leaks is not None:
-        cand_bits.append(f"пропуск утечки / recall leak = {cand.canary_recall_leaks}")
+        cand_bits.append(f"пропуски на проверке модели / DEV misses = {cand.canary_recall_leaks}")
     if cand.canary_clean_fast_exit_rate is not None:
         cand_bits.append(
             f"быстрый выход / fast-exit = {cand.canary_clean_fast_exit_rate * 100.0:.2f}%"
         )
-    cand_line = f" Итоговые замеры: {', '.join(cand_bits)}." if cand_bits else ""
+    cand_line = f" Итоговые замеры: {', '.join(cand_bits)}."
     lessons_text = (
         " Главные уроки: "
         + " ".join(
@@ -323,6 +322,7 @@ def lint_plain_card(card: PlainCard) -> tuple[bool, tuple[str, ...]]:
     warnings: list[str] = []
 
     required_fields: tuple[tuple[str, str], ...] = (
+        ("experiment_id", card.experiment_id),
         ("title_ru", card.title_ru),
         ("verdict_badge_ru", card.verdict_badge_ru),
         ("user_benefit_ru", card.user_benefit_ru),
@@ -351,17 +351,10 @@ def lint_plain_card(card: PlainCard) -> tuple[bool, tuple[str, ...]]:
     if USER_BENEFIT_MARKER not in card.section_1_model_role_ru:
         warnings.append("missing_user_benefit_marker")
 
-    combined_sections = "\n".join(
-        (
-            card.section_1_model_role_ru,
-            card.section_2_before_state_ru,
-            card.section_3_dataset_ru,
-            card.section_4_training_ru,
-            card.section_5_distillation_ru,
-            card.section_6_result_explainer_ru,
-        )
-    )
-    if _RU_EN_PAIR_RE.search(combined_sections) is None:
+    if any(
+        name.startswith("section_") and _RU_EN_PAIR_RE.search(value) is None
+        for name, value in required_fields
+    ):
         warnings.append("missing_ru_en_term_pair")
 
     payload = card.to_dict()
@@ -394,20 +387,6 @@ def build_plain_card(record: ExperimentRecord) -> PlainCard:
         style_lint_warnings=(),
     )
     passed, warnings = lint_plain_card(draft)
-    return PlainCard(
-        experiment_id=draft.experiment_id,
-        title_ru=draft.title_ru,
-        verdict_badge_ru=draft.verdict_badge_ru,
-        user_benefit_ru=draft.user_benefit_ru,
-        section_1_model_role_ru=draft.section_1_model_role_ru,
-        section_2_before_state_ru=draft.section_2_before_state_ru,
-        section_3_dataset_ru=draft.section_3_dataset_ru,
-        section_4_training_ru=draft.section_4_training_ru,
-        section_5_distillation_ru=draft.section_5_distillation_ru,
-        section_6_result_explainer_ru=draft.section_6_result_explainer_ru,
-        lessons_ru=draft.lessons_ru,
-        return_trigger_ru=draft.return_trigger_ru,
-        next_step_ru=draft.next_step_ru,
-        style_lint_passed=passed,
-        style_lint_warnings=warnings,
-    )
+    if any(warning.startswith("privacy_violation:") for warning in warnings):
+        raise PrivacyViolationError("Plain card contains private data")
+    return replace(draft, style_lint_passed=passed, style_lint_warnings=warnings)

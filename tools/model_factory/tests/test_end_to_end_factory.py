@@ -70,8 +70,8 @@ class EndToEndFactoryTests(unittest.TestCase):
             )
             self.assertEqual(res_seed.returncode, 0, res_seed.stderr)
             seed_json = json.loads(res_seed.stdout)
-            self.assertEqual(seed_json["seeded"]["experiments"], 10)
-            self.assertEqual(seed_json["seeded"]["backlog_items"], 14)
+            self.assertEqual(seed_json["seeded"]["experiments"], 11)
+            self.assertEqual(seed_json["seeded"]["backlog_items"], 15)
             self.assertEqual(seed_json["external_sync"]["model_experiments_ledger"]["status"], "unavailable")
 
             # 2. Seed a realistic quota snapshot and render live loopback HTTP dashboard
@@ -113,8 +113,9 @@ class EndToEndFactoryTests(unittest.TestCase):
                 ov_resp = conn.getresponse()
                 ov_data = json.loads(ov_resp.read().decode("utf-8"))
                 self.assertEqual(ov_resp.status, 200)
-                self.assertEqual(ov_data["counts"]["total_experiments"], 10)
-                self.assertEqual(ov_data["counts"]["backlog_total"], 14)
+                self.assertEqual(ov_data["counts"]["total_experiments"], 11)
+                self.assertEqual(ov_data["counts"]["backlog_total"], 15)
+                self.assertEqual(ov_data["champion"]["experiment_id"], "exp-r4-dual3-champion")
                 self.assertAlmostEqual(ov_data["quota"]["balance_cu"], 188.94, places=2)
                 self.assertEqual(ov_data["quota"]["active_assignments"], 0)
                 self.assertEqual(ov_data["ladder"][2]["status"], "disabled_opt_in")
@@ -123,7 +124,8 @@ class EndToEndFactoryTests(unittest.TestCase):
                 ex_resp = conn.getresponse()
                 ex_data = json.loads(ex_resp.read().decode("utf-8"))
                 self.assertEqual(ex_resp.status, 200)
-                self.assertEqual(len(ex_data["experiments"]), 10)
+                self.assertEqual(len(ex_data["experiments"]), 11)
+                self.assertEqual(privacy_guard.scan_payload(ex_data), ())
                 for exp in ex_data["experiments"]:
                     card = exp["plain_card"]
                     self.assertTrue(card["style_lint_passed"], exp["experiment_id"])
@@ -216,6 +218,8 @@ class EndToEndFactoryTests(unittest.TestCase):
             # 5. Direct render_static_snapshot_html matches CLI output cleanly
             direct_html = render_static_snapshot_html(store)
             self.assertIn("exp-wave5-test1-globaltail-v7c", direct_html)
+            self.assertIn("guard-a", direct_html)
+            self.assertIn("48/50", direct_html)
             self.assertEqual(privacy_guard.scan_text(direct_html), ())
 
     def test_colab_runner_with_durable_lease_helper_hook(self) -> None:
@@ -796,21 +800,90 @@ elif cmd == "download":
             self.assertIsNotNone(after)
             self.assertAlmostEqual(after.balance_cu if after else 0.0, 177.50, places=2)
 
-        # P1-6/7/8: Seeded history baseline alignment, Test 2 exact 72/400 Diagonal FP, honest Wave 6C interim
+    def test_reinterpret_all_seeded_experiments_against_their_own_baselines(self) -> None:
+        from model_factory.domain.interpreter import interpret_evaluation
+
         exps = {e.experiment_id: e for e in build_seeded_experiments()}
         for exp in exps.values():
-            if exp.baseline_eval is not None and exp.candidate_eval.baseline_id is not None:
-                self.assertEqual(exp.baseline_eval.snapshot_id, exp.candidate_eval.baseline_id, exp.experiment_id)
+            with self.subTest(experiment=exp.experiment_id):
+                baseline_id = exp.baseline_eval.snapshot_id if exp.baseline_eval else None
+                self.assertEqual(exp.candidate_eval.baseline_id, baseline_id)
+                self.assertEqual(exp.verification.baseline_id, baseline_id)
+                self.assertEqual(exp.verification.experiment_id, exp.experiment_id)
+                self.assertEqual(exp.verification.verdict, exp.verdict)
+                report = interpret_evaluation(exp.experiment_id, exp.candidate_eval, exp.baseline_eval)
+                self.assertEqual(report.baseline_id, baseline_id)
+                for gate in report.failed_gates:
+                    self.assertNotRegex(gate, r"baseline|denominator|duplicate_suite|export_unknown_method")
+                if exp.experiment_id.startswith("exp-wave6c"):
+                    self.assertEqual(report.verdict, Verdict.HOLD)
+                    self.assertTrue(report.checkpoint_feasible)
+                    self.assertFalse(report.promotion_ready)
+                    self.assertNotIn("export_", " ".join(report.failed_gates))
         test2_diag = exps["exp-wave5-test2-canonview-guards"].candidate_eval.suite_map()["diagonal"]
         self.assertEqual(test2_diag.clean_fp, 72)
-        w6c = exps["exp-wave6c-student-v7c-interim"]
-        self.assertIsNone(w6c.artifact_sha256)
-        self.assertEqual(w6c.distillation.cost_usd, 0.0)
-        self.assertEqual(w6c.candidate_eval.vmhwm_mib, 0.0)
-        self.assertIsNotNone(w6c.candidate_eval.export_proof)
-        if w6c.candidate_eval.export_proof is not None:
-            self.assertIsNone(w6c.candidate_eval.export_proof.matmul_int_count)
-            self.assertIsNone(w6c.candidate_eval.export_proof.fp32_fold_max_diff)
+
+    def test_wave6c_reports_separate_student_dev_from_same_daemon_cascade(self) -> None:
+        original, guarded = build_seeded_experiments()[-2:]
+        self.assertEqual(original.distillation.cost_usd, 0.269674290)
+        self.assertEqual(guarded.distillation.cost_usd, 0.0)
+        self.assertFalse(guarded.distillation.used)
+        self.assertEqual(original.dataset.row_count, 10974)
+        self.assertEqual(guarded.dataset.row_count, 15464)
+        self.assertEqual(original.training.duration_seconds, 635.5)
+        self.assertEqual(guarded.training.duration_seconds, 475.55)
+        for record, daemon, kib, student, full, clean, rate, flips, rmse, refit in (
+            (original, "a0c0680c", 495664, 12, 7, 1, 0.9688, 43, 0.0966, 108),
+            (guarded, "3b8057af", 503372, 9, 5, 2, 0.9531, 40, 0.13076, None),
+        ):
+            with self.subTest(daemon=daemon):
+                base, cand = record.baseline_eval, record.candidate_eval
+                if base is None or cand.export_proof is None:
+                    self.fail("Frozen R4 reference and export proof are required")
+                self.assertEqual(record.verdict, Verdict.HOLD)
+                self.assertFalse(record.verification.promotion_ready)
+                self.assertEqual(cand.custom_metrics["daemon_commit"], daemon)
+                self.assertEqual(base.custom_metrics["daemon_commit"], daemon)
+                self.assertEqual(cand.custom_metrics["blind_exam_uses"], 0)
+                self.assertFalse(cand.blind_exam_touched)
+                self.assertEqual(cand.vmhwm_mib, kib / 1024)
+                self.assertLessEqual(cand.vmhwm_mib, 512)
+                self.assertEqual(cand.canary_recall_leaks, student)
+                self.assertEqual(cand.canary_fullspan_misses, full)
+                self.assertEqual(cand.canary_cascade_leaks, 0)
+                self.assertEqual(cand.canary_clean_fp, clean)
+                self.assertEqual(cand.canary_clean_fast_exit_rate, rate)
+                self.assertEqual(cand.refit_ood_cal_fp, refit)
+                self.assertEqual(cand.export_proof.matmul_int_count, 46)
+                self.assertEqual(cand.export_proof.val_token_flips, flips)
+                self.assertEqual(cand.export_proof.val_risk_rmse, rmse)
+                self.assertRegex(record.artifact_sha256, r"^[a-f0-9]{64}$")
+        self.assertEqual(guarded.candidate_eval.custom_metrics["cascade_vmhwm_kib"], 488684)
+        self.assertEqual(guarded.candidate_eval.suite_map()["diagonal"].extra["cfr"], 0.7125)
+        self.assertEqual(guarded.baseline_eval.suite_map()["diagonal"].extra["cfr"], 0.8325)
+        for exp, suite, field, before, after, total in (
+            (original, "canary_dev_r7_v2", "leaks", 36, 23, 128),
+            (original, "e4_152", "leaks", 52, 34, 160),
+            (original, "public4", "clean_fp", 25, 50, 519),
+            (original, "ood_cal", "clean_fp", 90, 94, 580),
+            (original, "diagonal", "clean_fp", 66, 120, 400),
+            (guarded, "canary_dev_r7_v2", "leaks", 28, 9, 128),
+            (guarded, "e3", "leaks", 2, 1, 340),
+            (guarded, "ood_cal_pairs", "leaks", 4, 1, 108),
+            (guarded, "lowercase_non_slavic", "leaks", 49, 25, 60),
+            (guarded, "native_republic_clean", "clean_fp", 9, 9, 10),
+            (guarded, "e2", "leaks", 0, 1, 91),
+            (guarded, "public4", "clean_fp", 50, 61, 519),
+            (guarded, "ood_cal", "clean_fp", 7, 11, 580),
+            (guarded, "diagonal", "clean_fp", 62, 112, 400),
+            (guarded, "public_medical_codes", "clean_fp", 0, 33, 80),
+            (guarded, "public_commercial_amounts", "clean_fp", 61, 76, 80),
+        ):
+            with self.subTest(experiment=exp.experiment_id, suite=suite):
+                for snapshot, expected in ((exp.baseline_eval, before), (exp.candidate_eval, after)):
+                    metric = snapshot.suite_map()[suite]
+                    self.assertEqual(getattr(metric, field), expected)
+                    self.assertEqual(metric.leaks_total if field == "leaks" else metric.clean_total, total)
 
     def test_recheck_edge_cases_owner_clear_empty_suites_toctou_and_exact_timeout(self) -> None:
         from unittest import mock

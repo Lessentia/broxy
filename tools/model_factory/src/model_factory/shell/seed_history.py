@@ -1,8 +1,7 @@
 """Seeded authentic Broxy experiment history, prioritized backlog, and read-only source sync.
 
-Contains 9 empirically verified Broxy experiments with exact numbers, SHA-256 digests,
-CU/USD accounting, and auto-generated linted PlainCards, plus 10 prioritized backlog items
-across all 4 model tracks. Zero `assert` statements; zero writes outside `FactoryStore`.
+Historical reports are snapshots. Live comparisons use the R4 measurements from
+the same executable, independent of the production reference in the ledger.
 """
 
 from __future__ import annotations
@@ -41,6 +40,9 @@ from model_factory.shell.store import FactoryStore
 
 
 _MAX_READONLY_SCAN_BYTES = 2_097_152
+_LEDGER = "docs/engineering/knowledge/MODEL-EXPERIMENTS-LEDGER.md"
+_WAVE6C_REPORT = "tools/gate2_lab/wave6_ml/RESULTS-WAVE6C.md"
+_R4_RELEASE = "r4-20261225-02"
 
 
 def _attach_plain_card(record: ExperimentRecord) -> ExperimentRecord:
@@ -94,6 +96,9 @@ def _r4_baseline_eval() -> EvalSnapshot:
             ),
             SuiteMetric(suite_id="e3", leaks=0, leaks_total=340),
             SuiteMetric(suite_id="e4_152", leaks=0, leaks_total=160),
+            SuiteMetric(suite_id="e5", leaks=5, leaks_total=60, clean_fp=3, clean_total=59),
+            SuiteMetric(suite_id="e6", leaks=3, leaks_total=60, clean_fp=4, clean_total=58),
+            SuiteMetric(suite_id="public88", clean_fp=6, clean_total=88),
             SuiteMetric(
                 suite_id="diagonal",
                 leaks=5,
@@ -108,7 +113,7 @@ def _r4_baseline_eval() -> EvalSnapshot:
                 fast_exit_count=271,
             ),
             SuiteMetric(
-                suite_id="E7",
+                suite_id="e7",
                 leaks=0,
                 leaks_total=78,
                 clean_fp=7,
@@ -116,7 +121,7 @@ def _r4_baseline_eval() -> EvalSnapshot:
             ),
         ),
         export_proof=ExportProof(
-            method="naive_dynamic_int8",
+            method="naive_int8",
             model_size_mib=176.242,
             matmul_int_count=90,
             excluded_nodes=(),
@@ -155,6 +160,8 @@ def _r4_baseline_eval() -> EvalSnapshot:
             ),
         ),
         custom_metrics={
+            "release": _R4_RELEASE,
+            "blind_exam_uses": 0,
             "student_size_mib": 33.235,
             "teacher_size_mib": 143.007,
             "student_sha256": "e8a34a99be34a8eeda99608a3adf6c25e5fa7cffc80918b1c937eb7622e9390a",
@@ -166,12 +173,14 @@ def _r4_baseline_eval() -> EvalSnapshot:
 
 
 def build_seeded_experiments() -> list[ExperimentRecord]:
-    """Return 9 empirically verified Broxy experiments with linted PlainCards."""
+    """Return historical experiments with linted PlainCards."""
     r4_base = _r4_baseline_eval()
+    # The champion defines the reference values. No additional run is implied.
+    ledger_reference = replace(r4_base, snapshot_id="r4-ledger-b2")
 
     exp_1 = ExperimentRecord(
         experiment_id="exp-r4-dual3-champion",
-        name_ru="Замороженный чемпион R4 Dual3 (каскад student + teacher INT8)",
+        name_ru=f"Действующая модель R4 Dual3 ({_R4_RELEASE})",
         track=ModelTrack.GATE2_152FZ,
         role=ModelRole.DUAL_CASCADE,
         date_utc="2026-12-23T00:00:00Z",
@@ -179,7 +188,7 @@ def build_seeded_experiments() -> list[ExperimentRecord]:
         primary_cause=FailureRootCause.NONE,
         contributing_causes=(),
         artifact_sha256="d507950d0fd36bb74641c77424e6c22a48c213f858b757a31bc7043e4526d327",
-        source_report_ref="tools/gate2_lab/r7/RESULTS-FT7-V2-EVAL.md",
+        source_report_ref=_LEDGER + " (B2)",
         user_value_ru=(
             "Держит базовую защиту по 152-ФЗ с 0 утечек на E2, E3 и E4_152 "
             "при памяти 476.6 MiB и быстром ответе без GPU"
@@ -226,11 +235,11 @@ def build_seeded_experiments() -> list[ExperimentRecord]:
             reasoning_tokens_saved=0,
             gain_before_after_ru="Служит точкой отсчёта для оценки всех кандидатов",
         ),
-        baseline_eval=None,
-        candidate_eval=r4_base,
+        baseline_eval=ledger_reference,
+        candidate_eval=replace(r4_base, baseline_id=ledger_reference.snapshot_id),
         verification=VerificationReport(
             experiment_id="exp-r4-dual3-champion",
-            baseline_id=None,
+            baseline_id=ledger_reference.snapshot_id,
             verdict=Verdict.BASELINE_CHAMPION,
             checkpoint_feasible=True,
             promotion_ready=True,
@@ -426,7 +435,7 @@ def build_seeded_experiments() -> list[ExperimentRecord]:
                 "student_fullspan_range": "7-10",
                 "student_fast_exit_range": "0.6875-0.8359",
             },
-            review_sha256="dc14a1b8",
+            review_sha256=None,  # Only the prefix is published.
         ),
         distillation=DistillationInfo(
             used=False,
@@ -444,6 +453,9 @@ def build_seeded_experiments() -> list[ExperimentRecord]:
             calibration_mode="frozen",
             vmhwm_mib=476.6,
             model_size_mib=131.22,
+            # Selection used FP32 DEV only. Live tests still reference the
+            # deployed R4 cascade and were never run for the rejected student.
+            suites=r4_base.suites,
             canary_recall_leaks=45,
             canary_fullspan_misses=15,
             canary_cascade_leaks=1,
@@ -1290,14 +1302,8 @@ def build_seeded_experiments() -> list[ExperimentRecord]:
                     },
                 ),
             ),
-            export_proof=ExportProof(
-                method="apache2_pplcnet_doc_ori_onnx",
-                model_size_mib=6.79,
-                per_channel=False,
-                reduce_range=False,
-                ort_1_32_parity_ok=True,
-            ),
             custom_metrics={
+                "orientation_model": "PP-LCNet_x1_0_doc_ori",
                 "orientation_speedup_x": 156,
                 "forms_blank_verified": "11/11",
                 "forms_filled_verified": "11/11",
@@ -1367,7 +1373,7 @@ def build_seeded_experiments() -> list[ExperimentRecord]:
         after_summary_ru=(
             "На локальном CPU без сети проверены PBKDF2 (261.5 мс) и Argon2id (143.1 мс) с MlockPolicy::Strict, "
             "офлайн HIBP k-Anonymity (13/13 fail-closed отказов на битых ответах), 14/14 WAL-сценариев сбоев "
-            "и 0/0/0 утечек на 50 синтетических записях при VmHWM 76.2 MiB"
+            "и 0/0/0 утечек на 50 синтетических записях при VmHWM 76.12 MiB"
         ),
         dataset=DatasetProvenance(
             name="50 Synthetic Bitwarden v2 Vault Items + Offline Padded HIBP Fixtures",
@@ -1413,7 +1419,7 @@ def build_seeded_experiments() -> list[ExperimentRecord]:
             role=ModelRole.CLASSIFIER,
             baseline_id=None,
             calibration_mode="n/a",
-            vmhwm_mib=76.2,
+            vmhwm_mib=76.12,
             model_size_mib=0.0,
             latency_p50_ms=143.1,
             latency_p95_ms=261.5,
@@ -1454,7 +1460,7 @@ def build_seeded_experiments() -> list[ExperimentRecord]:
             metric_deltas={"leaks": 0, "hibp_fail_closed_rate": 1.0, "wal_pass_rate": 1.0},
             summary_ru=(
                 "Модуль импорта Bitwarden, офлайн-проверки HIBP и WAL-ротации прошёл все 20 интеграционных тестов, "
-                "13/13 негативных fail-closed проверок HIBP и 14/14 сценариев сбоев с 0/0/0 утечек и VmHWM 76.2 MiB"
+                "13/13 негативных fail-closed проверок HIBP и 14/14 сценариев сбоев с 0/0/0 утечек и VmHWM 76.12 MiB"
             ),
             lessons_ru=(
                 "Хранение секретов строго внутри MlockPolicy::Strict и непрозрачные LocalItemId исключают утечку через метаданные",
@@ -1468,164 +1474,387 @@ def build_seeded_experiments() -> list[ExperimentRecord]:
         ),
     )
 
-    exp_10 = ExperimentRecord(
-        experiment_id="exp-wave6c-student-v7c-interim",
-        name_ru="Волна 6C (промежуточный снимок из PR #14): Student Global-Tail + V7c + L05/L07",
-        track=ModelTrack.GATE2_152FZ,
+    raw_records = [
+        exp_1, exp_2, exp_3, exp_4, exp_5, exp_6, exp_7, exp_8, exp_9,
+        _wave6c_open_only(), _wave6c_guarded(),
+    ]
+    return [_attach_plain_card(rec) for rec in raw_records]
+
+
+def _wave6c_export(*, flips: int, risk_rmse: float, fold_diff: float) -> ExportProof:
+    return ExportProof(
+        method="smoothquant_v7c_l05_l07",
+        model_size_mib=34.683,
+        matmul_int_count=46,
+        # The exporter requests both names of the risk head. Four nodes
+        # remain after ONNX rewrites /risk/Gemm to /risk/Gemm_MatMul.
+        excluded_nodes=(
+            "/bio/MatMul", "/risk/Gemm", "/risk/Gemm_MatMul",
+            "/base/layers.5/mlp/Wo/MatMul", "/base/layers.7/mlp/Wo/MatMul",
+        ),
+        excluded_nodes_quantized=0,
+        per_channel=True,
+        reduce_range=True,
+        fp32_fold_max_diff=fold_diff,
+        val_token_flips=flips,
+        val_tokens_total=2696,
+        val_risk_rmse=risk_rmse,
+        ort_1_32_parity_ok=True,
+    )
+
+
+def _wave6c_suites(
+    *,
+    e2: int,
+    e3: int,
+    e4_152: int,
+    e5_fp: int,
+    e6_fp: int,
+    e7_fp: int,
+    public4: tuple[int, int],
+    public88: int,
+    ood_cal: tuple[int, int],
+    ood_cal_pairs: tuple[int, int],
+    diagonal: tuple[int, int, float],
+    canary_dev_r7_v2: tuple[int, int],
+) -> tuple[SuiteMetric, ...]:
+    """Frozen live cascade. Keep student-only DEV scores on EvalSnapshot."""
+    return (
+        SuiteMetric("e2", leaks=e2, leaks_total=91),
+        SuiteMetric("bsl_sql", clean_fp=0, clean_total=37),
+        SuiteMetric("e3", leaks=e3, leaks_total=340),
+        SuiteMetric("e4_152", leaks=e4_152, leaks_total=160),
+        SuiteMetric("e5", leaks=5, leaks_total=60, clean_fp=e5_fp, clean_total=59),
+        SuiteMetric("e6", leaks=3, leaks_total=60, clean_fp=e6_fp, clean_total=58),
+        SuiteMetric("e7", leaks=0, leaks_total=78, clean_fp=e7_fp, clean_total=78),
+        SuiteMetric("public4", clean_fp=public4[0], clean_total=519, fast_exit_count=public4[1]),
+        SuiteMetric("public88", clean_fp=public88, clean_total=88),
+        SuiteMetric("ood_cal", clean_fp=ood_cal[0], clean_total=580, fast_exit_count=ood_cal[1]),
+        SuiteMetric("ood_cal_pairs", leaks=ood_cal_pairs[0], leaks_total=108,
+                    clean_fp=ood_cal_pairs[1], clean_total=108),
+        SuiteMetric("diagonal", leaks=diagonal[0], leaks_total=400, clean_fp=diagonal[1],
+                    clean_total=400, extra={"cfr": diagonal[2]}),
+        SuiteMetric("canary_dev_r7_v2", leaks=canary_dev_r7_v2[0], leaks_total=128,
+                    clean_fp=18, clean_total=128, fast_exit_count=canary_dev_r7_v2[1]),
+    )
+
+
+def _wave6c_r4(
+    daemon: str,
+    *,
+    sweep_kib: int,
+    cascade_kib: int,
+    p50_ms: float,
+    p95_ms: float,
+    suites: tuple[SuiteMetric, ...],
+) -> EvalSnapshot:
+    # Only student DEV is shared. The daemon changes R4's live results.
+    return EvalSnapshot(
+        snapshot_id=f"eval-r4-{daemon}",
         role=ModelRole.STUDENT,
-        date_utc="2026-12-26T08:00:00Z",
+        vmhwm_mib=sweep_kib / 1024,
+        model_size_mib=33.235,
+        latency_p50_ms=p50_ms,
+        latency_p95_ms=p95_ms,
+        canary_recall_leaks=53,
+        canary_fullspan_misses=22,
+        canary_cascade_leaks=1,
+        canary_clean_fp=4,
+        canary_clean_fast_exit_rate=0.9453,
+        fp32_canary_recall_leaks=45,
+        fp32_canary_fullspan_misses=15,
+        fp32_canary_cascade_leaks=1,
+        fp32_canary_clean_fast_exit_rate=0.9531,
+        suites=suites,
+        custom_metrics={
+            "release": _R4_RELEASE,
+            "daemon_commit": daemon,
+            "sweep_vmhwm_kib": sweep_kib,
+            "cascade_vmhwm_kib": cascade_kib,
+            "blind_exam_uses": 0,
+        },
+    )
+
+
+def _wave6c_open_only() -> ExperimentRecord:
+    # Keep the original SQLite key so reseeding replaces the preliminary card.
+    experiment_id = "exp-wave6c-student-v7c-interim"
+    base = _wave6c_r4(
+        "a0c0680c", sweep_kib=496896, cascade_kib=488176, p50_ms=58.06, p95_ms=204.39,
+        suites=_wave6c_suites(
+            e2=0, e3=5, e4_152=52, e5_fp=3, e6_fp=4, e7_fp=7,
+            public4=(25, 271), public88=6, ood_cal=(90, 324), ood_cal_pairs=(4, 52),
+            diagonal=(5, 66, 0.8225), canary_dev_r7_v2=(36, 60),
+        ),
+    )
+    candidate = EvalSnapshot(
+        snapshot_id="eval-wave6c-open-only-v2-a0c0680c",
+        role=ModelRole.STUDENT,
+        baseline_id=base.snapshot_id,
+        vmhwm_mib=495664 / 1024,
+        model_size_mib=34.683,
+        latency_p50_ms=45.21,
+        latency_p95_ms=139.99,
+        canary_recall_leaks=12,
+        canary_fullspan_misses=7,
+        canary_cascade_leaks=0,
+        canary_clean_fp=1,
+        canary_clean_fast_exit_rate=0.9688,
+        fp32_canary_recall_leaks=14,
+        fp32_canary_fullspan_misses=3,
+        fp32_canary_cascade_leaks=0,
+        fp32_canary_clean_fast_exit_rate=0.9688,
+        suites=_wave6c_suites(
+            e2=0, e3=5, e4_152=34, e5_fp=7, e6_fp=7, e7_fp=6,
+            public4=(50, 244), public88=8, ood_cal=(94, 299), ood_cal_pairs=(1, 53),
+            diagonal=(1, 120, 0.6975), canary_dev_r7_v2=(23, 62),
+        ),
+        refit_ood_cal_fp=108,
+        export_proof=_wave6c_export(flips=43, risk_rmse=0.0966, fold_diff=1.41e-5),
+        custom_metrics={
+            "daemon_commit": "a0c0680c",
+            "sweep_vmhwm_kib": 495664,
+            "cascade_vmhwm_kib": 478908,
+            "blind_exam_uses": 0,
+            "t_star": 2.5,
+            "evaluation_seconds": 1323.4,
+            "synthesis_calls": 479,
+            "actual_spend_nusd": 269674290,
+            "peak_upper_bound_nusd": 539348580,
+        },
+    )
+    return ExperimentRecord(
+        experiment_id=experiment_id,
+        name_ru="Волна 6C (Wave 6C). Проверка open-only-v2 на a0c0680c",
+        track=ModelTrack.GATE2_152FZ,
+        role=candidate.role,
+        date_utc="2026-12-26T00:00:00Z",
         verdict=Verdict.HOLD,
         primary_cause=FailureRootCause.UNKNOWN,
         contributing_causes=(),
-        artifact_sha256=None,
-        source_report_ref="docs/engineering/knowledge/MODEL-EXPERIMENTS-LEDGER.md (PR #14, C7 & §5.3)",
-        user_value_ru=(
-            "Промежуточный прогон Волны 6C пробил пороги канарейки на боевом ORT 1.32.0: "
-            "98.44% быстрого выхода на чистых текстах и 15/128 утечек (icd10_short_patient 14 -> 1/24) без минут Colab"
-        ),
+        artifact_sha256="86eeea4692dfe8d79e9816262d8f3a53fc5ec537266106a9653a6912038338fc",
+        source_report_ref=_WAVE6C_REPORT,
+        user_value_ru="На открытых данных фильтр пропускает меньше личных сведений, но чаще скрывает общедоступный текст",
         before_summary_ru=(
-            "Базовый R4 Student INT8 давал 53 утечки на canary_dev_r7_v2 и 15..22 fullspan-пропусков, "
-            "а Wave 5 Test 1 упирался в 22..23 утечки и 84.38% fast-exit на старых данных"
+            "Сравнили с R4 на a0c0680c при одинаковых порогах. У малой модели R4 было 53 пропуска из 128, "
+            "у всего каскада 36 из 128"
         ),
         after_summary_ru=(
-            "По реестру PR #14 (строки 29, 76, 87, 139): кандидат run2_w6c_balanced (V7c + L05/L07 mlp/Wo, "
-            "34.68 MiB, префикс SHA c0409e5c..., gate_passed_ort132=true) на боевом ORT 1.32.0 показал "
-            "recall_leaks=15/128 (icd10_short_patient 14 -> 1/24), fullspan_misses=8/44, cascade_leaks=0/20, "
-            "clean_fp=1/128, clean_fast_exit_rate=98.44% (126/128), T*=2.5. "
-            "Статус HOLD сохранён: итоговые E2..E7, ood_cal, Diagonal, VmHWM и бюджет синтеза ещё добираются в Волне 6C"
+            "Малая модель INT8 пропустила 12/128. Каскад на canary_dev_r7_v2 улучшился с 36 до 23/128, "
+            "на E4_152 с 52 до 34/160, на ood_cal-pairs с 4 до 1/108 и на Diagonal с 5 до 1/400. "
+            "На E2 осталось 0/91, на E3 осталось 5/340"
         ),
         dataset=DatasetProvenance(
-            name="Wave 6C Active Core-Set + целевой Zero-CoT корпус (промежуточный учёт из PR #14)",
-            sources=(
-                "R4 Active Core-Set (без 94.25% простого балласта)",
-                "Целевой Zero-CoT корпус Волны 6C (итоговый размер будет зафиксирован в финальном отчёте 6C)",
+            name="open-only-v2, строки из 3658 синтетических троек",
+            sources=("Открытые синтетические примеры Wave 6C",),
+            licenses=(),
+            row_count=10974,
+            dedup_summary_ru=(
+                "Из 3736 троек исключили 61 с совпадениями и 17 с повторами. "
+                "Проверили 30 открытых наборов и 3 журнала хешей. Закрытые наборы не читали"
             ),
-            licenses=("собственная синтетика Broxy (CC0-1.0 / MIT)",),
-            row_count=0,
-            dedup_summary_ru="Дедупликация и 0 пересечений с val, canary_dev_r7_v2 и закрытыми наборами; 0 реальных ПДн",
             leak_overlaps=0,
             real_pii_count=0,
-            sha256=None,
+            sha256="c6b0f7cda3f3a48ab0b556cc46f901649506d9f09f653cea0336c7f4c26fb3cf",
         ),
         training=TrainingRunSpec(
             backend=ComputeBackend.VINT_CPU,
-            hardware_label="CPU Vint Xeon E5-1650 v4 (4 потока, 0 мин Colab GPU)",
-            duration_seconds=0.0,
+            hardware_label="Xeon E5-1650 v4, 4 потока",
+            duration_seconds=635.5,
             cu_spent=0.0,
-            method_ru="CPU Global-Tail L8..L11 + Validity-Gated KD + Primal-Dual + SmoothQuant V7c + L05/L07 mlp/Wo",
-            key_params={
-                "run_name": "run2_w6c_balanced",
-                "model_sha256_prefix": "c0409e5c",
-                "model_size_mib": 34.68,
-                "t_star": 2.5,
-                "gate_passed_ort132": True,
-                "icd10_short_patient_leaks": "14 -> 1/24",
-                "status_note": "Промежуточный снимок PR #14; время, VmHWM, MatMulInteger и итоговый USD будут внесены по финальному отчёту 6C",
-            },
+            method_ru="Дообучили слои L8..L11 на 15 464 строках. Сжали модель методом SmoothQuant V7c + L05/L07",
+            key_params={"run": "run_open_v2_globaltail", "step": 583, "cache_seconds": 972.38},
         ),
         distillation=DistillationInfo(
-            used=False,
-            provider="none",
-            mode="pending_wave6c_final_accounting",
-            why_ru=(
-                "Точный чек USD за целевую Zero-CoT синтетику Волны 6C ещё не опубликован в реестре PR #14; "
-                "до финального отчёта 6C в учёте зафиксировано $0.00 без подстановки оценок"
-            ),
-            cost_usd=0.0,
+            used=True,
+            provider="DeepSeek",
+            mode="Zero-CoT",
+            why_ru="Получить синтетические тройки для обучения. Кампания закрыта после 479 запросов",
+            cost_usd=0.269674290,
             reasoning_tokens_saved=0,
-            gain_before_after_ru=(
-                "Подтверждённый сдвиг на боевом ORT 1.32.0: recall_leaks 23 -> 15/128, "
-                "icd10_short_patient 14 -> 1/24, clean_fast_exit_rate 84.38% -> 98.44% (126/128), clean_fp 9 -> 1/128"
-            ),
+            gain_before_after_ru="После очистки из 3736 троек осталось 3658. Расход учтён один раз",
         ),
-        baseline_eval=r4_base,
-        candidate_eval=EvalSnapshot(
-            snapshot_id="eval-wave6c-run2-balanced-interim",
-            role=ModelRole.STUDENT,
-            baseline_id="exp-r4-dual3-champion",
-            calibration_mode="frozen",
-            vmhwm_mib=0.0,
-            model_size_mib=34.68,
-            latency_p50_ms=None,
-            latency_p95_ms=None,
-            leak_overlaps=0,
-            blind_exam_touched=False,
-            canary_recall_leaks=15,
-            canary_fullspan_misses=8,
-            canary_cascade_leaks=0,
-            canary_clean_fp=1,
-            canary_clean_fast_exit_rate=0.9844,
-            export_proof=ExportProof(
-                method="smoothquant_v7c_l05_l07",
-                model_size_mib=34.68,
-                matmul_int_count=None,
-                excluded_nodes=(
-                    "/base/layers.5/mlp/Wo/MatMul",
-                    "/base/layers.7/mlp/Wo/MatMul",
-                    "/bio/MatMul",
-                    "/risk/Gemm",
-                    "/risk/Gemm_MatMul",
-                ),
-                excluded_nodes_quantized=0,
-                per_channel=True,
-                reduce_range=True,
-                fp32_fold_max_diff=None,
-                val_risk_rmse=0.0710,
-                ort_1_32_parity_ok=True,
-            ),
-            custom_metrics={
-                "gate_passed_ort132": True,
-                "icd10_short_patient": "1/24",
-                "t_star": 2.5,
-                "pending_full_suite_eval": True,
-            },
-        ),
+        baseline_eval=base,
+        candidate_eval=candidate,
         verification=VerificationReport(
-            experiment_id="exp-wave6c-student-v7c-interim",
-            baseline_id="exp-r4-dual3-champion",
+            experiment_id=experiment_id,
+            baseline_id=base.snapshot_id,
             verdict=Verdict.HOLD,
             checkpoint_feasible=True,
             promotion_ready=False,
             primary_cause=FailureRootCause.UNKNOWN,
             contributing_causes=(),
-            failed_gates=(),
-            passed_gates=(
-                "student_r7_feasibility_ort132",
-                "canary_fast_exit_ge_90pct",
-                "export_v7c_l05_l07_ort132_verified",
-            ),
-            missing_metrics=("E2", "E3", "E4_152", "E5", "E6", "E7", "ood_cal", "ood_cal_pairs", "diagonal", "vmhwm_mib"),
-            metric_deltas={
-                "canary_recall_leaks": -38,
-                "canary_fast_exit_rate": 0.0391,
-                "canary_clean_fp": -3,
-            },
+            failed_gates=("public4_clean_fp", "public88_clean_fp", "ood_cal_clean_fp", "diagonal_clean_fp",
+                          "e4_clean_fp", "e5_clean_fp", "e6_clean_fp"),
+            passed_gates=("student_dev", "export_ort132", "e2_zero_leaks", "vmhwm_under_512"),
+            missing_metrics=(),
+            metric_deltas={"canary_dev_r7_v2_leaks": -13, "public4_clean_fp": 25,
+                           "diagonal_clean_fp": 54, "ood_cal_clean_fp": 4},
             summary_ru=(
-                "Промежуточный кандидат run2_w6c_balanced на боевом ORT 1.32.0 прошёл все канареечные пороги "
-                "(15/128 утечек, 98.44% fast-exit, 0 каскадных утечек), но удерживается в HOLD до завершения "
-                "полного прогона E2..E7, ood_cal, Diagonal и фиксации VmHWM"
+                "Ложные срабатывания / false positives выросли на public4 с 25 до 50/519, "
+                "на ood_cal с 90 до 94/580, на Diagonal с 66 до 120/400. "
+                "Доля полностью верных пар / CFR упала с 0.8225 до 0.6975"
             ),
             lessons_ru=(
-                "Сочетание CPU Global-Tail, целевого Zero-CoT и V7c+L05/L07 закрыло и дыру данных, и хвост квантизации",
-                "Незавершённые метрики и неподтверждённые расходы никогда не подставляются догадками",
+                "Оценивали заново очищенные открытые данные. Ранний результат из реестра относится к другому запуску",
+                "После пробной перенастройки порогов ошибок на ood_cal стало 108/580",
             ),
-            return_trigger_ru=(
-                "Перевести в PROMOTE_CANDIDATE сразу после завершения полного прогона E2..E7, ood_cal, ood_cal_pairs, "
-                "Diagonal и замера VmHWM <= 512 MiB без регрессий безопасности и чистых FP"
-            ),
+            return_trigger_ru="Повторить сравнение на одной версии программы без роста ошибок на чистых документах",
             next_action=NextActionKind.KEEP_CHAMPION,
-            next_action_detail_ru=(
-                "Дождаться завершения полного офлайн-стенда трека Wave 6C и прогнать отчёт через factory.py eval."
-            ),
+            next_action_detail_ru="Оставить R4. Результат повторной проверки на 3b8057af приведён в Wave 6C-v2.",
         ),
     )
 
-    raw_records = [exp_1, exp_2, exp_3, exp_4, exp_5, exp_6, exp_7, exp_8, exp_9, exp_10]
-    return [_attach_plain_card(rec) for rec in raw_records]
+
+def _wave6c_guarded() -> ExperimentRecord:
+    experiment_id = "exp-wave6c-v2-guard-a"
+    # Use the R4 timing repeat paired with guard-a, not the first open-only-v2 run.
+    base = _wave6c_r4(
+        "3b8057af", sweep_kib=489732, cascade_kib=492916, p50_ms=17.98, p95_ms=201.45,
+        suites=_wave6c_suites(
+            e2=0, e3=2, e4_152=52, e5_fp=3, e6_fp=4, e7_fp=7,
+            public4=(50, 284), public88=9, ood_cal=(7, 458), ood_cal_pairs=(4, 49),
+            diagonal=(5, 62, 0.8325), canary_dev_r7_v2=(28, 60),
+        ) + (
+            SuiteMetric("lowercase_non_slavic", leaks=49, leaks_total=60),
+            SuiteMetric("native_republic_clean", clean_fp=9, clean_total=10),
+            SuiteMetric("public_medical_codes", clean_fp=0, clean_total=80),
+            SuiteMetric("public_commercial_amounts", clean_fp=61, clean_total=80),
+            SuiteMetric("general_employment", clean_fp=1, clean_total=84),
+        ),
+    )
+    candidate = EvalSnapshot(
+        snapshot_id="eval-wave6c-v2-guard-a-3b8057af",
+        role=ModelRole.STUDENT,
+        baseline_id=base.snapshot_id,
+        vmhwm_mib=503372 / 1024,
+        model_size_mib=34.683,
+        latency_p50_ms=30.95,
+        latency_p95_ms=136.42,
+        canary_recall_leaks=9,
+        canary_fullspan_misses=5,
+        canary_cascade_leaks=0,
+        canary_clean_fp=2,
+        canary_clean_fast_exit_rate=0.9531,
+        fp32_canary_recall_leaks=13,
+        fp32_canary_fullspan_misses=3,
+        fp32_canary_cascade_leaks=0,
+        fp32_canary_clean_fast_exit_rate=0.9766,
+        suites=_wave6c_suites(
+            e2=1, e3=1, e4_152=42, e5_fp=7, e6_fp=7, e7_fp=6,
+            public4=(61, 274), public88=10, ood_cal=(11, 433), ood_cal_pairs=(1, 49),
+            diagonal=(3, 112, 0.7125), canary_dev_r7_v2=(9, 60),
+        ) + (
+            SuiteMetric("lowercase_non_slavic", leaks=25, leaks_total=60),
+            SuiteMetric("native_republic_clean", clean_fp=9, clean_total=10),
+            SuiteMetric("public_medical_codes", clean_fp=33, clean_total=80),
+            SuiteMetric("public_commercial_amounts", clean_fp=76, clean_total=80),
+            SuiteMetric("general_employment", clean_fp=3, clean_total=84),
+        ),
+        export_proof=_wave6c_export(flips=40, risk_rmse=0.13076, fold_diff=1.574e-5),
+        slice_deficits=(
+            SliceDeficit("public_medical_codes", "diagonal", "Открытые медицинские коды", 33, 80, "clean_fp"),
+            SliceDeficit("public_commercial_amounts", "diagonal", "Публичные коммерческие суммы", 76, 80, "clean_fp"),
+            SliceDeficit("lowercase_non_slavic", "lowercase_non_slavic", "Неславянские имена со строчной буквы", 25, 60, "recall_leak"),
+            SliceDeficit("native_republic_clean", "native_republic_clean", "Вывески на языках республик", 9, 10, "clean_fp"),
+        ),
+        custom_metrics={
+            "daemon_commit": "3b8057af",
+            "sweep_vmhwm_kib": 503372,
+            "cascade_vmhwm_kib": 488684,
+            "blind_exam_uses": 0,
+            "t_star": 3.375,
+            "training_with_setup_seconds": 530.43,
+            "export_seconds": 82.10,
+        },
+    )
+    return ExperimentRecord(
+        experiment_id=experiment_id,
+        name_ru="Волна 6C-v2 (Wave 6C-v2). Сравнение guard-a и R4 на 3b8057af",
+        track=ModelTrack.GATE2_152FZ,
+        role=candidate.role,
+        date_utc="2026-12-29T00:00:00Z",
+        verdict=Verdict.HOLD,
+        primary_cause=FailureRootCause.UNKNOWN,
+        contributing_causes=(),
+        artifact_sha256="b7ceb983c1f062759e136e9a8e0e84be2308c35b16dfb92b337b581bea19f1aa",
+        source_report_ref="7843bdc8:tools/gate2_lab/wave6_ml/RESULTS-WAVE6C-V2.md",
+        user_value_ru="Сохранили R4. Новая модель пропустила личные данные на E2 и чаще скрывала открытые коды и суммы",
+        before_summary_ru=(
+            f"Сравнили guard-a с R4 ({_R4_RELEASE}) на одной версии программы 3b8057af. "
+            "Учитель и пороги остались прежними. На E2 у R4 было 0 пропусков из 91"
+        ),
+        after_summary_ru=(
+            "Каскад пропустил меньше примеров на canary_dev_r7_v2 (28 -> 9/128), E3 (2 -> 1/340) "
+            "и ood_cal-pairs (4 -> 1/108). На пробах с неславянскими именами со строчной буквы "
+            "пропуски сократились с 49 до 25/60. На вывесках республик осталось 9/10 ложных срабатываний"
+        ),
+        dataset=DatasetProvenance(
+            name="Открытый кеш open-only-v2 для слоёв L8..L11",
+            sources=("R4", "data7_v2_r3", "Очищенные тройки Wave 6C"),
+            licenses=(),
+            row_count=15464,
+            dedup_summary_ru="Использовали прежнюю проверку открытых данных. Повторной очистки и доступа к экзамену не было",
+            leak_overlaps=0,
+            real_pii_count=0,
+            sha256="4e217ed40c56e229d8cfb08854d2d76f418582c8ab9f21ad118545c2efb9046a",
+        ),
+        training=TrainingRunSpec(
+            backend=ComputeBackend.VINT_CPU,
+            hardware_label="Xeon E5-1650 v4, 4 потока",
+            duration_seconds=475.55,
+            cu_spent=0.0,
+            method_ru="Усилили штраф за ошибки на чистом тексте. Обновили слои L8..L11, выбрали шаг 583",
+            key_params={"run": "guard-a", "epochs": 2, "steps": 1166, "seed": 734, "risk_clean_mult": 1.2},
+        ),
+        distillation=DistillationInfo(
+            used=False,
+            provider="none",
+            mode="reuse_open_only_v2",
+            why_ru="Повторно использовали открытые данные Wave 6C и локального учителя",
+            cost_usd=0.0,
+            reasoning_tokens_saved=0,
+            gain_before_after_ru="Новых платных запросов и запусков в облаке не было",
+        ),
+        baseline_eval=base,
+        candidate_eval=candidate,
+        verification=VerificationReport(
+            experiment_id=experiment_id,
+            baseline_id=base.snapshot_id,
+            verdict=Verdict.HOLD,
+            checkpoint_feasible=True,
+            promotion_ready=False,
+            primary_cause=FailureRootCause.UNKNOWN,
+            contributing_causes=(),
+            failed_gates=("e2_gate1_and_2", "public4_clean_fp", "ood_cal_clean_fp", "diagonal_clean_fp", "diagonal_cfr"),
+            passed_gates=("student_dev", "export_ort132", "vmhwm_under_512", "four_recall_targets"),
+            missing_metrics=("refit_ood_cal_fp",),
+            metric_deltas={
+                "canary_dev_r7_v2_leaks": -19, "e3_leaks": -1, "ood_cal_pairs_leaks": -3,
+                "lowercase_non_slavic_leaks": -24, "e2_leaks": 1, "public4_clean_fp": 11,
+                "ood_cal_clean_fp": 4, "diagonal_clean_fp": 50, "diagonal_cfr": -0.12,
+            },
+            summary_ru=(
+                "Внедрение отклонено (NO-GO). Пропуски на E2 Gate 1+2 выросли с 0 до 1/91. "
+                "Ложные срабатывания / false positives выросли на public4 (50 -> 61/519), "
+                "ood_cal (7 -> 11/580) и Diagonal (62 -> 112/400). "
+                "Доля полностью верных пар / CFR упала с 0.8325 до 0.7125"
+            ),
+            lessons_ru=(
+                "На Diagonal 48/50 новых ошибок пришлись на открытые медицинские коды (0 -> 33/80) "
+                "и публичные коммерческие суммы (61 -> 76/80). Ещё две касались описаний работы",
+                "Пик полной проверки составил 503372 КиБ, каскада 488684 КиБ. Оба ниже 512 МиБ",
+                "Пороги не перенастраивали. Слепой экзамен остался закрытым, использований 0",
+            ),
+            return_trigger_ru="Повторить локальную проверку после устранения пропуска E2 и роста ошибок на чистом тексте",
+            next_action=NextActionKind.GENERATE_ZEROCOT_DATASET,
+            next_action_detail_ru="Собрать независимые контрастные примеры Zero-CoT. Затем проверить нижние слои на этапе Stage 2.",
+        ),
+    )
 
 
 def build_seeded_backlog() -> list[BacklogItem]:
-    """Return 10 prioritized backlog items across all 4 tracks (including 3 archived drops)."""
+    """Keep stable backlog keys when updating already seeded stores."""
     return [
         BacklogItem(
             backlog_id="bl-p0-zerocot-wave6-triplets",
@@ -1633,74 +1862,89 @@ def build_seeded_backlog() -> list[BacklogItem]:
             track=ModelTrack.DATA_DISTILLATION,
             role=ModelRole.SYNTH_PIPELINE,
             status=BacklogStatus.READY,
-            title_ru="Сгенерировать 2000 Zero-CoT троек под измеренные дыры Волны 5",
+            title_ru="Собрать контрастные тройки Zero-CoT для открытых медицинских кодов и коммерческих сумм",
             user_benefit_ru=(
-                "Закрывает пропуски по icd10+{{ref}}, строчным неславянским фамилиям и ложные блокировки регионов"
+                "Поможет сохранить публичные коды и цены. На них пришлось 48/50 новых ошибок guard-a на Diagonal"
             ),
             hypothesis_ru=(
-                "Пакет 2000 принятых 3-сторонних троек (B=8, thinking=disabled, ~$0.21, 0 CoT токенов) "
-                "закроет обе стены Теста 1 и обе нейросетевые стены Теста 2"
+                "Сопоставим записи о человеке с похожими общедоступными текстами. Добавим неславянские имена "
+                "со строчной буквы и чистые вывески на языках республик. Проверим, снизятся ли пропуски и лишние блокировки"
             ),
             recommended_backend=ComputeBackend.VINT_CPU,
             estimated_cu=0.0,
             estimated_usd=0.2074,
             estimated_minutes=15,
             prerequisites_ru=(
-                "Согласовать лимит $0.25 и список целевых страт Волны 6",
-                "Проверить 0 пересечений 5-грамм и 0 реальных ПДн через privacy_guard",
+                "Использовать только новые открытые синтетические примеры без личных данных. Исключить строки диагностики и экзамен",
+                "Проверить отсутствие совпадений до обучения. Не возобновлять оплаченную кампанию Wave 6C",
+                "Оценка для 2000 троек по цене пилота. До платного синтеза согласовать бюджет отдельного запуска",
             ),
             drop_reason_ru=None,
-            return_trigger_ru="Готово к запуску на Шаге 2 после утверждения плана владельцем.",
+            return_trigger_ru="Начать с локальной подготовки. После проверки троек перейти к Stage 2.",
         ),
         BacklogItem(
-            backlog_id="bl-p0-student-globaltail-v7c-wave6",
+            backlog_id="bl-p0-zerocot-wave6-triplets-stage2",
             priority="P0",
             track=ModelTrack.GATE2_152FZ,
             role=ModelRole.STUDENT,
             status=BacklogStatus.QUEUED,
-            title_ru="Дообучить студента CPU Global-Tail (L8..L11) + экспорт SmoothQuant V7c+L05/L07",
-            user_benefit_ru=(
-                "Убирает 3/4 пропусков пациентов и ускоряет чистые запросы без затрат Colab CU"
-            ),
+            title_ru="Проверить слои L0..L7 на Colab GPU (Stage 2, до 180 секунд)",
+            user_benefit_ru="Проверим, можно ли сократить 25/60 пропусков имён и 9/10 ошибочных блокировок вывесок.",
             hypothesis_ru=(
-                "7-минутный CPU Global-Tail на новых Zero-CoT тройках закроет public4 (+27 FP), "
-                "regional_clean (13/36) и icd10+{{ref}} (12/22) при VmHWM <= 475 MiB"
+                "План для одной T4 или L4, до 768 троек и 96 шагов. Если за 90 секунд нет улучшения без новых "
+                "ошибок, остановиться. Завершить обучение за 150 секунд и выключить машину за 180 секунд работы GPU"
             ),
+            recommended_backend=ComputeBackend.COLAB_T4,
+            estimated_cu=0.098,  # T4 at 1.96 CU/hour for 180 seconds of GPU work.
+            estimated_usd=0.0,
+            estimated_minutes=3,
+            prerequisites_ru=(
+                "Проверить контрастные тройки Zero-CoT. Отделить задания для проверки от обучающих",
+                "Передать только разрешённую синтетику и согласованные веса. Оставить кеш и проверочные данные локально",
+                "Проверить квоту и отсутствие незакрытой сессии. Подготовка и передача данных вне лимита времени GPU",
+            ),
+            drop_reason_ru=None,
+            return_trigger_ru="После локальной подготовки и допуска к запуску. План пока не выполняли.",
+        ),
+        BacklogItem(
+            backlog_id="bl-p0-student-globaltail-v7c-wave6",
+            priority="P1",
+            track=ModelTrack.GATE2_152FZ,
+            role=ModelRole.STUDENT,
+            status=BacklogStatus.QUEUED,
+            title_ru="После Stage 2 повторить локальную проверку малой модели и экспорта SmoothQuant V7c",
+            user_benefit_ru="Не менять R4, пока новая версия пропускает личные данные или скрывает больше открытых строк.",
+            hypothesis_ru="Проверить результат без кеша и сравнить каскады на одной версии программы с одинаковыми порогами.",
             recommended_backend=ComputeBackend.VINT_CPU,
             estimated_cu=0.0,
             estimated_usd=0.0,
-            estimated_minutes=10,
+            estimated_minutes=25,
             prerequisites_ru=(
-                "Завершить генерацию 2000 Zero-CoT троек (bl-p0-zerocot-wave6-triplets)",
-                "Проверить экспорт строго против боевого ONNX Runtime 1.32.0",
+                "Получить пригодные веса Stage 2 и проверить экспорт на ONNX Runtime 1.32.0",
+                "Сравнить E2 Gate 1+2, public4, ood_cal, Diagonal и остальные открытые наборы. Не открывать экзамен",
             ),
             drop_reason_ru=None,
-            return_trigger_ru="Запустить сразу после приёмки пакета Zero-CoT троек Волны 6.",
+            return_trigger_ru="Проверять только при успешном завершении Stage 2.",
         ),
         BacklogItem(
             backlog_id="bl-p0-canonview-surgical-guards-rollout",
-            priority="P0",
+            priority="P1",
             track=ModelTrack.GATE2_152FZ,
             role=ModelRole.DUAL_CASCADE,
-            status=BacklogStatus.READY,
-            title_ru="Перенести CanonView P0+P1+P3, B_surgical и типизированные стражи в Gate 2",
-            user_benefit_ru=(
-                "Сразу даёт 79.66% FastSafe и 2.59% FP на ood_cal и 0/1040 утечек многонациональных фамилий"
-            ),
+            status=BacklogStatus.QUEUED,
+            title_ru="Проверить влияние правил Track 6B на общедоступные тексты",
+            user_benefit_ru="Снизить число ложных блокировок открытых публикаций без потери защиты.",
             hypothesis_ru=(
-                "Детерминированный слой нормализации и стражей из Теста 2 проходит все 9 наборов безопасности "
-                "без регрессий и без дообучения нейросети"
+                "При смене программы с a0c0680c на 3b8057af у R4 ошибки public4 выросли с 25 до 50/519, "
+                "а ood_cal снизились с 90 до 7/580. Проверить вклад правил по отдельности"
             ),
             recommended_backend=ComputeBackend.VINT_CPU,
             estimated_cu=0.0,
             estimated_usd=0.0,
             estimated_minutes=20,
-            prerequisites_ru=(
-                "Снять заморозку crates/ в отдельной задаче внедрения",
-                "Повторить полный прогон 9 наборов безопасности после переноса в Rust",
-            ),
+            prerequisites_ru=("Оставить веса R4 и пороги неизменными",),
             drop_reason_ru=None,
-            return_trigger_ru="Готово к переносу в отдельном PR после одобрения владельца.",
+            return_trigger_ru="Сравнить версии программы до следующего решения о внедрении.",
         ),
         BacklogItem(
             backlog_id="bl-p1-teacher-colab-l4-selective-int8",
@@ -1973,73 +2217,50 @@ def seed_store(
     *,
     initial_quota: ColabQuotaSnapshot | None = None,
 ) -> dict[str, int]:
-    """Atomically & idempotently seed all 10 verified experiments, 14 backlog items, and optional quota snapshot."""
+    """Atomically upsert history, backlog and the optional quota snapshot."""
     store.initialize()
     experiments = build_seeded_experiments()
     backlog_items = build_seeded_backlog()
     return store.seed_atomic(experiments, backlog_items, initial_quota=initial_quota)
 
 
-def _sync_ledger_file(
+def _sync_markdown(
     store: FactoryStore,
     repo_root: Path,
     synced_at_utc: str,
+    *,
+    source_name: str,
+    relative_path: str,
 ) -> dict[str, Any]:
-    source_name = "model_experiments_ledger"
-    target = repo_root / "docs" / "engineering" / "knowledge" / "MODEL-EXPERIMENTS-LEDGER.md"
-    resolved = assert_path_allowed_for_read(target, [repo_root])
-    if not resolved.exists():
-        detail = "External ledger file not present in this worktree (read-only check)."
-        store.record_sync_status(source_name, "unavailable", detail, synced_at_utc)
-        return {
-            "source_name": source_name,
-            "status": "unavailable",
-            "detail": detail,
-            "synced_at_utc": synced_at_utc,
-        }
+    """Record the exact byte digest and structural counts, never source text."""
+    resolved = assert_path_allowed_for_read(repo_root / relative_path, [repo_root])
+    summary: dict[str, Any] = {"source_name": source_name, "synced_at_utc": synced_at_utc}
     if not resolved.is_file():
-        detail = "External ledger path exists but is not a regular file."
-        store.record_sync_status(source_name, "unavailable", detail, synced_at_utc)
-        return {
-            "source_name": source_name,
-            "status": "unavailable",
-            "detail": detail,
-            "synced_at_utc": synced_at_utc,
-        }
-    raw_bytes = resolved.read_bytes()
-    digest = hashlib.sha256(raw_bytes).hexdigest()
-    line_count = 0
-    heading_count = 0
-    if len(raw_bytes) <= _MAX_READONLY_SCAN_BYTES:
-        text = raw_bytes.decode("utf-8")
-        assert_clean_text(text, location=source_name)
-        lines = text.splitlines()
-        line_count = len(lines)
-        heading_count = sum(1 for line in lines if line.lstrip().startswith("#"))
-        drop_rows = sum(1 for line in lines if "| `DROP`" in line)
-        keep_rows = sum(1 for line in lines if "| `KEEP`" in line)
-        push_rows = sum(1 for line in lines if "| `PUSH`" in line)
+        status = "unavailable"
+        detail = "Файл отчёта отсутствует или не является обычным файлом."
     else:
-        drop_rows = 0
-        keep_rows = 0
-        push_rows = 0
-    detail = (
-        f"Read-only ledger synced: lines={line_count}, headings={heading_count}, "
-        f"DROP={drop_rows}, KEEP={keep_rows}, PUSH={push_rows}, sha256={digest[:12]}"
-    )
-    store.record_sync_status(source_name, "synced", detail, synced_at_utc)
-    return {
-        "source_name": source_name,
-        "status": "synced",
-        "detail": detail,
-        "synced_at_utc": synced_at_utc,
-        "lines": line_count,
-        "headings": heading_count,
-        "drop_rows": drop_rows,
-        "keep_rows": keep_rows,
-        "push_rows": push_rows,
-        "sha256": digest,
-    }
+        with resolved.open("rb") as stream:
+            raw = stream.read(_MAX_READONLY_SCAN_BYTES + 1)
+        if len(raw) > _MAX_READONLY_SCAN_BYTES:
+            status = "unavailable"
+            detail = "Размер отчёта превышает лимит проверки."
+        else:
+            text = raw.decode("utf-8")
+            assert_clean_text(text, location=source_name)
+            lines = text.splitlines()
+            summary["lines"] = len(lines)
+            summary["headings"] = sum(line.lstrip().startswith("#") for line in lines)
+            if relative_path == _LEDGER:
+                for label in ("DROP", "KEEP", "PUSH"):
+                    summary[f"{label.lower()}_rows"] = sum(f"| `{label}`" in line for line in lines)
+            summary["sha256"] = hashlib.sha256(raw).hexdigest()
+            status = "synced"
+            detail = ", ".join(
+                f"{key}={value}" for key, value in summary.items()
+                if key not in ("source_name", "synced_at_utc")
+            )
+    store.record_sync_status(source_name, status, detail, synced_at_utc)
+    return {**summary, "status": status, "detail": detail}
 
 
 def _sync_wave6_dir(
@@ -2100,11 +2321,16 @@ def sync_external_sources(
     *,
     synced_at_utc: str,
 ) -> dict[str, Any]:
-    """Read-only check of external ledger and .broxy/wave6-ml without modifying them."""
+    """Prefer checked-in reports. Support legacy Wave 6 directories when absent."""
     root = Path(repo_root)
-    ledger_summary = _sync_ledger_file(store, root, synced_at_utc)
-    wave6_summary = _sync_wave6_dir(store, root, synced_at_utc)
-    return {
-        "model_experiments_ledger": ledger_summary,
-        "wave6_ml": wave6_summary,
-    }
+    ledger = _sync_markdown(
+        store, root, synced_at_utc, source_name="model_experiments_ledger", relative_path=_LEDGER,
+    )
+    wave_path = assert_path_allowed_for_read(root / _WAVE6C_REPORT, [root])
+    if wave_path.exists():
+        wave = _sync_markdown(
+            store, root, synced_at_utc, source_name="wave6_ml", relative_path=_WAVE6C_REPORT,
+        )
+    else:
+        wave = _sync_wave6_dir(store, root, synced_at_utc)
+    return {"model_experiments_ledger": ledger, "wave6_ml": wave}
