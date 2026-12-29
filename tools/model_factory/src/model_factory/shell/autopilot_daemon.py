@@ -183,18 +183,21 @@ class AutopilotDaemon:
         return result
 
     def get_snapshot(self, quota: ColabQuotaSnapshot | None, *, has_unconfirmed_release: bool,
-                     backlog_items: Sequence[BacklogItem], now_utc: datetime | None = None) -> dict[str, Any]:
+                     backlog_items: Sequence[BacklogItem], now_utc: datetime | None = None,
+                     live_executor_configured: bool = True) -> dict[str, Any]:
         config, state = self.load_config(), self.load_state()
         decision = evaluate_autopilot_tick(
             config, state, quota, has_unconfirmed_release=has_unconfirmed_release,
             backlog_items=backlog_items, now_utc=now_utc or datetime.now(UTC),
+            live_executor_configured=live_executor_configured,
         )
         if state.last_tick_status is AutopilotStatus.RUNNING:
             decision = replace(decision, status=AutopilotStatus.RUNNING, should_run=False,
                                selected_backlog_id=None, estimated_cu=0.0, estimated_usd=0.0,
                                reason_code="RUNNING", reason_ru=state.last_tick_reason_ru)
         result = {"config": config.to_dict(), "state": state.to_dict(),
-                  "decision": decision.to_dict(), "recent_ticks": self.recent_ticks()}
+                  "decision": decision.to_dict(), "recent_ticks": self.recent_ticks(),
+                  "live_executor_configured": bool(live_executor_configured)}
         assert_clean_payload(result, location="autopilot_snapshot")
         return result
 
@@ -202,6 +205,7 @@ class AutopilotDaemon:
         self, *, store: FactoryStore, quota_probe_fn: Callable[[], ColabQuotaSnapshot],
         cycle_executor_fn: Callable[..., Mapping[str, Any]], force_dry_run: bool = False,
         has_unconfirmed_release_fn: Callable[[], bool] | None = None,
+        live_executor_configured: bool = True,
         now_utc: datetime | None = None,
     ) -> dict[str, Any]:
         """Call executor(backlog_id=..., dry_run=...) at most once, never retry on TypeError.
@@ -223,12 +227,16 @@ class AutopilotDaemon:
             armed = config.mode is not AutopilotMode.DISARMED and not state.circuit_breaker_tripped
             disk_unconfirmed = bool(has_unconfirmed_release_fn()) if (armed and has_unconfirmed_release_fn is not None) else False
             unconfirmed = armed and (bool(store.has_unconfirmed_release()) or disk_unconfirmed)
-            probe = armed and not unconfirmed
+            missing_live_exec = config.mode is AutopilotMode.ARMED_LIVE and not require_bool(
+                live_executor_configured, "live_executor_configured"
+            )
+            probe = armed and not unconfirmed and not missing_live_exec
             quota = quota_probe_fn() if probe else None
             backlog = store.list_backlog() if probe else ()
             now = now_utc or datetime.now(UTC)
             decision = evaluate_autopilot_tick(
                 config, state, quota, has_unconfirmed_release=unconfirmed, backlog_items=backlog, now_utc=now,
+                live_executor_configured=live_executor_configured,
             )
             assert_clean_payload(decision.to_dict(), location="decision")
             if decision.should_run and not decision.effective_dry_run:

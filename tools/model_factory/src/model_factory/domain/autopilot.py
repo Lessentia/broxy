@@ -263,7 +263,7 @@ def compute_rolling_spend(spend_history: Sequence[AutopilotSpendEntry], now_utc:
 def evaluate_autopilot_tick(
     config: AutopilotConfig, state: AutopilotState, quota: ColabQuotaSnapshot | None, *,
     has_unconfirmed_release: bool, backlog_items: Sequence[BacklogItem], now_utc: datetime,
-    max_quota_age_s: int = 1800,
+    max_quota_age_s: int = 1800, live_executor_configured: bool = True,
 ) -> AutopilotTickDecision:
     now = _utc(now_utc)
     window = classify_utc_window(now, config)
@@ -294,6 +294,12 @@ def evaluate_autopilot_tick(
     if require_bool(has_unconfirmed_release, "has_unconfirmed_release"):
         return decision(AutopilotStatus.BLOCKED_UNCONFIRMED_RELEASE,
                         "Освобождение машины Colab не подтверждено (RELEASE_UNCONFIRMED).")
+    if config.mode is AutopilotMode.ARMED_LIVE and not require_bool(live_executor_configured, "live_executor_configured"):
+        return decision(
+            AutopilotStatus.IDLE_NO_TASKS,
+            "Боевой исполнитель цикла не настроен (отсутствует live_recipe.json / LIVE_RECIPE_UNCONFIGURED). Живой запуск заблокирован.",
+            reason_code="LIVE_RECIPE_UNCONFIGURED",
+        )
     if not isinstance(quota, ColabQuotaSnapshot):
         raise ValidationError("A current Colab quota snapshot is required")
     if quota.source == "unavailable":

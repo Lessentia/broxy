@@ -435,7 +435,7 @@ class TestUserUnits(TempCase):
                 capture_output=True, text=True, env=env, timeout=25,
             )
             self.assertEqual(proc.returncode, expected_rc, proc.stderr or proc.stdout)
-            return json.loads(proc.stdout) if proc.returncode == 0 else json.loads(proc.stderr)
+            return json.loads(proc.stdout) if proc.returncode == 0 else json.loads(proc.stderr or proc.stdout)
 
         run_cli("seed")
         st = run_cli("autopilot", "status")
@@ -519,13 +519,46 @@ class TestUserUnits(TempCase):
                 capture_output=True, text=True, env=env, timeout=25,
             )
             self.assertEqual(proc.returncode, expected_rc, proc.stderr or proc.stdout)
-            return json.loads(proc.stdout) if proc.returncode == 0 else json.loads(proc.stderr)
+            return json.loads(proc.stdout) if proc.returncode == 0 else json.loads(proc.stderr or proc.stdout)
 
         run_cli("seed")
-        # Arm live on fresh DB with NO cached quota -> status & snapshot MUST succeed (no ValidationError / HTTP 400)!
+        # Without live_recipe.json, arm --mode live MUST refuse fail-closed (exit 2) and keep DISARMED!
+        run_cli("autopilot", "arm", "--mode", "live", "--owner-approved-steps-1-2", expected_rc=2)
+        st_unconf = run_cli("autopilot", "status")
+        self.assertEqual(st_unconf["config"]["mode"], "DISARMED")
+        self.assertFalse(st_unconf["live_executor_configured"])
+
+        # Even if config.json is pre-populated as ARMED_LIVE without live_recipe.json, tick refuses without incrementing total_live_cycles!
+        ap_daemon = AutopilotDaemon(data_dir / "autopilot", allowed_write_roots=[data_dir])
+        ap_daemon.arm(AutopilotMode.ARMED_LIVE, owner_approved_steps_1_2=True)
+        tick_unconf = run_cli("autopilot", "tick", expected_rc=2)
+        self.assertEqual(tick_unconf["decision"]["reason_code"], "LIVE_RECIPE_UNCONFIGURED")
+        self.assertEqual(tick_unconf["state"]["total_live_cycles"], 0)
+        run_cli("autopilot", "disarm")
+
+        # Configure a valid live_recipe.json pointing to disposable command hooks -> live arm & status work cleanly on fresh DB!
+        hooks_dir = data_dir / "hooks"
+        hooks_dir.mkdir(parents=True, exist_ok=True)
+        dummy_hook = hooks_dir / "noop.py"
+        dummy_hook.write_text("import sys\nsys.exit(0)\n", encoding="utf-8")
+        recipe_path = data_dir / "autopilot" / "live_recipe.json"
+        recipe_path.write_text(
+            json.dumps({
+                "recipe_id": "rec-test",
+                "source_experiment_id": "exp-wave5-test1-globaltail-v7c",
+                "train_mode": "command",
+                "train_command": [sys.executable, "-OB", str(dummy_hook)],
+                "eval_command": [sys.executable, "-OB", str(dummy_hook)],
+                "max_usd_per_cycle": 0.25,
+                "max_cu_per_cycle": 2.0,
+                "wall_budget_s": 300,
+            }),
+            encoding="utf-8",
+        )
         run_cli("autopilot", "arm", "--mode", "live", "--owner-approved-steps-1-2")
         st = run_cli("autopilot", "status")
         self.assertEqual(st["config"]["mode"], "ARMED_LIVE")
+        self.assertTrue(st["live_executor_configured"])
         self.assertEqual(st["decision"]["reason_code"], "QUOTA_UNAVAILABLE")
         self.assertFalse(st["decision"]["should_run"])
         run_cli("snapshot", "--output", str(data_dir / "fresh_armed.html"))
@@ -557,10 +590,176 @@ class TestUserUnits(TempCase):
             self.assertFalse((bad_unit_dir / SERVICE_NAME).exists())
             self.assertFalse((bad_unit_dir / TIMER_NAME).exists())
 
+    def test_real_cli_live_autopilot_tick_positive_control_once_and_no_duplicate(self):
+        factory_script = Path(__file__).resolve().parents[1] / "factory.py"
+        data_dir = self.root / "cli_live_pos"
+        hooks_dir = data_dir / "hooks"
+        hooks_dir.mkdir(parents=True)
+        env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"))
+
+        # Fake colab CLI returning 100.00 CU and 0 active assignments.
+        fake_colab = hooks_dir / "fake_colab.py"
+        fake_colab.write_text(
+            "#!/usr/bin/env python3\n"
+            "import sys\n"
+            "if 'usage' in sys.argv:\n"
+            "    print('Current balance: 100.00 compute units\\nUsage rate: 0.00/hr\\nActive assignments: 0')\n"
+            "elif 'sessions' in sys.argv:\n"
+            "    print('[colab] No active sessions found on server.')\n"
+            "sys.exit(0)\n",
+            encoding="utf-8",
+        )
+        fake_colab.chmod(0o755)
+
+        calls_log = data_dir / "hook_calls.jsonl"
+        synth_hook = hooks_dir / "synth_hook.py"
+        synth_hook.write_text(
+            "import argparse, hashlib, json\n"
+            "from pathlib import Path\n"
+            "p = argparse.ArgumentParser()\n"
+            "p.add_argument('--spec-json'); p.add_argument('--synth-dir'); p.add_argument('--max-usd'); p.add_argument('--out-json')\n"
+            "a = p.parse_args()\n"
+            f"with open({str(calls_log)!r}, 'a', encoding='utf-8') as f: f.write('synth\\n')\n"
+            "row = {'stratum_id': 's1', 'private_text': 'Пациент из корпуса 4 получил код J06.9',\n"
+            "       'clean_text': 'Публичный справочник МКБ-10 J06.9 без ФИО.',\n"
+            "       'counterfactual_text': 'Справочная запись по тарифу и коду J06.9 без ПДн.'}\n"
+            "raw = (json.dumps(row, ensure_ascii=False) + '\\n').encode('utf-8')\n"
+            "out_jsonl = Path(a.synth_dir) / 'triplets.jsonl'\n"
+            "out_jsonl.write_bytes(raw)\n"
+            "Path(a.out_json).write_text(json.dumps({\n"
+            "    'status': 'completed', 'synth_jsonl_path': 'triplets.jsonl', 'accepted_triplets': 1,\n"
+            "    'rejected_triplets': 0, 'calls': 1, 'actual_usd_spent': 0.0012,\n"
+            "    'output_jsonl_sha256': hashlib.sha256(raw).hexdigest(),\n"
+            "}), encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        train_hook = hooks_dir / "train_hook.py"
+        train_hook.write_text(
+            "import argparse, hashlib, json\n"
+            "from pathlib import Path\n"
+            "p = argparse.ArgumentParser()\n"
+            "p.add_argument('--cycle-id'); p.add_argument('--bundle-dir'); p.add_argument('--run-dir')\n"
+            "p.add_argument('--artifacts-dir'); p.add_argument('--out-json')\n"
+            "a = p.parse_args()\n"
+            f"with open({str(calls_log)!r}, 'a', encoding='utf-8') as f: f.write('train\\n')\n"
+            "model_bytes = b'real-onnx-fixture-bytes'\n"
+            "(Path(a.artifacts_dir) / 'model.onnx').write_bytes(model_bytes)\n"
+            "Path(a.out_json).write_text(json.dumps({\n"
+            "    'status': 'completed', 'actual_cu_spent': 0.0, 'train_wall_secs': 4.2,\n"
+            "    'model_sha256': hashlib.sha256(model_bytes).hexdigest(), 'hardware_label': 'vint_cpu',\n"
+            "}), encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        eval_hook = hooks_dir / "eval_hook.py"
+        eval_hook.write_text(
+            "import argparse, hashlib, json\n"
+            "from pathlib import Path\n"
+            "from dataclasses import replace\n"
+            "from model_factory.domain.types import EvalSnapshot, ExportProof, ModelRole, SuiteMetric\n"
+            "p = argparse.ArgumentParser()\n"
+            "p.add_argument('--cycle-id'); p.add_argument('--artifacts-dir'); p.add_argument('--out-json')\n"
+            "a = p.parse_args()\n"
+            f"with open({str(calls_log)!r}, 'a', encoding='utf-8') as f: f.write('eval\\n')\n"
+            "suites = (\n"
+            "    SuiteMetric('e2', leaks=0, leaks_total=91), SuiteMetric('bsl_sql', clean_fp=0, clean_total=37),\n"
+            "    SuiteMetric('e3', leaks=4, leaks_total=340), SuiteMetric('e4_152', leaks=2, leaks_total=160),\n"
+            "    SuiteMetric('e5', leaks=1, leaks_total=60, clean_fp=1, clean_total=59),\n"
+            "    SuiteMetric('e6', leaks=1, leaks_total=60, clean_fp=1, clean_total=58),\n"
+            "    SuiteMetric('e7', leaks=0, leaks_total=78, clean_fp=2, clean_total=78),\n"
+            "    SuiteMetric('public4', clean_fp=3, clean_total=519, fast_exit_rate=0.90),\n"
+            "    SuiteMetric('public88', clean_fp=2, clean_total=88),\n"
+            "    SuiteMetric('diagonal', leaks=3, leaks_total=400, clean_fp=4, clean_total=400),\n"
+            "    SuiteMetric('ood_cal', clean_fp=5, clean_total=580), SuiteMetric('ood_cal_pairs', leaks=1, leaks_total=108),\n"
+            ")\n"
+            "proof = ExportProof(\n"
+            "    method='smoothquant_v7c_l05_l07', model_size_mib=184.5, matmul_int_count=46,\n"
+            "    excluded_nodes=('/risk/Gemm', '/risk/Gemm_MatMul', '/bio/MatMul', '/encoder/layers.5/mlp/Wo/MatMul', '/encoder/layers.7/mlp/Wo/MatMul'),\n"
+            "    excluded_nodes_quantized=0, per_channel=True, reduce_range=True, fp32_fold_max_diff=3.2e-5,\n"
+            "    val_token_flips=14, val_tokens_total=48000, val_risk_rmse=0.0412, ort_1_32_parity_ok=True,\n"
+            ")\n"
+            "base_s = EvalSnapshot(snapshot_id='base-pos', role=ModelRole.STUDENT, vmhwm_mib=418.0, model_size_mib=184.5,\n"
+            "    canary_recall_leaks=20, canary_fullspan_misses=9, canary_cascade_leaks=0, canary_clean_fp=4,\n"
+            "    canary_clean_fast_exit_rate=0.89, refit_ood_cal_fp=6, fp32_canary_recall_leaks=19,\n"
+            "    fp32_canary_fullspan_misses=8, fp32_canary_cascade_leaks=0, fp32_canary_clean_fast_exit_rate=0.90,\n"
+            "    suites=suites, export_proof=proof)\n"
+            "cand_s = replace(base_s, snapshot_id='cand-pos', baseline_id='base-pos')\n"
+            "sha = hashlib.sha256((Path(a.artifacts_dir) / 'model.onnx').read_bytes()).hexdigest()\n"
+            "Path(a.out_json).write_text(json.dumps({\n"
+            "    'experiment_id': f'exp-{a.cycle_id}', 'candidate': cand_s.to_dict(),\n"
+            "    'baseline': base_s.to_dict(), 'artifact_sha256': sha,\n"
+            "}), encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+
+        def run_cli(*cli_args: str, expected_rc: int = 0) -> dict:
+            proc = subprocess.run(
+                [
+                    sys.executable, "-OB", str(factory_script),
+                    "--data-dir", str(data_dir),
+                    "--colab-bin", str(fake_colab),
+                    *cli_args,
+                ],
+                capture_output=True, text=True, env=env, timeout=30,
+            )
+            self.assertEqual(proc.returncode, expected_rc, proc.stderr or proc.stdout)
+            return json.loads(proc.stdout) if proc.returncode == 0 else json.loads(proc.stderr or proc.stdout)
+
+        run_cli("seed")
+        # Seed a single clean P0 STUDENT task on VINT_CPU so the real closed loop completes deterministically.
+        store = FactoryStore(data_dir / "factory.db", allowed_write_roots=[data_dir])
+        store.initialize()
+        p0_student = replace(
+            next(item for item in store.list_backlog() if item.backlog_id == "bl-p0-student-globaltail-v7c-wave6"),
+            backlog_id="bl-00-live-pos-student",
+            priority="P0",
+            status=BacklogStatus.READY,
+            recommended_backend=ComputeBackend.VINT_CPU,
+            estimated_cu=0.0,
+            estimated_usd=0.05,
+        )
+        store.upsert_backlog_item(p0_student)
+
+        (data_dir / "autopilot").mkdir(parents=True, exist_ok=True)
+        (data_dir / "autopilot" / "live_recipe.json").write_text(
+            json.dumps({
+                "recipe_id": "rec-pos-1",
+                "source_experiment_id": "exp-wave5-test1-globaltail-v7c",
+                "train_mode": "command",
+                "synth_command": [sys.executable, "-OB", str(synth_hook)],
+                "train_command": [sys.executable, "-OB", str(train_hook)],
+                "eval_command": [sys.executable, "-OB", str(eval_hook)],
+                "max_usd_per_cycle": 0.25,
+                "max_cu_per_cycle": 2.0,
+                "wall_budget_s": 300,
+                "backend_override": "vint_cpu",
+            }),
+            encoding="utf-8",
+        )
+
+        # Arm live -> first tick executes real ClosedLoopCycleRunner ONCE and records PROMOTE_CANDIDATE!
+        run_cli("autopilot", "arm", "--mode", "live", "--owner-approved-steps-1-2")
+        t1 = run_cli("autopilot", "tick")
+        self.assertEqual(t1["outcome"], "succeeded")
+        self.assertEqual(t1["state"]["total_live_cycles"], 1)
+        self.assertAlmostEqual(t1["usd_spent"], 0.0012, places=6)
+        self.assertEqual(t1["cu_spent"], 0.0)
+        self.assertEqual(calls_log.read_text(encoding="utf-8").splitlines(), ["synth", "train", "eval"])
+        cycles = run_cli("cycle-status")
+        self.assertEqual(cycles["count"], 1)
+        self.assertEqual(cycles["cycles"][0]["state"], "recorded")
+        self.assertEqual(cycles["cycles"][0]["verdict"], "PROMOTE_CANDIDATE")
+
+        # Immediate second tick MUST NOT duplicate execution (blocked by cooldown, counters unchanged).
+        t2 = run_cli("autopilot", "tick")
+        self.assertEqual(t2["outcome"], "skipped")
+        self.assertEqual(t2["status"], "PAUSED_COOLDOWN")
+        self.assertEqual(t2["state"]["total_live_cycles"], 1)
+        self.assertEqual(calls_log.read_text(encoding="utf-8").splitlines(), ["synth", "train", "eval"])
+
     def test_zero_assert_statements_in_all_four_files(self):
         src = Path(__file__).resolve().parents[1] / "src" / "model_factory"
         for path in (src / "domain/autopilot.py", src / "shell/autopilot_daemon.py",
-                     src / "shell/systemd_units.py", Path(__file__)):
+                     src / "shell/systemd_units.py", src / "shell/live_recipe.py", Path(__file__)):
             with self.subTest(path=path.name):
                 tree = ast.parse(path.read_text(), filename=str(path))
                 self.assertFalse(any(isinstance(node, ast.Assert) for node in ast.walk(tree)))

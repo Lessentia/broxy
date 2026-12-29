@@ -1769,10 +1769,12 @@
     renderTicks(recent_ticks);
   }
 
+  let liveExecutorConfigured = true;
+
   function updateLiveButton() {
     const controls = byId("autopilot-controls");
     byId("btn-arm-live").disabled =
-      controls.disabled || !byId("owner-approval").checked;
+      controls.disabled || !liveExecutorConfigured || !byId("owner-approval").checked;
   }
 
   let pilotRequest = 0;
@@ -1789,11 +1791,15 @@
     try {
       const { configured, autopilot } = await apiGet("/api/autopilot");
       if (request !== pilotRequest) return;
+      liveExecutorConfigured = autopilot?.live_executor_configured !== false;
       renderAutopilot(autopilot);
       controls.disabled = !configured || controls.dataset.actions !== "available" || !getCsrfToken();
+      updateLiveButton();
       notice.textContent = controls.disabled
         ? "Только просмотр. Управление автопилотом не подключено."
-        : "Тестовый тик проверяет одну задачу без платного обучения. Тест 24/7 повторяет проверку по расписанию.";
+        : liveExecutorConfigured
+        ? "Тестовый тик проверяет одну задачу без платного обучения. Тест 24/7 повторяет проверку по расписанию."
+        : "Боевой 24/7 (Live) заблокирован до настройки рецепта live_recipe.json (доступны тестовый тик и Dry-Run).";
     } catch {
       if (request !== pilotRequest) return;
       notice.textContent = "Состояние не обновлено. Управление временно недоступно.";

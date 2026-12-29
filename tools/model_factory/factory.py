@@ -60,6 +60,12 @@ from model_factory.shell.cycle_runner import (
     list_cycle_records,
     load_cycle_record,
 )
+from model_factory.shell.live_recipe import (
+    LIVE_RECIPE_FILENAME,
+    AutopilotLiveRecipe,
+    build_live_cycle_executor,
+    load_live_recipe,
+)
 from model_factory.shell.seed_history import seed_store, sync_external_sources
 from model_factory.shell.store import FactoryStore
 from model_factory.shell.systemd_units import (
@@ -381,10 +387,30 @@ def _list_serialized_cycles(data_dir: Path) -> list[dict[str, Any]]:
     return [record.to_dict() for record in list_cycle_records(cycles_dir)]
 
 
+def _resolve_live_recipe(
+    data_dir: Path,
+    repo_root: Path,
+    explicit_path: str | None = None,
+) -> AutopilotLiveRecipe | None:
+    recipe_path = (
+        Path(explicit_path).resolve()
+        if explicit_path
+        else (data_dir / "autopilot" / LIVE_RECIPE_FILENAME)
+    )
+    allowed_roots = [data_dir, FACTORY_DIR, repo_root]
+    if explicit_path:
+        allowed_roots.append(recipe_path.parent)
+    return load_live_recipe(recipe_path, allowed_read_roots=allowed_roots)
+
+
 def _autopilot_snapshot_for_store(
     daemon: AutopilotDaemon,
     store: FactoryStore,
     runner: ColabRunner,
+    *,
+    data_dir: Path,
+    repo_root: Path,
+    live_recipe_path: str | None = None,
 ) -> dict[str, Any]:
     quota = store.get_latest_quota()
     if quota is None:
@@ -395,10 +421,13 @@ def _autopilot_snapshot_for_store(
             active_assignments=0,
             source="unavailable",
         )
+    recipe = _resolve_live_recipe(data_dir, repo_root, live_recipe_path)
+    live_ready = recipe is not None and store.get_experiment(recipe.source_experiment_id) is not None
     return daemon.get_snapshot(
         quota,
         has_unconfirmed_release=bool(store.has_unconfirmed_release() or runner.has_unconfirmed_release()),
         backlog_items=store.list_backlog(),
+        live_executor_configured=live_ready,
     )
 
 
@@ -416,7 +445,9 @@ def _cmd_snapshot(args: argparse.Namespace) -> int:
     html_text = render_static_snapshot_html(
         store,
         cycles=_list_serialized_cycles(data_dir),
-        autopilot_snapshot=_autopilot_snapshot_for_store(daemon, store, runner),
+        autopilot_snapshot=_autopilot_snapshot_for_store(
+            daemon, store, runner, data_dir=data_dir, repo_root=repo_root,
+        ),
     )
     digest = _atomic_write_text_verified(output_path, html_text, [data_dir, output_path.parent])
     print(json.dumps({"snapshot_path": str(output_path), "sha256": digest, "bytes": len(html_text.encode("utf-8"))}, ensure_ascii=False, indent=2))
@@ -597,15 +628,38 @@ def _cmd_autopilot_status(args: argparse.Namespace) -> int:
     if args.probe_colab:
         snap = runner.probe_usage()
         store.record_quota_snapshot(snap)
-    print(json.dumps(_autopilot_snapshot_for_store(daemon, store, runner), ensure_ascii=False, indent=2))
+    print(
+        json.dumps(
+            _autopilot_snapshot_for_store(
+                daemon,
+                store,
+                runner,
+                data_dir=data_dir,
+                repo_root=repo_root,
+                live_recipe_path=getattr(args, "live_recipe_json", None),
+            ),
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
     return 0
 
 
 def _cmd_autopilot_arm(args: argparse.Namespace) -> int:
     repo_root = Path(args.repo_root).resolve()
     data_dir = Path(args.data_dir).resolve()
+    store = _build_store(data_dir)
     daemon = _build_autopilot_daemon(data_dir, repo_root)
     mode = AutopilotMode.ARMED_LIVE if args.mode == "live" else AutopilotMode.ARMED_DRY_RUN
+    if mode is AutopilotMode.ARMED_LIVE:
+        recipe = _resolve_live_recipe(
+            data_dir, repo_root, getattr(args, "live_recipe_json", None),
+        )
+        if recipe is None or store.get_experiment(recipe.source_experiment_id) is None:
+            raise ValidationError(
+                "LIVE_RECIPE_UNCONFIGURED: ARMED_LIVE requires a validated live_recipe.json "
+                "pointing to an existing source_experiment_id"
+            )
     config = daemon.arm(
         mode,
         owner_approved_steps_1_2=bool(args.owner_approved_steps_1_2),
@@ -645,43 +699,62 @@ def _cmd_autopilot_tick(args: argparse.Namespace) -> int:
     store = _build_store(data_dir)
     runner = _build_colab_runner(data_dir=data_dir, repo_root=repo_root, colab_bin=Path(args.colab_bin))
     daemon = _build_autopilot_daemon(data_dir, repo_root)
-
+    recipe = _resolve_live_recipe(
+        data_dir, repo_root, getattr(args, "live_recipe_json", None),
+    )
+    live_ready = recipe is not None and store.get_experiment(recipe.source_experiment_id) is not None
     live_tick = (not bool(args.dry_run)) and (daemon.load_config().mode is AutopilotMode.ARMED_LIVE)
+    probed_cache: dict[str, ColabQuotaSnapshot] = {}
 
     def _probe_quota() -> ColabQuotaSnapshot:
         if args.probe_colab or live_tick:
             snap = runner.probe_usage()
             store.record_quota_snapshot(snap)
+            probed_cache["latest"] = snap
             return snap
         cached = store.get_latest_quota()
         if cached is not None:
+            probed_cache["latest"] = cached
             return cached
-        return ColabQuotaSnapshot(
+        snap = ColabQuotaSnapshot(
             captured_at_utc=_utc_now_iso(),
             balance_cu=0.0,
             usage_rate_cu_hr=0.0,
             active_assignments=0,
             source="unavailable",
         )
+        probed_cache["latest"] = snap
+        return snap
 
-    def _exec_cycle(*, backlog_id: str | None, dry_run: bool) -> dict[str, Any]:
-        if dry_run:
-            return {"status": "dry_run", "backlog_id": backlog_id}
-        return {
-            "outcome": "aborted",
-            "cycle_id": f"autopilot-unconfigured-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}",
-            "cu_spent": 0.0,
-            "usd_spent": 0.0,
-        }
+    if live_ready and recipe is not None:
+        cycle_executor = build_live_cycle_executor(
+            recipe=recipe,
+            store=store,
+            colab_runner=runner,
+            data_dir=data_dir,
+            repo_root=repo_root,
+            quota_provider=lambda: probed_cache.get("latest") or _probe_quota(),
+        )
+    else:
+        def cycle_executor(*, backlog_id: str | None, dry_run: bool) -> dict[str, Any]:
+            if dry_run:
+                return {"status": "dry_run", "backlog_id": backlog_id}
+            raise ValidationError("LIVE_RECIPE_UNCONFIGURED")
 
     result = daemon.run_tick(
         store=store,
         quota_probe_fn=_probe_quota,
-        cycle_executor_fn=_exec_cycle,
+        cycle_executor_fn=cycle_executor,
         force_dry_run=bool(args.dry_run),
         has_unconfirmed_release_fn=runner.has_unconfirmed_release,
+        live_executor_configured=live_ready,
     )
     print(json.dumps(result, ensure_ascii=False, indent=2))
+    decision = result.get("decision") if isinstance(result, dict) else None
+    if isinstance(decision, dict) and decision.get("reason_code") == "LIVE_RECIPE_UNCONFIGURED":
+        return 2
+    if result.get("outcome") in ("failed", "aborted"):
+        return 1
     return 0
 
 
@@ -779,13 +852,18 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         return _list_serialized_cycles(data_dir)
 
     def _autopilot_provider():
-        return _autopilot_snapshot_for_store(daemon, store, runner)
+        return _autopilot_snapshot_for_store(
+            daemon, store, runner, data_dir=data_dir, repo_root=repo_root,
+        )
 
     def _autopilot_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         tick_result = None
         if action == "arm_dry_run":
             daemon.arm(AutopilotMode.ARMED_DRY_RUN)
         elif action == "arm_live":
+            recipe = _resolve_live_recipe(data_dir, repo_root)
+            if recipe is None or store.get_experiment(recipe.source_experiment_id) is None:
+                raise ValidationError("LIVE_RECIPE_UNCONFIGURED")
             daemon.arm(
                 AutopilotMode.ARMED_LIVE,
                 owner_approved_steps_1_2=bool(payload.get("owner_approved_steps_1_2") is True),
@@ -813,6 +891,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
                 cycle_executor_fn=lambda *, backlog_id, dry_run: {"status": "dry_run", "backlog_id": backlog_id},
                 force_dry_run=True,
                 has_unconfirmed_release_fn=runner.has_unconfirmed_release,
+                live_executor_configured=bool(_resolve_live_recipe(data_dir, repo_root) is not None),
             )
         else:
             raise ValidationError(f"Unsupported autopilot action: {action}")
@@ -938,11 +1017,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_as = auto_sub.add_parser("status", help="Show autopilot status, budgets, and recent ticks")
     p_as.add_argument("--probe-colab", action="store_true")
+    p_as.add_argument("--live-recipe-json", default=None)
     p_as.set_defaults(func=_cmd_autopilot_status)
 
     p_aa = auto_sub.add_parser("arm", help="Arm autopilot in dry_run or live mode", allow_abbrev=False)
     p_aa.add_argument("--mode", required=True, choices=["dry_run", "live"])
     p_aa.add_argument("--owner-approved-steps-1-2", action="store_true")
+    p_aa.add_argument("--live-recipe-json", default=None)
     p_aa.add_argument("--day-cu-cap", type=float, default=None)
     p_aa.add_argument("--night-cu-cap", type=float, default=None)
     p_aa.add_argument("--daily-cu-cap", type=float, default=None)
@@ -963,6 +1044,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_at = auto_sub.add_parser("tick", help="Run one bounded overlap-safe autopilot tick", allow_abbrev=False)
     p_at.add_argument("--dry-run", action="store_true")
     p_at.add_argument("--probe-colab", action="store_true")
+    p_at.add_argument("--live-recipe-json", default=None)
     p_at.set_defaults(func=_cmd_autopilot_tick)
 
     p_ai = auto_sub.add_parser("install-timer", help="Write hardened systemd user service/timer (opt-in, not auto-enabled)", allow_abbrev=False)
