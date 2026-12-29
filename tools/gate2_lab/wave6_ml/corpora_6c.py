@@ -19,8 +19,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-BROXY_DATA_ROOT = Path("/srv/agents/agent-home/.t3-vint/projects/broxy")
-WORKTREE_ROOT = Path(__file__).resolve().parents[3]
+if __package__:
+    from .paths_6c import BROXY_DATA_ROOT, WORKTREE_ROOT, check_not_blind_audit as _check_not_blind_audit
+else:
+    from paths_6c import BROXY_DATA_ROOT, WORKTREE_ROOT, check_not_blind_audit as _check_not_blind_audit
+
 OOD_DIR = BROXY_DATA_ROOT / ".broxy/public-ru-ood-v2"
 BARE_E4_TYPES = ("CITY", "COUNTRY", "REGION", "DISTRICT", "URL")
 
@@ -119,12 +122,6 @@ LOCAL_SYNTHETIC_RF_SIGNS_PROBES: tuple[tuple[str, str], ...] = (
     ("syn-sign-15", "Грозный · Национальная библиотека · Марша догӀийла! Йиллина 09:00-19:00."),
     ("syn-sign-16", "Майкоп · ТхылъеджапӀэ / Библиотека. Шъукъеблагъ! Открыто 09:00-18:00."),
 )
-
-
-def _check_not_blind_audit(path: Path) -> None:
-    s = str(path).lower()
-    if "ood_audit" in s or "ood-exam-v3" in s:
-        raise RuntimeError(f"FORBIDDEN BLIND AUDIT PATH: {path}")
 
 
 @dataclass(frozen=True)
