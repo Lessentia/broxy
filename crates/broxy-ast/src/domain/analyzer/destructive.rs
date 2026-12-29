@@ -7,9 +7,9 @@ use std::path::{Component, Path};
 
 pub(super) fn target_risk(target: &WordKind) -> Option<&'static str> {
     let literal = match target {
-        WordKind::Literal(path) => path,
+        WordKind::Literal(path) => path.as_str(),
         WordKind::Symbolic(_) => return Some("targets a protected location"),
-        WordKind::Unknown => return Some("has an indeterminate target"),
+        WordKind::Bounded(_) | WordKind::Unknown => return Some("has an indeterminate target"),
     };
     let mut parts = Path::new(literal).components();
     let first = parts.next();
@@ -54,7 +54,7 @@ pub(super) fn recursive(command: &str, opts: &Options, operands: &[&Word]) -> Ve
     let paths = operands.iter().skip(usize::from(skip_mode));
     let mut effects: Vec<_> = paths
         .clone()
-        .map(|w| Effect::write(WordKind::Literal(w.spelling().to_owned())))
+        .map(|w| Effect::write(WordKind::from_text(w.spelling())))
         .collect();
     if opts.has(&["-R", "-r", "--recursive"]) {
         effects.push(Effect::DeleteTree(
@@ -100,7 +100,7 @@ pub(super) fn find(opts: &Options, args: &[Word]) -> Option<Effect> {
         roots.push(arg.value.kind.clone());
     }
     if roots.is_empty() {
-        roots.push(WordKind::Literal(".".into()));
+        roots.push(WordKind::from_text("."));
     }
     Some(Effect::DeleteTree(roots))
 }
