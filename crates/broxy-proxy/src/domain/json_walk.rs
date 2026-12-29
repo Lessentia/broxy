@@ -131,7 +131,9 @@ where
     let Ok(mut value) = serde_json::from_slice::<JsonNode>(body) else {
         return Ok(body.to_vec());
     };
-    restore(&mut value, &mut Vec::new(), transform)?;
+    if !restore(&mut value, &mut Vec::new(), transform)? {
+        return Ok(body.to_vec());
+    }
     super::guard_json::rewrite(body, &value)
 }
 
@@ -140,27 +142,34 @@ fn restore<'a>(
     value: &'a mut JsonNode,
     path: &mut Vec<Option<&'a str>>,
     transform: &mut impl FnMut(&str) -> Result<String, ProxyError>,
-) -> Result<(), ProxyError> {
+) -> Result<bool, ProxyError> {
+    let mut changed = false;
     match value {
         JsonNode::Array(items) => {
             path.push(None);
             for item in items {
-                restore(item, path, transform)?;
+                changed |= restore(item, path, transform)?;
             }
             path.pop();
         }
         JsonNode::Object(map) => {
             for (key, v) in map {
                 path.push(Some(key));
-                restore(v, path, transform)?;
+                changed |= restore(v, path, transform)?;
                 path.pop();
             }
         }
         JsonNode::String(s) if s.is_empty() || is_exempt_protocol_field(path, s) => {}
-        JsonNode::String(s) => *s = transform(s)?,
+        JsonNode::String(s) => {
+            let next = transform(s)?;
+            if next != *s {
+                *s = next;
+                changed = true;
+            }
+        }
         JsonNode::Number(_) | JsonNode::Null | JsonNode::Bool(_) => {}
     }
-    Ok(())
+    Ok(changed)
 }
 
 pub(crate) fn is_sensitive_field(key: &str) -> bool {

@@ -1,13 +1,17 @@
 //! A workspace owns one local RAM actor. Clients hold shared directory locks until
 //! completion. Binding and idle shutdown both require an exclusive directory lock.
-use super::{Outcome, effective_uid, runner};
+use super::{
+    Outcome, effective_uid,
+    endpoint::{CachedCaps, SocketId},
+    runner,
+};
 use broxy_proxy::{IpcServer, shell::ipc_server::probe};
 use std::{
     env,
     fs::{self, File, TryLockError},
     io,
     os::unix::{
-        fs::{FileTypeExt, MetadataExt, OpenOptionsExt},
+        fs::{MetadataExt, OpenOptionsExt},
         process::CommandExt,
     },
     path::{Path, PathBuf},
@@ -107,47 +111,45 @@ impl Workspace {
         Ok(dir)
     }
 
-    fn ready(&self) -> Outcome<bool> {
+    /// Lease acquisition and later capability checks require the same private socket.
+    pub(super) fn ready(&self) -> Outcome<Option<CachedCaps>> {
         let socket = self.socket();
-        match fs::symlink_metadata(&socket) {
-            Ok(m)
-                if m.file_type().is_socket()
-                    && m.uid() == self.uid
-                    && m.mode() & 0o777 == 0o600 => {}
-            Ok(_) => return Err("expected a private session socket".into()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
-            Err(e) => return Err(e.into()),
-        }
-        let Some(caps) = probe(&socket)? else {
-            return Ok(false);
+        let Some(socket_id) = SocketId::private(&socket, self.uid)? else {
+            return Ok(None);
         };
+        let Some(caps) = probe(&socket)? else {
+            return Ok(None);
+        };
+        if SocketId::private(&socket, self.uid)?.as_ref() != Some(&socket_id) {
+            return Ok(None);
+        }
         if caps.protocol_version != runner::PROTOCOL || !caps.supports_reports() {
             return Err("incompatible workspace session".into());
         }
-        Ok(true)
+        Ok(Some(CachedCaps::new(socket_id, caps)))
     }
 
     /// Inspection never creates a directory or starts a replacement.
-    pub(super) fn lease(&self, access: Access) -> Outcome<Option<File>> {
+    pub(super) fn lease(&self, access: Access) -> Outcome<Option<(File, CachedCaps)>> {
         let config = match access {
             Access::Read => {
                 if !self.dir.try_exists()? {
                     return Ok(None);
                 }
                 let dir = self.directory()?;
-                wait_for(|| dir.try_lock_shared(), || Ok(true))?;
-                return Ok(self.ready()?.then_some(dir));
+                wait_for(|| dir.try_lock_shared(), || Ok(Some(())))?;
+                return Ok(self.ready()?.map(|caps| (dir, caps)));
             }
             Access::Scan => None,
             Access::Run(path) => path,
         };
         let dir = self.directory()?;
         let mut child: Option<Child> = None;
-        wait_for(
+        let caps = wait_for(
             || dir.try_lock_shared(),
             || {
-                if self.ready()? {
-                    return Ok(true);
+                if let Some(ready) = self.ready()? {
+                    return Ok(Some(ready));
                 }
                 dir.unlock()?;
                 if let Some(process) = &mut child {
@@ -157,10 +159,10 @@ impl Workspace {
                 } else {
                     child = Some(start(config.as_deref())?);
                 }
-                Ok(false)
+                Ok(None)
             },
         )?;
-        Ok(Some(dir))
+        Ok(Some((dir, caps)))
     }
 
     pub(super) fn serve(config: Option<&Path>) -> Outcome {
@@ -170,8 +172,8 @@ impl Workspace {
         let cfg = runner::load_config(config, Some(crate::domain::config::Profile::Strict))?;
         let idle = cfg.vault.ttl_seconds.min(1800) * 1000;
         let dir = workspace.directory()?;
-        wait_for(|| dir.try_lock(), || Ok(true))?;
-        if workspace.ready()? {
+        wait_for(|| dir.try_lock(), || Ok(Some(())))?;
+        if workspace.ready()?.is_some() {
             return Ok(());
         }
         let daemon = runner::session_daemon(&cfg)?;
@@ -201,15 +203,19 @@ impl Workspace {
 
 /// A failed readiness check releases the lease before retrying. Lock contention
 /// and helper startup share a single deadline.
-fn wait_for(
+fn wait_for<T>(
     mut lock: impl FnMut() -> Result<(), TryLockError>,
-    mut ready: impl FnMut() -> Outcome<bool>,
-) -> Outcome {
+    mut ready: impl FnMut() -> Outcome<Option<T>>,
+) -> Outcome<T> {
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
         match lock() {
-            Ok(()) if ready()? => return Ok(()),
-            Ok(()) | Err(TryLockError::WouldBlock) => (),
+            Ok(()) => {
+                if let Some(value) = ready()? {
+                    return Ok(value);
+                }
+            }
+            Err(TryLockError::WouldBlock) => (),
             Err(TryLockError::Error(e)) => return Err(e.into()),
         }
         if Instant::now() >= deadline {
@@ -288,18 +294,5 @@ fn start(config: Option<&Path>) -> Outcome<Child> {
         .spawn()?)
 }
 
-#[test]
-fn session_drops_call_metadata() {
-    let mut child = Command::new("broxy");
-    child
-        .env("BROXY_FEEDBACK", "1")
-        .env("BROXY_EFFICIENCY", "1")
-        .env("BROXY_EFFICIENCY_ACTION", "check")
-        .env("BROXY_EFFICIENCY_PURPOSE", "verify")
-        .env("BROXY_EFFICIENCY_REASON", "planned")
-        .env("BROXY_EFFICIENCY_SWITCH", "to_raw");
-    session_environment(&mut child);
-    assert!(child.get_envs().all(|(name, _)| {
-        name != "BROXY_FEEDBACK" && !name.as_encoded_bytes().starts_with(b"BROXY_EFFICIENCY")
-    }));
-}
+#[cfg(test)]
+mod tests;

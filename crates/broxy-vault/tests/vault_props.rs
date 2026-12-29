@@ -321,3 +321,6 @@ fn byte_budget_counts_unique_live_values_only() {
     assert_eq!(vault.burn(), 1);
     assert_eq!(vault.retained_bytes(), 0);
 }
+
+#[path = "vault_props/expiry_and_mlock.rs"]
+mod expiry_and_mlock;

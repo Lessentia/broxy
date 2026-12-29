@@ -13,7 +13,9 @@ use broxy_vault::{RefHandle, RefKind, VaultError};
 
 use super::error::ProxyError;
 use super::json_node::{JsonNode, JsonObject};
+use super::stream_tools::FilterOutcome;
 mod slots;
+use slots::{TransformOutcome, update_choice_meta, validate_content_block_event_header};
 const MAX_SSE_EVENT_BYTES: usize = 256 * 1024;
 const MAX_SSE_SLOTS: usize = 64;
 const MAX_ENVELOPE_SCALAR_BYTES: usize = 128;
@@ -32,18 +34,6 @@ enum SlotKind {
     OpenAiChoice(u64),
     AnthropicBlock(u64),
     PlainData,
-}
-
-/// Copy only bounded scalar metadata used to reconstruct delayed text and calls.
-fn update_choice_meta(meta: &mut JsonObject, event: &JsonNode) {
-    for key in ["id", "object", "model", "system_fingerprint"] {
-        if let Some(text) = bounded_scalar_str(event.get(key)) {
-            meta.insert(key.into(), text.into());
-        }
-    }
-    if let Some(created) = event.get("created").and_then(JsonNode::as_u64) {
-        meta.insert("created".into(), created.into());
-    }
 }
 
 enum SlotState {
@@ -239,40 +229,45 @@ impl SseStreamProcessor {
             if json_val.get("choices").is_some() {
                 update_choice_meta(&mut self.openai_meta, &json_val);
             }
+            let mut tools_changed = false;
             if matches!(self.mode, SseMode::Rehydrate(_))
                 && let Some(tools) = &mut self.tools
             {
-                for line in &meta_lines {
-                    if let Some(label) = line.strip_prefix("event:") {
-                        let label = label.trim();
-                        if label.starts_with("content_block_")
-                            && json_val.get("type").and_then(JsonNode::as_str) != Some(label)
-                        {
-                            return Err(super::tool_guard::malformed());
-                        }
-                    }
-                }
+                validate_content_block_event_header(&meta_lines, &json_val)?;
                 let mut replay = Vec::new();
-                let consumed =
+                let outcome =
                     tools.filter(&mut json_val, &joined_data, &self.openai_meta, &mut replay)?;
                 out.extend(replay);
-                if consumed {
-                    return Ok(());
+                match outcome {
+                    FilterOutcome::Consumed => return Ok(()),
+                    FilterOutcome::Unchanged => {}
+                    FilterOutcome::Modified => tools_changed = true,
                 }
             }
-            let emit =
+            let outcome =
                 self.transform_json_event(&mut json_val, (engine, policy), (store, resolve))?;
+            let (emit, text_changed) = match outcome {
+                TransformOutcome::Emit { changed } => (true, changed),
+                TransformOutcome::Hold { changed } => (false, changed),
+            };
             if emit || !meta_lines.is_empty() {
-                let data = if self.tools.is_none() {
-                    super::guard_json::rewrite(joined_data.as_bytes(), &json_val)?
+                if !tools_changed && !text_changed {
+                    write_event_frame(&meta_lines, Some(&joined_data), out);
                 } else {
-                    serde_json::to_vec(&json_val).map_err(|_| super::tool_guard::malformed())?
-                };
-                write_event_frame(
-                    &meta_lines,
-                    Some(std::str::from_utf8(&data).map_err(|_| super::tool_guard::malformed())?),
-                    out,
-                );
+                    let data = if self.tools.is_none() {
+                        super::guard_json::rewrite(joined_data.as_bytes(), &json_val)?
+                    } else {
+                        serde_json::to_vec(&json_val).map_err(|_| super::tool_guard::malformed())?
+                    };
+                    write_event_frame(
+                        &meta_lines,
+                        Some(
+                            std::str::from_utf8(&data)
+                                .map_err(|_| super::tool_guard::malformed())?,
+                        ),
+                        out,
+                    );
+                }
             }
             return Ok(());
         }
@@ -292,20 +287,6 @@ impl SseStreamProcessor {
         }
         Ok(())
     }
-}
-
-fn bounded_scalar_str(val: Option<&JsonNode>) -> Option<String> {
-    let s = val?.as_str()?;
-    s.get(..s.floor_char_boundary(MAX_ENVELOPE_SCALAR_BYTES))
-        .map(str::to_owned)
-}
-
-fn choice_has_metadata(choice: &JsonNode) -> bool {
-    choice.get("finish_reason").is_some_and(|v| !v.is_null())
-        || choice
-            .get("delta")
-            .and_then(JsonNode::as_object)
-            .is_some_and(|delta| delta.keys().any(|k| k != "content"))
 }
 
 pub(super) fn write_provider_event(label: Option<&str>, payload: &str, out: &mut Vec<u8>) {

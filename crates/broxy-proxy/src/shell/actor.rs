@@ -7,7 +7,7 @@
 //! - Single-owner log storage with unified TTL + byte budget and single ANSI strip (Simplification #2).
 //! - Single fallible `burn_and_reseed` transition (Simplification #4).
 
-use std::collections::{HashMap, hash_map::Entry};
+use std::collections::{BTreeSet, HashMap, hash_map::Entry};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{
     Arc,
@@ -36,6 +36,8 @@ use crate::shell::ru_guard::RuGuardClient;
 
 mod capture;
 mod checks;
+mod deadlines;
+use deadlines::Sessions;
 mod replies;
 mod risk;
 use replies::{
@@ -307,7 +309,8 @@ impl Drop for SessionDaemon {
 
 struct ActorState {
     idle_until: u64,
-    log_budget: sessions::LogBudget,
+    log_deadlines: BTreeSet<(u64, u32)>,
+    log_budget: deadlines::LogBudget,
     vault: Vault,
     logs: LogStore,
     captures: capture::CaptureMap,
@@ -319,28 +322,13 @@ struct ActorState {
     digest_cfg: DigestConfig,
 }
 
-/// One actor owns all namespaces. The scanner tables are immutable and shared.
-struct Sessions {
-    last_namespace: u32,
-    states: HashMap<SessionScope, ActorState>,
-    risk: crate::domain::session_risk::SessionRiskTable,
-    check_tokens: HashMap<CheckToken, sessions::IssuedCheckToken>,
-    attached_ru: Vec<ru_bridge::AttachedRuGuard>,
-    settings: SessionSettings,
-}
-
-struct SessionSettings {
-    vault_cfg: VaultConfig,
-    log_cfg: LogStoreConfig,
-    policy: ScanPolicy,
-    spin_cfg: AntiSpinConfig,
-    engine: Arc<ScannerEngine>,
-}
-
 const MAX_SCOPED_SESSIONS: usize = 256;
 
 #[cfg(test)]
 mod capture_tests;
+
+#[cfg(test)]
+mod sweep_tests;
 
 #[cfg(test)]
 mod tests;

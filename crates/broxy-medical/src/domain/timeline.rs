@@ -5,6 +5,10 @@ use std::fmt;
 
 use super::error::MedicalError;
 
+mod parse;
+pub(crate) use parse::{iso_time_tail, parse_hl7_ts_strict};
+pub use parse::{parse_any_date, parse_iso_date, parse_ru_date};
+
 /// Validated Gregorian calendar date (proleptic, private fields enforce calendar invariants).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ClinicalDate {
@@ -266,9 +270,6 @@ impl fmt::Debug for TimelineAnchor {
         f.write_str("TimelineAnchor([REDACTED])")
     }
 }
-
-mod parse;
-pub use parse::{parse_any_date, parse_iso_date, parse_ru_date};
 
 const fn is_leap_year(year: i32) -> bool {
     (year % 4 == 0 && year % 100 != 0) || year % 400 == 0

@@ -1,13 +1,65 @@
 use super::*;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TransformOutcome {
+    Emit { changed: bool },
+    Hold { changed: bool },
+}
+
+/// Copy only bounded scalar metadata used to reconstruct delayed text and calls.
+pub(super) fn update_choice_meta(meta: &mut JsonObject, event: &JsonNode) {
+    for key in ["id", "object", "model", "system_fingerprint"] {
+        if let Some(text) = bounded_scalar_str(event.get(key))
+            && meta.get(key).and_then(JsonNode::as_str) != Some(text)
+        {
+            meta.insert(key.into(), text.into());
+        }
+    }
+    if let Some(created) = event.get("created").and_then(JsonNode::as_u64)
+        && meta.get("created").and_then(JsonNode::as_u64) != Some(created)
+    {
+        meta.insert("created".into(), created.into());
+    }
+}
+
+pub(super) fn validate_content_block_event_header(
+    meta_lines: &[String],
+    event: &JsonNode,
+) -> Result<(), ProxyError> {
+    for line in meta_lines {
+        if let Some(label) = line.strip_prefix("event:") {
+            let label = label.trim();
+            if label.starts_with("content_block_")
+                && event.get("type").and_then(JsonNode::as_str) != Some(label)
+            {
+                return Err(super::super::tool_guard::malformed());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn bounded_scalar_str(val: Option<&JsonNode>) -> Option<&str> {
+    let s = val?.as_str()?;
+    s.get(..s.floor_char_boundary(MAX_ENVELOPE_SCALAR_BYTES))
+}
+
+fn choice_has_metadata(choice: &JsonNode) -> bool {
+    choice.get("finish_reason").is_some_and(|v| !v.is_null())
+        || choice
+            .get("delta")
+            .and_then(JsonNode::as_object)
+            .is_some_and(|delta| delta.keys().any(|k| k != "content"))
+}
+
 impl SseStreamProcessor {
-    /// Return whether the frame has text or metadata ready for downstream.
+    /// Return whether the frame has text or metadata ready for downstream and whether it changed.
     pub(super) fn transform_json_event<S, R>(
         &mut self,
         event: &mut JsonNode,
         scan_ctx: (&ScannerEngine, &ScanPolicy),
         callbacks: (&mut S, &mut R),
-    ) -> Result<bool, ProxyError>
+    ) -> Result<TransformOutcome, ProxyError>
     where
         S: FnMut(RefKind, &[u8]) -> Result<RefHandle, VaultError>,
         R: FnMut(&RefHandle) -> Result<Vec<u8>, VaultError>,
@@ -15,6 +67,7 @@ impl SseStreamProcessor {
         let (store, resolve) = callbacks;
         let mut delayed = false;
         let mut ready = event.get("usage").is_some();
+        let mut changed = false;
         if let Some(choices) = event.get_mut("choices").and_then(JsonNode::as_array_mut) {
             for (pos, choice) in choices.iter_mut().enumerate() {
                 ready |= choice_has_metadata(choice);
@@ -27,12 +80,16 @@ impl SseStreamProcessor {
                         ready = true;
                         continue;
                     }
-                    *text = self.push_slot_text(
+                    let next = self.push_slot_text(
                         SlotKind::OpenAiChoice(index),
                         text,
                         scan_ctx,
                         (store, resolve),
                     )?;
+                    if next != *text {
+                        *text = next;
+                        changed = true;
+                    }
                     delayed |= text.is_empty();
                     ready |= !text.is_empty();
                 }
@@ -41,26 +98,38 @@ impl SseStreamProcessor {
             .pointer("/delta/text")
             .is_some_and(JsonNode::is_string)
         {
-            if let Some(t) = bounded_scalar_str(event.get("type")) {
-                self.anthropic_type = Some(t);
+            if let Some(t) = bounded_scalar_str(event.get("type"))
+                && self.anthropic_type.as_deref() != Some(t)
+            {
+                self.anthropic_type = Some(t.to_owned());
             }
-            if let Some(t) = bounded_scalar_str(event.pointer("/delta/type")) {
-                self.anthropic_delta_type = Some(t);
+            if let Some(t) = bounded_scalar_str(event.pointer("/delta/type"))
+                && self.anthropic_delta_type.as_deref() != Some(t)
+            {
+                self.anthropic_delta_type = Some(t.to_owned());
             }
             let index = event.get("index").and_then(JsonNode::as_u64).unwrap_or(0);
             if let Some(JsonNode::String(text)) = event.pointer_mut("/delta/text")
                 && !text.is_empty()
             {
-                *text = self.push_slot_text(
+                let next = self.push_slot_text(
                     SlotKind::AnthropicBlock(index),
                     text,
                     scan_ctx,
                     (store, resolve),
                 )?;
+                if next != *text {
+                    *text = next;
+                    changed = true;
+                }
                 delayed = text.is_empty();
             }
         }
-        Ok(ready || !delayed)
+        if ready || !delayed {
+            Ok(TransformOutcome::Emit { changed })
+        } else {
+            Ok(TransformOutcome::Hold { changed })
+        }
     }
 
     pub(super) fn push_slot_text<S, R>(
