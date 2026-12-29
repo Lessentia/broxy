@@ -15,6 +15,12 @@ use broxy_scanner::{RehydratePolicy, ScanPolicy, ScannerEngine};
 use broxy_vault::{RefKind, SessionSalt, Vault, VaultConfig};
 use proptest::prelude::*;
 
+#[path = "proxy_e2e/fixture.rs"]
+mod fixture;
+use fixture::{
+    TestResult, exposes_marker, head, known_ref, read_fixture_request, without_fixture_host,
+};
+
 #[test]
 fn end_to_end_http_json_proxy_defeats_unicode_escape_credential_fields_and_scrubs_headers() {
     let daemon = SessionDaemon::spawn(
@@ -30,16 +36,11 @@ fn end_to_end_http_json_proxy_defeats_unicode_escape_credential_fields_and_scrub
 
     let upstream_thread = thread::spawn(move || {
         let (mut sock, _) = upstream_listener.accept().expect("accept");
-        let mut buf = [0u8; 16384];
-        let n = sock.read(&mut buf).expect("read req");
-        let raw_req = String::from_utf8_lossy(&buf[..n]).into_owned();
-        let _ = captured_tx.send(raw_req.clone());
-
-        let body_start = raw_req
-            .find("\r\n\r\n")
-            .map(|i| i + 4)
-            .unwrap_or(raw_req.len());
-        let body = &raw_req[body_start..];
+        sock.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .expect("read timeout");
+        let (header, bytes) = read_fixture_request(&mut sock).expect("read full request");
+        let body = String::from_utf8(bytes).expect("UTF-8 body");
+        let _ = captured_tx.send(format!("{header}{body}"));
         let resp = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
@@ -96,6 +97,9 @@ fn end_to_end_http_json_proxy_defeats_unicode_escape_credential_fields_and_scrub
     let upstream_seen = captured_rx.recv().expect("captured");
     upstream_thread.join().expect("upstream join");
 
+    let checked = without_fixture_host(&upstream_seen, upstream_addr).expect("upstream Host");
+    let client = daemon.client();
+    let live_in_session = |h: &broxy_vault::RefHandle| known_ref(&client, h);
     for forbidden in [
         key1,
         "EscapedBypassKey9876543210XYZ",
@@ -121,10 +125,11 @@ fn end_to_end_http_json_proxy_defeats_unicode_escape_credential_fields_and_scrub
         "SecretHostMac",
     ] {
         assert!(
-            !upstream_seen.contains(forbidden),
-            "UPSTREAM LEAKED `{forbidden}` in:\n{upstream_seen}"
+            !exposes_marker(&checked, forbidden, live_in_session),
+            "forbidden value outside a live reference"
         );
     }
+    fixture::assert_vaulted_fields(&daemon, &body, &upstream_seen);
     assert!(upstream_seen.contains("Bearer synthetic-transport-key"));
     assert!(upstream_seen.contains("\"max_tokens\":512"));
     // Exact live tainted handle passes through unchanged, while whitespace-padded handle is vaulted
@@ -756,9 +761,8 @@ mod connect_tls {
     use rustls::{ClientConfig, ClientConnection, RootCertStore, ServerConnection, StreamOwned};
     use rustls_pki_types::ServerName;
     use serde_json::json;
-    use std::{error::Error, net::SocketAddr, sync::Arc, time::Duration};
+    use std::{net::SocketAddr, sync::Arc, time::Duration};
 
-    type TestResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
     const CLEAN: &str = "clean-fingerprint-test-value";
     const SECRET: &str = "locally-generated-password-value";
 
@@ -770,15 +774,6 @@ mod connect_tls {
                 .with_root_certificates(roots)
                 .with_no_client_auth(),
         ))
-    }
-    fn head(stream: &mut impl Read) -> TestResult<String> {
-        let mut buf = Vec::new();
-        while !buf.ends_with(b"\r\n\r\n") && buf.len() < 65536 {
-            let mut byte = [0];
-            stream.read_exact(&mut byte)?;
-            buf.push(byte[0]);
-        }
-        Ok(String::from_utf8(buf)?)
     }
     fn simulated_response(sse: bool, clean: &str) -> String {
         let safe = json!({"index":0,"id":"call0","type":"function","function":{"name":"bash","arguments":"{\"command\":\"pwd\"}"}});
@@ -799,14 +794,7 @@ mod connect_tls {
         let (tcp, _) = listener.accept()?;
         tcp.set_read_timeout(Some(Duration::from_secs(5)))?;
         let mut stream = StreamOwned::new(ServerConnection::new(config)?, tcp);
-        let header = head(&mut stream)?;
-        let len = header
-            .lines()
-            .find_map(|l| l.strip_prefix("Content-Length: "))
-            .ok_or("no length")?
-            .parse()?;
-        let mut buf = vec![0; len];
-        stream.read_exact(&mut buf)?;
+        let (header, buf) = read_fixture_request(&mut stream)?;
         let content = simulated_response(sse, &clean);
         let media = if sse {
             "text/event-stream"
