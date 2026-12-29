@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="factory-csrf" content="">
-  <title>Фабрика моделей Broxy — Локальный пульт владельца</title>
+  <title>Фабрика моделей Broxy · Локальный пульт владельца</title>
   <link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
@@ -38,6 +38,12 @@
       </button>
       <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="colab">
         4. Colab, Бюджет и Защита
+      </button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="cycles" aria-controls="panel-cycles">
+        5. Замкнутый цикл
+      </button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="autopilot" aria-controls="panel-autopilot">
+        6. Автопилот 24/7
       </button>
     </nav>
 
@@ -208,6 +214,63 @@
             </div>
           </div>
           <div id="security-checklist" class="checklist-grid"></div>
+        </article>
+      </section>
+      <section class="tab-panel" id="panel-cycles" role="tabpanel" aria-labelledby="cycles-heading">
+        <div class="card-header">
+          <div>
+            <h2 id="cycles-heading">Замкнутый цикл (Ступенька 2)</h2>
+            <p class="card-hint">От подбора примеров до проверки модели и следующей задачи. Расходы указаны по факту.</p>
+          </div>
+          <button type="button" class="btn btn-secondary" id="btn-refresh-cycles">Обновить историю</button>
+        </div>
+        <div class="kpi-grid" id="cycles-summary"></div>
+        <div id="cycles-timeline" aria-live="polite"></div>
+      </section>
+
+      <section class="tab-panel" id="panel-autopilot" role="tabpanel" aria-labelledby="autopilot-heading">
+        <div class="card-header">
+          <div>
+            <h2 id="autopilot-heading">Автопилот 24/7 (Ступенька 3)</h2>
+            <p class="card-hint">При каждой проверке автопилот решает, можно ли запустить следующий цикл.</p>
+          </div>
+          <button type="button" class="btn btn-secondary" id="btn-refresh-autopilot">Обновить состояние</button>
+        </div>
+        <article class="card pilot-banner" id="autopilot-status" role="status" aria-live="polite"></article>
+        <div class="two-col-grid">
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <h2>Бюджет / Budget</h2>
+                <p class="card-hint">Потрачено / лимит. CU обозначают единицы вычислений Colab, $ показывают расходы на примеры.</p>
+              </div>
+            </div>
+            <div id="autopilot-meters"></div>
+            <p id="autopilot-reserve" class="reserve-note"></p>
+          </article>
+          <article class="card">
+            <div class="card-header"><h2>Управление / Controls</h2></div>
+            <p id="autopilot-notice" role="status">Проверяем доступность управления.</p>
+            <fieldset id="autopilot-controls" data-actions="unavailable" aria-label="Команды владельца" disabled>
+              <div class="pilot-actions">
+                <button type="button" class="btn btn-secondary" data-action="dry_tick">Тестовый тик (Dry-Run)</button>
+                <button type="button" class="btn btn-link" data-action="arm_dry_run">Включить тест 24/7 (Dry-Run)</button>
+              </div>
+              <div class="live-approval">
+                <label><input type="checkbox" autocomplete="off" id="owner-approval"> Подтверждаю приёмку Ступенек 1 и 2</label>
+                <p class="card-hint" id="live-cost">Боевой режим запускает обучение и расходует бюджет.</p>
+                <button type="button" class="btn btn-primary" data-action="arm_live" id="btn-arm-live" aria-describedby="live-cost" disabled>Включить боевой 24/7 (Live)</button>
+              </div>
+              <div class="pilot-actions">
+                <button type="button" class="btn btn-secondary" data-action="disarm">Остановить (Disarm)</button>
+                <button type="button" class="btn btn-secondary" data-action="reset_breaker">Сбросить защиту (Reset Breaker)</button>
+              </div>
+            </fieldset>
+          </article>
+        </div>
+        <article class="card">
+          <div class="card-header"><h2>Последние проверки / Ticks</h2></div>
+          <div id="autopilot-ticks" class="table-wrap"></div>
         </article>
       </section>
     </main>

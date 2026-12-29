@@ -15,7 +15,7 @@ Security guarantees:
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import html
 import json
@@ -48,6 +48,8 @@ from model_factory.domain.types import (
 
 ALLOWED_BIND_HOST = "127.0.0.1"
 MAX_POST_BODY_BYTES = 65_536
+MAX_ACTION_BODY_BYTES = 8192
+AUTOPILOT_ACTIONS = frozenset({"arm_dry_run", "arm_live", "disarm", "reset_breaker", "dry_tick"})
 DEFAULT_USD_PER_1K_ACCEPTED = 0.1037
 PRIVACY_BLOCKED_BYTES = b'{"error":"privacy_guard_blocked"}'
 
@@ -352,12 +354,12 @@ def _build_overview_payload(
         },
         {
             "step": 3,
-            "title_ru": "Ступень 3 · Ночной 24/7 режим",
+            "title_ru": "Ступень 3 · Ночной план",
             "status": "enabled" if policy.step3_enabled else "disabled_opt_in",
             "status_ru": "Включён" if policy.step3_enabled else "Выключен (opt-in)",
             "summary_ru": (
-                "Ночной systemd-таймер с жёсткими лимитами CU/USD в день. "
-                "Включается только после явного решения владельца."
+                "Расписание с суточными лимитами CU и долларов. "
+                "Фактический режим и причины паузы указаны в разделе «Автопилот 24/7»."
             ),
         },
     ]
@@ -484,6 +486,35 @@ def _generate_safe_csrf_token() -> str:
             return token
 
 
+def _disarmed_snapshot() -> dict[str, Any]:
+    return {
+        "config": {"mode": "DISARMED"},
+        "state": {},
+        "decision": {
+            "status": "DISARMED",
+            "should_run": False,
+            "effective_dry_run": True,
+            "reason_ru": "Автопилот не подключён. Автоматических запусков нет.",
+        },
+        "recent_ticks": [],
+    }
+
+
+def _unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    # Never let a duplicate field silently replace an action, approval or private value.
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Duplicate JSON field")
+    return result
+
+
+def _finite_number(raw: str) -> float:
+    number = float(raw)
+    if not math.isfinite(number):
+        raise ValueError("Non-finite number")
+    return number
+
+
 class DashboardHTTPServer(ThreadingHTTPServer):
     """Loopback-only threaded HTTP server with CSRF token and Zero-Trace middleware."""
 
@@ -498,6 +529,9 @@ class DashboardHTTPServer(ThreadingHTTPServer):
         port: int = 8765,
         on_refresh_colab: Callable[[], ColabQuotaSnapshot] | None = None,
         on_sync_sources: Callable[[], dict[str, Any]] | None = None,
+        cycles_provider: Callable[[], Sequence[Mapping[str, Any]]] | None = None,
+        autopilot_provider: Callable[[], Mapping[str, Any]] | None = None,
+        autopilot_action_cb: Callable[[str, Mapping[str, Any]], Mapping[str, Any]] | None = None,
         refresh_cooldown_s: float = 5.0,
         static_dir: Path | None = None,
         clock: Callable[[], float] = time.monotonic,
@@ -520,6 +554,9 @@ class DashboardHTTPServer(ThreadingHTTPServer):
         self.store: DashboardStoreProtocol = store
         self.on_refresh_colab = on_refresh_colab
         self.on_sync_sources = on_sync_sources
+        self.cycles_provider = cycles_provider
+        self.autopilot_provider = autopilot_provider
+        self.autopilot_action_cb = autopilot_action_cb
         self.refresh_cooldown_s = float(refresh_cooldown_s)
         self.static_dir = (static_dir or _default_static_dir()).resolve(strict=False)
         self.clock = clock
@@ -535,6 +572,16 @@ class DashboardHTTPServer(ThreadingHTTPServer):
     @property
     def url(self) -> str:
         return f"http://{ALLOWED_BIND_HOST}:{self.bound_port}/"
+
+    def cycles(self) -> list[dict[str, Any]]:
+        if self.cycles_provider is None:
+            return []
+        return [dict(cycle) for cycle in self.cycles_provider()]
+
+    def autopilot(self) -> dict[str, Any]:
+        if self.autopilot_provider is None:
+            return _disarmed_snapshot()
+        return dict(self.autopilot_provider())
 
     def try_acquire_refresh_slot(self) -> float | None:
         """Return None when refresh is allowed, or retry_after_s if cooldown is active."""
@@ -622,15 +669,8 @@ class _DashboardRequestHandler(BaseHTTPRequestHandler):
         location: str,
         extra_headers: tuple[tuple[str, str], ...] = (),
     ) -> None:
-        payload_findings = privacy_guard.scan_payload(payload, location=location)
-        if payload_findings:
-            self._write_raw_response(
-                500,
-                "application/json; charset=utf-8",
-                PRIVACY_BLOCKED_BYTES,
-            )
-            return
-        body_text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        privacy_guard.assert_clean_payload(payload, location=location)
+        body_text = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
         self._send_guarded_text(
             status,
             "application/json; charset=utf-8",
@@ -665,36 +705,43 @@ class _DashboardRequestHandler(BaseHTTPRequestHandler):
             return False
         return True
 
-    def _validate_post_security(self) -> bool:
+    def _validate_post_security(self, *, require_origin: bool = False) -> bool:
         origins = self.headers.get_all("Origin") or []
-        if len(origins) > 1:
-            self._send_static_error(403, "forbidden_origin")
-            return False
-        if len(origins) == 1 and origins[0] != self.server.expected_origin:
+        if (origins or require_origin) and origins != [self.server.expected_origin]:
             self._send_static_error(403, "forbidden_origin")
             return False
 
         tokens = self.headers.get_all("X-Factory-Token") or []
-        if len(tokens) != 1 or not secrets.compare_digest(tokens[0], self.server.csrf_token):
+        if (
+            len(tokens) != 1
+            or not tokens[0].isascii()
+            or not secrets.compare_digest(tokens[0], self.server.csrf_token)
+        ):
             self._send_static_error(403, "invalid_csrf_token")
             return False
         return True
 
-    def _drain_post_body(self) -> bool:
-        raw_len = self.headers.get("Content-Length")
-        if raw_len is None:
-            return True
-        stripped = raw_len.strip()
-        if not stripped.isdigit():
+    def _read_post_body(self, limit: int) -> bytes | None:
+        lengths = self.headers.get_all("Content-Length") or ["0"]
+        raw = lengths[0].strip()
+        if (
+            len(lengths) != 1
+            or "Transfer-Encoding" in self.headers
+            or not raw.isascii()
+            or not raw.isdecimal()
+        ):
             self._send_static_error(400, "invalid_content_length")
-            return False
-        length = int(stripped)
-        if length > MAX_POST_BODY_BYTES:
+            return None
+        significant = raw.lstrip("0") or "0"
+        if len(significant) > len(str(limit)) or int(significant) > limit:
             self._send_static_error(413, "payload_too_large")
-            return False
-        if length > 0:
-            _ = self.rfile.read(length)
-        return True
+            return None
+        length = int(significant)
+        body = self.rfile.read(length)
+        if len(body) != length:
+            self._send_static_error(400, "incomplete_body")
+            return None
+        return body
 
     def _read_static_asset(self, filename: str) -> str:
         target = self.server.static_dir / filename
@@ -728,6 +775,8 @@ class _DashboardRequestHandler(BaseHTTPRequestHandler):
         if path == "/":
             raw_html = self._read_static_asset("index.html")
             rendered = _inject_csrf_meta(raw_html, self.server.csrf_token)
+            if self.server.autopilot_action_cb is not None:
+                rendered = rendered.replace('data-actions="unavailable"', 'data-actions="available"', 1)
             self._send_guarded_text(
                 200,
                 "text/html; charset=utf-8",
@@ -810,8 +859,24 @@ class _DashboardRequestHandler(BaseHTTPRequestHandler):
             self._send_guarded_json(200, payload, location=path)
             return
 
+        if path == "/api/cycles":
+            self._send_guarded_json(200, {
+                "cycles": self.server.cycles(),
+                "configured": self.server.cycles_provider is not None,
+            }, location=path)
+            return
+
+        if path == "/api/autopilot":
+            self._send_guarded_json(200, {
+                "autopilot": self.server.autopilot(),
+                "configured": self.server.autopilot_provider is not None,
+            }, location=path)
+            return
+
         if path == "/api/export/static-snapshot":
-            snapshot_html = render_static_snapshot_html(self.server.store)
+            snapshot_html = render_static_snapshot_html(
+                self.server.store, cycles=self.server.cycles(), autopilot_snapshot=self.server.autopilot()
+            )
             self._send_guarded_text(
                 200,
                 "text/html; charset=utf-8",
@@ -831,13 +896,18 @@ class _DashboardRequestHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         if not self._validate_host_header():
             return
-        if not self._validate_post_security():
-            return
-        if not self._drain_post_body():
-            return
-        path = urlsplit(self.path).path
         try:
-            self._dispatch_post(path)
+            path = urlsplit(self.path).path
+            is_action = path == "/api/autopilot/action"
+            if not self._validate_post_security(require_origin=is_action):
+                return
+            body = self._read_post_body(MAX_ACTION_BODY_BYTES if is_action else MAX_POST_BODY_BYTES)
+            if body is None:
+                return
+            if is_action:
+                self._autopilot_action(path, body)
+            else:
+                self._dispatch_post(path)
         except PrivacyViolationError:
             self._write_raw_response(
                 500,
@@ -847,20 +917,70 @@ class _DashboardRequestHandler(BaseHTTPRequestHandler):
         except Exception:
             self._send_static_error(500, "internal_server_error")
 
+    def _acquire_refresh_slot(self) -> bool:
+        retry_after = self.server.try_acquire_refresh_slot()
+        if retry_after is None:
+            return True
+        retry_int = max(1, math.ceil(retry_after))
+        self._send_static_error(
+            429,
+            "rate_limited",
+            extra_fields={"retry_after_s": round(retry_after, 2)},
+            extra_headers=(("Retry-After", str(retry_int)),),
+        )
+        return False
+
+    def _autopilot_action(self, path: str, body: bytes) -> None:
+        if (
+            len(self.headers.get_all("Content-Type") or []) != 1
+            or self.headers.get_content_type() != "application/json"
+        ):
+            self._send_static_error(415, "unsupported_media_type")
+            return
+        try:
+            payload = json.loads(
+                body.decode("utf-8"),
+                object_pairs_hook=_unique_fields,
+                parse_constant=_finite_number,
+                parse_float=_finite_number,
+            )
+            privacy_guard.assert_clean_payload(payload, location="autopilot_request")
+        except PrivacyViolationError:
+            self._send_static_error(400, "privacy_guard_blocked")
+            return
+        except (ValueError, RecursionError):
+            self._send_static_error(400, "invalid_json")
+            return
+        action = payload.get("action") if isinstance(payload, dict) else None
+        if not isinstance(action, str) or action not in AUTOPILOT_ACTIONS:
+            self._send_static_error(400, "invalid_action")
+            return
+        if action == "arm_live" and payload.get("owner_approved_steps_1_2") is not True:
+            self._send_static_error(400, "owner_approval_required")
+            return
+        callback = self.server.autopilot_action_cb
+        if callback is None:
+            self._send_static_error(503, "autopilot_not_configured")
+            return
+        if not self._acquire_refresh_slot():
+            return
+        try:
+            result = callback(action, payload)
+        except ValidationError:
+            # Arbitrary exception messages can include private inputs or local paths.
+            self._send_guarded_json(400, {
+                "error": "validation_error",
+                "message": "Автопилот отклонил команду. Проверьте режим и условия запуска.",
+            }, location=path)
+            return
+        self._send_guarded_json(200, dict(result), location=path)
+
     def _dispatch_post(self, path: str) -> None:
         if path == "/api/colab/refresh":
             if self.server.on_refresh_colab is None:
                 self._send_static_error(503, "colab_refresh_not_configured")
                 return
-            retry_after = self.server.try_acquire_refresh_slot()
-            if retry_after is not None:
-                retry_int = max(1, math.ceil(retry_after))
-                self._send_static_error(
-                    429,
-                    "rate_limited",
-                    extra_fields={"retry_after_s": round(retry_after, 2)},
-                    extra_headers=(("Retry-After", str(retry_int)),),
-                )
+            if not self._acquire_refresh_slot():
                 return
             try:
                 snapshot = self.server.on_refresh_colab()
@@ -928,6 +1048,9 @@ def create_dashboard_server(
     port: int = 8765,
     on_refresh_colab: Callable[[], ColabQuotaSnapshot] | None = None,
     on_sync_sources: Callable[[], dict[str, Any]] | None = None,
+    cycles_provider: Callable[[], Sequence[Mapping[str, Any]]] | None = None,
+    autopilot_provider: Callable[[], Mapping[str, Any]] | None = None,
+    autopilot_action_cb: Callable[[str, Mapping[str, Any]], Mapping[str, Any]] | None = None,
     refresh_cooldown_s: float = 5.0,
     static_dir: Path | None = None,
     clock: Callable[[], float] = time.monotonic,
@@ -939,6 +1062,9 @@ def create_dashboard_server(
         port=port,
         on_refresh_colab=on_refresh_colab,
         on_sync_sources=on_sync_sources,
+        cycles_provider=cycles_provider,
+        autopilot_provider=autopilot_provider,
+        autopilot_action_cb=autopilot_action_cb,
         refresh_cooldown_s=refresh_cooldown_s,
         static_dir=static_dir,
         clock=clock,
@@ -1109,10 +1235,10 @@ def _render_economics_svg(
     res_w = (res_shown / total_ref) * bar_w
     spend_w = (spend_shown / total_ref) * bar_w
 
-    t4_text = "—" if t4_cycles is None else f"{t4_cycles} циклов"
-    l4_text = "—" if l4_cycles is None else f"{l4_cycles} циклов"
+    t4_text = "н/д" if t4_cycles is None else f"{t4_cycles} циклов"
+    l4_text = "н/д" if l4_cycles is None else f"{l4_cycles} циклов"
     bal_text = "нет данных" if balance is None else f"{balance:.2f} CU"
-    spend_text = "—" if spendable is None else f"{spendable:.2f} CU"
+    spend_text = "н/д" if spendable is None else f"{spendable:.2f} CU"
 
     t4_bar_w = min(220.0, float(t4_cycles or 0) * 4.0)
     l4_bar_w = min(220.0, float(l4_cycles or 0) * 10.0)
@@ -1204,7 +1330,7 @@ def _render_snapshot_card(exp: ExperimentRecord) -> str:
 
     lessons_html = "".join(f"<li>{_esc(item)}</li>" for item in lessons) or "<li>Без дополнительных заметок.</li>"
     return (
-        '<article class="exp-card">'
+        f'<article class="exp-card" id="experiment-{_esc(exp.experiment_id)}">'
         '<div class="exp-head">'
         f'<div><div class="meta-line"><span class="pill">{_esc(track_label)}</span>'
         f'<span class="pill mono">{_esc(exp.experiment_id)}</span>'
@@ -1232,11 +1358,137 @@ def _render_snapshot_card(exp: ExperimentRecord) -> str:
     )
 
 
-def render_static_snapshot_html(store: DashboardStoreProtocol) -> str:
+def _snapshot_cycles(cycles: Sequence[Mapping[str, Any]]) -> str:
+    if not cycles:
+        return '<p class="muted">Пока нет циклов. Здесь появятся этапы и результаты первого запуска.</p>'
+    rows = []
+    for cycle in cycles:
+        plan = cycle.get("plan") or {}
+        slices = plan.get("target_slices") or cycle.get("target_slices") or []
+        targets = ", ".join(
+            str(item.get("slice_id", "")) if isinstance(item, Mapping) else str(item)
+            for item in slices
+        )
+        backend = plan.get("backend") or cycle.get("backend")
+        stage = cycle.get("state") or cycle.get("stage")
+        verdict = cycle.get("verdict") or "Пока нет"
+        accepted = (cycle.get("synth_summary") or {}).get("accepted_triplets", cycle.get("accepted_triplets"))
+        exp_id = cycle.get("produced_experiment_id")
+        link = f'<a href="#experiment-{_esc(exp_id)}">{_esc(exp_id)}</a>' if exp_id else "Нет"
+        rows.append(
+            f'<tr><td>{_esc(cycle.get("cycle_id", ""))}<br>{_esc(cycle.get("updated_at_utc", ""))}</td>'
+            f'<td><span class="badge badge-neutral">{_esc(stage or "Нет данных")}</span></td>'
+            f'<td>{_esc(targets or "Нет данных")}</td>'
+            f'<td>{_esc(_fmt_opt_int(accepted))} · {_esc(cycle.get("actual_usd_spent", "н/д"))} $</td>'
+            f'<td>{_esc(_BACKEND_LABELS_RU.get(backend, backend or "н/д"))} · '
+            f'{_esc(cycle.get("actual_cu_spent", "н/д"))} CU</td>'
+            f'<td><span class="badge {_verdict_css_class(verdict)}">{_esc(verdict)}</span></td>'
+            f'<td>{link}</td><td>{_esc(cycle.get("followup_backlog_id") or "Нет")}</td></tr>'
+        )
+    produced = sum(bool(c.get("produced_experiment_id")) for c in cycles)
+    return (
+        f'<p>Всего циклов {len(rows)} · С экспериментом {produced}</p>'
+        '<div class="table-wrap"><table><thead><tr><th>Цикл · UTC</th><th>Этап</th>'
+        '<th>Целевые срезы</th><th>Zero-CoT · принято и потрачено</th><th>Обучение</th>'
+        '<th>Вердикт</th><th>Эксперимент</th><th>Следующая задача</th></tr></thead>'
+        f'<tbody>{"".join(rows)}</tbody></table></div>'
+    )
+
+
+def _snapshot_meter(decision: Mapping[str, Any], key: str, label: str) -> str:
+    used, cap = decision.get(f"{key}_used"), decision.get(f"{key}_cap")
+    if used is None or cap is None:
+        return f'<div>{label} · нет данных</div>'
+    # HTML progress requires a positive max. A zero cap leaves no budget available.
+    value = min(max(used, 0), cap) if cap > 0 else 1
+    return (
+        f'<label>{label} · <strong>{_esc(used)} / {_esc(cap)}</strong>'
+        f'<progress value="{_esc(value)}" max="{_esc(cap if cap > 0 else 1)}"></progress></label>'
+    )
+
+
+def _snapshot_ticks(ticks: Sequence[Mapping[str, Any]]) -> str:
+    if not ticks:
+        return '<p class="muted">Проверок пока нет.</p>'
+    rows = []
+    for tick in ticks:
+        decision = tick.get("decision") or tick
+        dry = decision.get("effective_dry_run", tick.get("dry_run"))
+        mode = "Тест / Dry-Run" if dry is True else "Боевой / Live" if dry is False else "н/д"
+        values = (
+            tick.get("timestamp_utc"), tick.get("status") or decision.get("status"),
+            tick.get("window") or decision.get("active_window"), decision.get("selected_backlog_id"),
+            mode, tick.get("cu_spent"), tick.get("usd_spent"),
+            tick.get("reason_ru") or decision.get("reason_ru"),
+        )
+        cells = "".join(f'<td>{_esc(value if value is not None else "н/д")}</td>' for value in values)
+        rows.append(f"<tr>{cells}</tr>")
+    return (
+        '<div class="table-wrap"><table><thead><tr><th>Время UTC</th><th>Статус</th>'
+        '<th>Период</th><th>Задача</th><th>Режим</th><th>CU</th><th>$</th><th>Причина</th>'
+        f'</tr></thead><tbody>{"".join(rows)}</tbody></table></div>'
+    )
+
+
+def _snapshot_autopilot(snapshot: Mapping[str, Any]) -> str:
+    config = snapshot.get("config") or {}
+    decision = snapshot.get("decision") or {}
+    mode = config.get("mode", "DISARMED")
+    status = decision.get("status", mode)
+    labels = {
+        "DISARMED": "ВЫКЛЮЧЕН", "ARMED_DRY_RUN": "ТЕСТ", "ARMED_LIVE": "АКТИВЕН",
+        "PAUSED_BUDGET": "ЛИМИТ БЮДЖЕТА", "TRIPPED_CIRCUIT_BREAKER": "ЗАЩИТА",
+        "BLOCKED_UNCONFIRMED_RELEASE": "БЛОК VM",
+    }
+    window = {"day": "День", "night": "Ночь"}.get(decision.get("active_window"), "Текущий период")
+    meters = "".join(
+        _snapshot_meter(decision, f"{period}_{unit}", f"{title} · {symbol}")
+        for unit, symbol in (("cu", "CU"), ("usd", "$"))
+        for period, title in (("window", window), ("daily", "За 24 часа"))
+    )
+    primary = mode if status in ("READY", "RUNNING") else status
+    secondary = ""
+    if primary != mode:
+        secondary = f' · Выбранный режим · {_esc(mode)}'
+    elif status != mode:
+        secondary = f' · Статус · {_esc(status)}'
+    return (
+        f'<strong>{labels.get(primary, "Статус")} / {_esc(primary)}</strong>{secondary}'
+        f'<p>{_esc(decision.get("reason_ru") or "Причина не указана.")}</p>'
+        f'<div class="sections-grid">{meters}</div>'
+        f'<p>Минимальный резерв · {_esc(config.get("min_reserve_cu", "н/д"))} CU</p>'
+        '<fieldset disabled><legend>Снимок только для чтения. Управление доступно в локальной панели.</legend>'
+        '<button>Тестовый тик (Dry-Run)</button> <button>Включить тест 24/7 (Dry-Run)</button> '
+        '<label><input type="checkbox"> Подтверждаю приёмку Ступенек 1 и 2</label> '
+        '<button>Включить боевой 24/7 (Live)</button> <button>Остановить (Disarm)</button> '
+        '<button>Сбросить защиту (Reset Breaker)</button></fieldset>'
+        '<h3>Последние проверки / Ticks</h3>'
+        + _snapshot_ticks(snapshot.get("recent_ticks") or [])
+    )
+
+
+def render_static_snapshot_html(
+    store: DashboardStoreProtocol,
+    cycles: Sequence[Mapping[str, Any]] = (),
+    autopilot_snapshot: Mapping[str, Any] | None = None,
+) -> str:
     """Render a self-contained Zero-Trace HTML snapshot (inline CSS + inline SVG, zero external links)."""
     overview = _build_overview_payload(store, bound_port=None)
     experiments = store.list_experiments()
     backlog = _sorted_backlog(store.list_backlog())
+    cycles = [dict(row) for row in cycles]
+    autopilot = _disarmed_snapshot() if autopilot_snapshot is None else dict(autopilot_snapshot)
+    data = {
+        "overview": overview,
+        "experiments": [_serialize_experiment(exp) for exp in experiments],
+        "backlog": [item.to_dict() for item in backlog],
+        "cycles": cycles,
+        "autopilot": autopilot,
+    }
+    privacy_guard.assert_clean_payload(data, location="static_snapshot")
+    # Inert, parseable JSON. No tags or character references can form inside the template.
+    embedded = json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    embedded = embedded.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
     counts = overview["counts"]
     forecast = overview["nightly_forecast"]
     distill = overview["distillation_summary"]
@@ -1244,9 +1496,9 @@ def render_static_snapshot_html(store: DashboardStoreProtocol) -> str:
     shield = overview["zero_trace_shield"]
 
     balance_str = "нет данных" if forecast["balance_cu"] is None else f"{forecast['balance_cu']:.2f} CU"
-    spendable_str = "—" if forecast["spendable_cu"] is None else f"{forecast['spendable_cu']:.2f} CU"
-    t4_rem = "—" if forecast["t4_cycles_remaining"] is None else str(forecast["t4_cycles_remaining"])
-    l4_rem = "—" if forecast["l4_cycles_remaining"] is None else str(forecast["l4_cycles_remaining"])
+    spendable_str = "н/д" if forecast["spendable_cu"] is None else f"{forecast['spendable_cu']:.2f} CU"
+    t4_rem = "н/д" if forecast["t4_cycles_remaining"] is None else str(forecast["t4_cycles_remaining"])
+    l4_rem = "н/д" if forecast["l4_cycles_remaining"] is None else str(forecast["l4_cycles_remaining"])
 
     champion_block = (
         '<div class="champion-banner">'
@@ -1290,7 +1542,7 @@ def render_static_snapshot_html(store: DashboardStoreProtocol) -> str:
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Фабрика моделей Broxy — автономный отчёт</title>
+<title>Фабрика моделей Broxy · автономный отчёт</title>
 <style>
   :root {{
     --bg: #f6f5f1;
@@ -1476,11 +1728,15 @@ def render_static_snapshot_html(store: DashboardStoreProtocol) -> str:
     font-size: 13px;
   }}
   .table-wrap {{ width: 100%; overflow-x: auto; }}
+  progress {{ display: block; width: 100%; accent-color: var(--accent); }}
+  fieldset {{ min-width: 0; border: 1px solid var(--border); border-radius: 10px; }}
+  fieldset button {{ margin: 4px; padding: 6px; }}
   .exp-foot ul {{ margin: 6px 0 0; padding-left: 18px; }}
   .exp-foot p {{ margin: 0 0 8px; }}
 </style>
 </head>
 <body>
+<template id="snapshot-data">{embedded}</template>
 <div class="wrap">
   <header>
     <div>
@@ -1554,6 +1810,16 @@ def render_static_snapshot_html(store: DashboardStoreProtocol) -> str:
       <tbody>{backlog_rows}</tbody>
     </table>
     </div>
+  </section>
+
+  <section class="panel">
+    <h2>Замкнутый цикл (Ступенька 2)</h2>
+    {_snapshot_cycles(cycles)}
+  </section>
+
+  <section class="panel">
+    <h2>Автопилот 24/7 (Ступенька 3)</h2>
+    {_snapshot_autopilot(autopilot)}
   </section>
 
   <section>

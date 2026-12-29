@@ -1,8 +1,8 @@
 "use strict";
 
-/* Broxy Model Factory — Local Zero-Trace Dashboard UI
+/* Broxy Model Factory н/д Local Zero-Trace Dashboard UI
  * Strict XSS discipline: builds all DOM nodes via createElement + textContent
- * and all charts via createElementNS (ZERO innerHTML anywhere).
+ * and all charts via createElementNS.
  */
 
 (function () {
@@ -202,14 +202,16 @@
     return data;
   }
 
-  async function apiPost(path) {
+  async function apiPost(path, payload) {
     const resp = await fetch(path, {
       method: "POST",
       credentials: "same-origin",
       headers: {
         Accept: "application/json",
         "X-Factory-Token": getCsrfToken(),
+        ...(payload ? { "Content-Type": "application/json" } : {}),
       },
+      body: payload ? JSON.stringify(payload) : undefined,
     });
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) {
@@ -224,7 +226,7 @@
 
   function fmtOptNum(val, suffix, digits) {
     if (val === null || val === undefined || Number.isNaN(Number(val))) {
-      return "—";
+      return "н/д";
     }
     const fixed = digits !== undefined ? Number(val).toFixed(digits) : String(val);
     return suffix ? `${fixed}${suffix}` : fixed;
@@ -232,7 +234,7 @@
 
   function fmtOptPct(val) {
     if (val === null || val === undefined || Number.isNaN(Number(val))) {
-      return "—";
+      return "н/д";
     }
     return `${(Number(val) * 100).toFixed(1)}%`;
   }
@@ -581,7 +583,7 @@
 
     const titleText =
       balance !== null
-        ? `Баланс Colab: ${balance.toFixed(2)} CU (резерв ${reserve.toFixed(0)} CU · доступно ${spendable !== null ? spendable.toFixed(2) + " CU" : "—"})`
+        ? `Баланс Colab: ${balance.toFixed(2)} CU (резерв ${reserve.toFixed(0)} CU · доступно ${spendable !== null ? spendable.toFixed(2) + " CU" : "н/д"})`
         : `Баланс Colab: нет данных (резерв ${reserve.toFixed(0)} CU)`;
     svg.appendChild(svgEl("text", { x: 24, y: 26, fill: "#1e293b", "font-size": 12, "font-weight": 700 }, titleText));
 
@@ -600,7 +602,7 @@
       svgEl(
         "text",
         { x: 235, y: 80, fill: "#047857", "font-size": 10 },
-        `■ Доступно на прогоны (${spendable !== null ? spendable.toFixed(2) + " CU" : "—"})`
+        `■ Доступно на прогоны (${spendable !== null ? spendable.toFixed(2) + " CU" : "н/д"})`
       )
     );
 
@@ -618,7 +620,7 @@
       svgEl(
         "text",
         { x: 484, y: 116, fill: "#1e293b", "font-size": 11, "font-weight": 700 },
-        t4Cycles === null || t4Cycles === undefined ? "—" : `${t4Cycles} цикл.`
+        t4Cycles === null || t4Cycles === undefined ? "н/д" : `${t4Cycles} цикл.`
       )
     );
 
@@ -631,7 +633,7 @@
       svgEl(
         "text",
         { x: 484, y: 148, fill: "#1e293b", "font-size": 11, "font-weight": 700 },
-        l4Cycles === null || l4Cycles === undefined ? "—" : `${l4Cycles} цикл.`
+        l4Cycles === null || l4Cycles === undefined ? "н/д" : `${l4Cycles} цикл.`
       )
     );
 
@@ -649,7 +651,7 @@
       svgEl(
         "text",
         { x: 38, y: 215, fill: "#475569", "font-size": 11 },
-        `Дневной лимит (Ступень 3, выкл.): ${Number(f.max_cu_per_day ?? 8).toFixed(1)} CU и $${Number(f.max_usd_per_day ?? 0.5).toFixed(2)} · Всего потрачено: $${Number(d.total_cost_usd ?? 0).toFixed(4)}`
+        `Суточный лимит ночного плана: ${Number(f.max_cu_per_day ?? 8).toFixed(1)} CU и $${Number(f.max_usd_per_day ?? 0.5).toFixed(2)} · Всего потрачено: $${Number(d.total_cost_usd ?? 0).toFixed(4)}`
       )
     );
 
@@ -855,7 +857,7 @@
 
   function makeDeltaCell(beforeVal, afterVal, lowerIsBetter, isPct) {
     if (beforeVal === null || beforeVal === undefined || afterVal === null || afterVal === undefined) {
-      return el("td", { className: "mono delta-flat", text: "—" });
+      return el("td", { className: "mono delta-flat", text: "н/д" });
     }
     const diff = Number(afterVal) - Number(beforeVal);
     if (Math.abs(diff) < 1e-9) {
@@ -933,7 +935,7 @@
     // Before-vs-after metric comparison table
     const metricSpecs = [
       {
-        label: "Утечки на canary (меньше — лучше)",
+        label: "Утечки на canary (чем меньше, тем лучше)",
         before: base ? base.canary_recall_leaks : null,
         after: cand.canary_recall_leaks,
         fmt: (v) => fmtOptNum(v),
@@ -965,7 +967,7 @@
         isPct: false,
       },
       {
-        label: "Быстрый выход на чистых текстах (больше — лучше)",
+        label: "Быстрый выход на чистых текстах (чем больше, тем лучше)",
         before: base ? base.canary_clean_fast_exit_rate : null,
         after: cand.canary_clean_fast_exit_rate,
         fmt: (v) => fmtOptPct(v),
@@ -1051,10 +1053,10 @@
     const sec2 = card ? card.section_2_before_state_ru : exp.before_summary_ru;
     const sec3 = card
       ? card.section_3_dataset_ru
-      : `${ds.name || "—"} (${ds.row_count || 0} строк). ${ds.dedup_summary_ru || ""}`;
+      : `${ds.name || "н/д"} (${ds.row_count || 0} строк). ${ds.dedup_summary_ru || ""}`;
     const sec4 = card
       ? card.section_4_training_ru
-      : `${tr.hardware_label || "—"}, ${Number(tr.cu_spent || 0).toFixed(2)} CU. ${tr.method_ru || ""}`;
+      : `${tr.hardware_label || "н/д"}, ${Number(tr.cu_spent || 0).toFixed(2)} CU. ${tr.method_ru || ""}`;
     const sec5 = card
       ? card.section_5_distillation_ru
       : `${dist.why_ru || "Без дистилляции"} ($${Number(dist.cost_usd || 0).toFixed(4)})`;
@@ -1099,7 +1101,7 @@
         el(
           "div",
           { className: "plain-section-meta" },
-          el("span", { className: "pill-tag", text: BACKEND_LABELS[tr.backend] || tr.backend || "—" }),
+          el("span", { className: "pill-tag", text: BACKEND_LABELS[tr.backend] || tr.backend || "н/д" }),
           el("span", { className: "pill-tag mono", text: `${Number(tr.cu_spent || 0).toFixed(2)} CU` }),
           el("span", {
             className: "pill-tag mono",
@@ -1134,8 +1136,8 @@
 
     // Lessons, Return Trigger, Next Step
     const lessons = card ? card.lessons_ru || [] : ver.lessons_ru || [];
-    const returnTrigger = card ? card.return_trigger_ru : ver.return_trigger_ru || "—";
-    const nextStep = card ? card.next_step_ru : ver.next_action_detail_ru || "—";
+    const returnTrigger = card ? card.return_trigger_ru : ver.return_trigger_ru || "н/д";
+    const nextStep = card ? card.next_step_ru : ver.next_action_detail_ru || "н/д";
 
     const lessonsList = el(
       "ul",
@@ -1506,7 +1508,7 @@
           text: `${fmtOptNum(run.before_cu, "", 2)} -> ${fmtOptNum(run.after_cu, "", 2)}`,
         }),
         el("td", { className: "mono", text: run.started_at_utc }),
-        el("td", { text: run.error_summary || "—" })
+        el("td", { text: run.error_summary || "н/д" })
       )
     );
 
@@ -1571,8 +1573,8 @@
       },
       {
         ok: !policy.step3_enabled,
-        title: policy.step3_enabled ? "Ночной 24/7 режим включён" : "Ночной 24/7 режим выключен",
-        desc: "Ступень 3 активируется только вручную после подтверждения владельца на Ступенях 1–2.",
+        title: policy.step3_enabled ? "Ночное расписание включено" : "Ночное расписание выключено",
+        desc: "Текущий режим, ограничения и историю проверок показывает вкладка «Автопилот 24/7».",
       },
     ];
 
@@ -1589,8 +1591,249 @@
   }
 
   // -------------------------------------------------------------------------
-  // Actions
+  // Tab 5: Closed-loop cycles
   // -------------------------------------------------------------------------
+  const byId = document.getElementById.bind(document);
+
+  const CYCLE_STAGES = {
+    planned: "Запланирован", synthesizing: "Генерация примеров", bundle_ready: "Данные готовы",
+    training: "Обучение", evaluating: "Проверка", recorded: "Результат записан",
+    aborted: "Остановлен", failed: "Ошибка",
+  };
+
+  async function openCycleExperiment(id) {
+    state.expTrackFilter = "";
+    state.expVerdictFilter = "";
+    state.selectedExperimentId = id;
+    renderExperimentFilters();
+    try {
+      await loadExperiments();
+      if (state.selectedExperimentId !== id) {
+        showToast("Эксперимент ещё не появился в реестре. Обновите историю позже.", "warn");
+        return;
+      }
+      setActiveTab("experiments");
+      const detail = byId("exp-detail");
+      detail.tabIndex = -1;
+      detail.focus();
+    } catch {
+      showToast("Не удалось загрузить карточку эксперимента.", "err");
+    }
+  }
+
+  function cycleCard(cycle) {
+    const plan = cycle.plan || {};
+    const stage = cycle.state || cycle.stage;
+    const stageLabel = CYCLE_STAGES[stage] ? `${CYCLE_STAGES[stage]} / ${stage}` : stage;
+    const stageTone = stage === "recorded" ? "promote"
+      : stage === "failed" || stage === "aborted" ? "drop" : "champion";
+    const slices = plan.target_slices || cycle.target_slices || [];
+    const backend = plan.backend || cycle.backend;
+    const accepted = cycle.synth_summary?.accepted_triplets ?? cycle.accepted_triplets;
+    const expId = cycle.produced_experiment_id;
+    const fact = (label, text) => el("div", null,
+      el("dt", { text: label }), el("dd", { text }));
+    const targets = slices.map((item) => item.slice_id || item).join(", ");
+    return el("li", { className: "cycle-item" },
+      el("article", { className: "card" },
+        el("div", { className: "cycle-heading" },
+          el("strong", { className: "mono", text: cycle.cycle_id }),
+          el("span", { className: `badge badge-${stageTone}`, text: stageLabel || "Этап неизвестен" }),
+          plan.dry_run && el("span", { className: "pill-tag", text: "Тест / Dry-Run" }),
+          el("time", { text: cycle.updated_at_utc || cycle.started_at_utc || "" })),
+        plan.title_ru && el("h3", { text: plan.title_ru }),
+        el("dl", { className: "cycle-facts" },
+          fact("Целевые срезы / Slices", targets || "Не указаны"),
+          fact("Принято триплетов / Zero-CoT", `${fmtOptNum(accepted)} · ${fmtOptNum(cycle.actual_usd_spent, " $")}`),
+          fact("Обучение / Backend", `${BACKEND_LABELS[backend] || backend || "н/д"} · ${fmtOptNum(cycle.actual_cu_spent, " CU")}`),
+          fact("Следующая задача / Backlog", cycle.followup_backlog_id || "Пока нет")),
+        cycle.error_summary && el("p", { className: "delta-bad", text: cycle.error_summary }),
+        el("div", { className: "cycle-result" },
+          el("span", { className: badgeClassForVerdict(cycle.verdict),
+            text: VERDICT_RU[cycle.verdict] || cycle.verdict || "Пока без вердикта" }),
+          expId && el("button", { type: "button", className: "btn btn-link",
+            text: `Открыть эксперимент · ${expId}`, onClick: () => openCycleExperiment(expId) }))));
+  }
+
+  async function loadCycles() {
+    const summary = byId("cycles-summary");
+    const timeline = byId("cycles-timeline");
+    const data = await apiGet("/api/cycles").catch(() => null);
+    clearNode(summary);
+    clearNode(timeline);
+    if (!data) {
+      timeline.appendChild(el("p", { className: "card empty-state", text: "Не удалось обновить историю циклов." }));
+      return;
+    }
+    const { cycles, configured } = data;
+    if (!cycles.length) {
+      const message = configured
+        ? "Циклов пока нет. После первого запуска здесь появятся этапы, расходы и результат проверки."
+        : "История циклов пока не подключена. После подключения здесь появятся результаты запусков.";
+      timeline.appendChild(el("p", { className: "card empty-state", text: message }));
+      return;
+    }
+    const total = (field) => Number(cycles.reduce((sum, row) => sum + (row[field] ?? 0), 0).toFixed(6));
+    const metrics = [
+      ["Циклов в истории", cycles.length],
+      ["С экспериментом", cycles.filter((row) => row.produced_experiment_id).length],
+      ["Потрачено на обучение", `${total("actual_cu_spent")} CU`],
+      ["Потрачено на примеры", `${total("actual_usd_spent")} $`],
+    ];
+    for (const [label, value] of metrics) {
+      summary.appendChild(el("div", { className: "kpi-card" },
+        el("div", { className: "kpi-label", text: label }),
+        el("div", { className: "kpi-value mono", text: value })));
+    }
+    timeline.appendChild(el("ol", { className: "cycle-list" }, cycles.map(cycleCard)));
+  }
+
+  // Tab 6: Autopilot
+  const PILOT_LABELS = {
+    DISARMED: "ВЫКЛЮЧЕН / DISARMED",
+    ARMED_DRY_RUN: "ТЕСТ / ARMED_DRY_RUN",
+    ARMED_LIVE: "АКТИВЕН / ARMED_LIVE",
+    PAUSED_BUDGET: "ЛИМИТ БЮДЖЕТА / PAUSED_BUDGET",
+    TRIPPED_CIRCUIT_BREAKER: "ЗАЩИТА / TRIPPED_CIRCUIT_BREAKER",
+    BLOCKED_UNCONFIRMED_RELEASE: "БЛОК VM / BLOCKED_UNCONFIRMED_RELEASE",
+    BLOCKED_ACTIVE_VM: "ЗАНЯТА VM / BLOCKED_ACTIVE_VM",
+    BLOCKED_LOW_RESERVE: "МАЛО CU / BLOCKED_LOW_RESERVE",
+    PAUSED_COOLDOWN: "ПАУЗА / PAUSED_COOLDOWN",
+    IDLE_NO_TASKS: "НЕТ ЗАДАЧ / IDLE_NO_TASKS",
+    READY: "Готов к проверке / READY", RUNNING: "Идёт цикл / RUNNING",
+  };
+
+  function windowLabel(windowName) {
+    return { day: "День / Day", night: "Ночь / Night" }[windowName] || "Текущий период";
+  }
+
+  function renderBudget(config, decision) {
+    const meters = byId("autopilot-meters");
+    clearNode(meters);
+    const period = windowLabel(decision.active_window);
+    for (const [label, key] of [[period + " · CU", "window_cu"], ["За 24 часа · CU", "daily_cu"],
+      [period + " · $", "window_usd"], ["За 24 часа · $", "daily_usd"]]) {
+      const used = decision[key + "_used"];
+      const cap = decision[key + "_cap"];
+      const known = Number.isFinite(used) && Number.isFinite(cap);
+      const amount = known ? `${used} / ${cap}` : "Нет данных";
+      const exhausted = known && used >= cap;
+      meters.appendChild(el("label", { className: "budget-meter" },
+        el("span", {}, label, el("strong", { className: "mono", text: amount })),
+        known && el("progress", { className: exhausted ? "at-limit" : "",
+          max: cap > 0 ? cap : 1, value: cap > 0 ? Math.min(used, cap) : 1,
+          "aria-valuetext": amount })));
+    }
+    byId("autopilot-reserve").textContent =
+      `Минимальный резерв · ${fmtOptNum(config.min_reserve_cu, " CU")}. Этот остаток нельзя тратить.`;
+  }
+
+  function renderTicks(ticks) {
+    const tickTable = byId("autopilot-ticks");
+    clearNode(tickTable);
+    if (!ticks.length) {
+      tickTable.appendChild(el("p", { className: "empty-state", text: "Проверок пока нет." }));
+      return;
+    }
+    const headings = ["Время UTC", "Статус", "Период", "Задача", "Режим", "CU", "$", "Причина"];
+    const rows = ticks.map((tick) => {
+      const decision = tick.decision || tick;
+      const dry = decision.effective_dry_run ?? tick.dry_run;
+      const mode = dry === true ? "Тест / Dry-Run" : dry === false ? "Боевой / Live" : "н/д";
+      const status = tick.status || decision.status;
+      const cells = [tick.timestamp_utc, PILOT_LABELS[status] || status,
+        windowLabel(tick.window || decision.active_window), decision.selected_backlog_id || "Нет",
+        mode, fmtOptNum(tick.cu_spent), fmtOptNum(tick.usd_spent), tick.reason_ru || decision.reason_ru];
+      return el("tr", null, cells.map((value) => el("td", { text: value ?? "н/д" })));
+    });
+    tickTable.appendChild(el("table", { className: "data-table" },
+      el("thead", null, el("tr", null, headings.map((text) => el("th", { scope: "col", text })))),
+      el("tbody", null, rows)));
+  }
+
+  function renderAutopilot(snapshot) {
+    const { config = {}, decision = {}, recent_ticks = [] } = snapshot;
+    const banner = byId("autopilot-status");
+    const mode = config.mode || "DISARMED";
+    const status = decision.status || mode;
+    const primary = ["READY", "RUNNING"].includes(status) ? mode : status;
+    const secondary = primary === mode ? PILOT_LABELS[status] : `Выбранный режим · ${mode}`;
+    const tone = primary === "ARMED_LIVE" ? "promote" : primary === "ARMED_DRY_RUN" ? "champion"
+      : primary === "DISARMED" ? "neutral" : primary.startsWith("PAUSED") ? "hold" : "drop";
+    clearNode(banner);
+    banner.appendChild(el("div", { className: "cycle-heading" },
+      el("strong", { className: `badge badge-${tone}`, text: PILOT_LABELS[primary] || primary }),
+      status !== mode && el("span", { text: secondary })));
+    banner.appendChild(el("p", { text: decision.reason_ru || "Причина не указана." }));
+    renderBudget(config, decision);
+    renderTicks(recent_ticks);
+  }
+
+  function updateLiveButton() {
+    const controls = byId("autopilot-controls");
+    byId("btn-arm-live").disabled =
+      controls.disabled || !byId("owner-approval").checked;
+  }
+
+  let pilotRequest = 0;
+  let actionPending = false;
+
+  async function loadAutopilot() {
+    if (actionPending) return;
+    const request = ++pilotRequest;
+    const controls = byId("autopilot-controls");
+    const notice = byId("autopilot-notice");
+    controls.disabled = true;
+    byId("owner-approval").checked = false;
+    updateLiveButton();
+    try {
+      const { configured, autopilot } = await apiGet("/api/autopilot");
+      if (request !== pilotRequest) return;
+      renderAutopilot(autopilot);
+      controls.disabled = !configured || controls.dataset.actions !== "available" || !getCsrfToken();
+      notice.textContent = controls.disabled
+        ? "Только просмотр. Управление автопилотом не подключено."
+        : "Тестовый тик проверяет одну задачу без платного обучения. Тест 24/7 повторяет проверку по расписанию.";
+    } catch {
+      if (request !== pilotRequest) return;
+      notice.textContent = "Состояние не обновлено. Управление временно недоступно.";
+      byId("autopilot-status").textContent = "Не удалось получить состояние автопилота.";
+      clearNode(byId("autopilot-meters"));
+      clearNode(byId("autopilot-reserve"));
+      clearNode(byId("autopilot-ticks"));
+    }
+  }
+
+  async function sendAutopilotAction(action) {
+    const controls = byId("autopilot-controls");
+    if (controls.disabled) return;
+    const payload = { action };
+    if (action === "arm_live") {
+      if (!byId("owner-approval").checked) return;
+      payload.owner_approved_steps_1_2 = true;
+    }
+    controls.disabled = true;
+    actionPending = true;
+    updateLiveButton();
+    const refresh = byId("btn-refresh-autopilot");
+    refresh.disabled = true;
+    try {
+      await apiPost("/api/autopilot/action", payload);
+      showToast("Команда автопилота принята.", "ok");
+    } catch (err) {
+      if (err.status === 429) {
+        showToast(`Повторите команду через ${err.payload.retry_after_s} с.`, "warn");
+      } else {
+        showToast(err.payload?.message || "Команда не подтверждена. Проверьте состояние автопилота.", "err");
+      }
+    } finally {
+      actionPending = false;
+      await loadAutopilot();
+      refresh.disabled = false;
+    }
+  }
+
+  // Dashboard actions
   async function handleRefreshColab() {
     const btn = document.getElementById("btn-refresh-colab");
     if (btn) btn.disabled = true;
@@ -1670,7 +1913,8 @@
 
   async function refreshAll() {
     try {
-      await Promise.all([refreshOverview(), loadExperiments(), loadBacklog(), loadColabStatus()]);
+      await Promise.all([refreshOverview(), loadExperiments(), loadBacklog(), loadColabStatus(),
+        loadCycles(), loadAutopilot()]);
     } catch (err) {
       showToast(`Ошибка загрузки данных дашборда (${err.message}).`, "err");
     }
@@ -1680,7 +1924,16 @@
     document.querySelectorAll(".tab-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         setActiveTab(btn.dataset.tab || "overview");
+        if (state.activeTab === "cycles") loadCycles();
+        if (state.activeTab === "autopilot") loadAutopilot();
       });
+    });
+
+    byId("btn-refresh-cycles").addEventListener("click", loadCycles);
+    byId("btn-refresh-autopilot").addEventListener("click", loadAutopilot);
+    byId("owner-approval").addEventListener("change", updateLiveButton);
+    document.querySelectorAll("#autopilot-controls [data-action]").forEach((btn) => {
+      btn.addEventListener("click", () => sendAutopilotAction(btn.dataset.action));
     });
 
     const btnRefresh = document.getElementById("btn-refresh-colab");
