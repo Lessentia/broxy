@@ -71,10 +71,19 @@ def run_examples(tmp_root: str) -> dict[str, object]:
             first_pass_step.check(["run", "--", "git", "status", "-s"])
             first_pass_step.confirm_solved()
 
-        # 2. Recovered step: initial call -> drill detail -> explicit retry attempt with switch.
+        # 2. Only a detail missing from the build summary warrants MISSING_DETAIL.
+        # Pick ONE query. Planned verification uses step.check; paging uses Reason.PLANNED.
+        ref, key, pattern, span = "ref_demo", "job42", "worker halted", "42..48"
+        queries = {
+            "field": ["log", "facts", "--field", "status", "--", ref, key],
+            "text": ["log", "grep", "-C", "0", "--", ref, pattern],
+            "context": ["log", "grep", "-C", "3", "--", ref, pattern],
+            "summary": ["log", "triage", ref],
+            "range": ["log", "slice", "--max-bytes", "4096", "--", ref, span],
+        }
         with actions.step() as recovered_step:
             recovered_step.call(["run", "--", "build"])
-            recovered_step.read(["log", "slice", "ref_demo", "1..20"], reason=Reason.MISSING_DETAIL)
+            recovered_step.read(queries["field"], reason=Reason.MISSING_DETAIL)
             with recovered_step.retry_attempt(reason=Reason.WRONG_REQUEST):
                 recovered_step.call(["run", "--raw", "--", "build"], switch=Switch.TO_RAW)
                 recovered_step.check(["run", "--", "verify"])

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+from hashlib import sha256
 from pathlib import Path
 import re
 import sys
@@ -42,6 +43,24 @@ SAMPLE_SKILL_DOC = (
 
 
 class RenderHappyPathTests(unittest.TestCase):
+    def test_migrates_only_the_exact_previous_line_in_place(self) -> None:
+        # Independent fingerprints of d5574803e206, excluding each line terminator.
+        for kind, fingerprint in (
+            ("agents", "873e012dafd22c65a2bf75ae4ccad0f4a30b5e61931fa3c42ce5a7c37081f16b"),
+            ("skill", "3df3c5203d42658e4f45880ad5535abd775dd320ae55359b4cce0f896dac46a8"),
+        ):
+            old = profiles._PREVIOUS_SNIPPETS[kind]
+            self.assertEqual(sha256(old).hexdigest(), fingerprint)
+            new = (_MODULE_DIR / f"{kind}.md").read_bytes().rstrip(b"\n")
+            self.assertNotEqual(new, old)
+            for eol in (b"\n", b"\r\n"):
+                with self.subTest(kind=kind, eol=eol):
+                    before = b"\xff\x00" + old + b"\n" + profiles.BEGIN_MARKER + b"\nrule\r\n"
+                    after = eol + b"later\n" + profiles.END_MARKER + b"\r\n\xfe" + old
+                    result = profiles.render(before + old + after, kind)
+                    self.assertEqual(result, before + new + after)
+                    self.assertEqual(profiles.render(result, kind), result)
+
     def setUp(self) -> None:
         self.agents_snippet = (_MODULE_DIR / "agents.md").read_bytes().rstrip(b"\r\n")
         self.skill_snippet = (_MODULE_DIR / "skill.md").read_bytes().rstrip(b"\r\n")
@@ -264,6 +283,19 @@ class MarkerAndInputRejectionTests(unittest.TestCase):
 
 
 class ConflictDetectionTests(unittest.TestCase):
+    def test_rejects_old_duplicates_mixed_versions_wrong_kind_and_edits(self) -> None:
+        for kind, other in (("agents", "skill"), ("skill", "agents")):
+            old = profiles._PREVIOUS_SNIPPETS[kind]
+            wrong = profiles._PREVIOUS_SNIPPETS[other]
+            new = (_MODULE_DIR / f"{kind}.md").read_bytes().rstrip(b"\n")
+            for lines in (
+                (old, old), (new, old), (old, new), (wrong,), (old, wrong),
+                (old + b" ",), (old.replace(b"1..20", b"1..21"),),
+                (old, b"broxy-vint act check " + CANARY),
+            ):
+                with self.subTest(kind=kind):
+                    self.assertRejectsConflictWithoutLeak(b"\r\n".join(lines) + b"\r\n", kind)
+
     def setUp(self) -> None:
         self.agents_snippet = (_MODULE_DIR / "agents.md").read_bytes().rstrip(b"\r\n")
         self.skill_snippet = (_MODULE_DIR / "skill.md").read_bytes().rstrip(b"\r\n")
@@ -352,17 +384,18 @@ class SnippetAndPurityContractTests(unittest.TestCase):
                 re.search(r"(?:^|[\s(`\"'])/[a-zA-Z0-9._-]+/", text),
                 f"{name} must not contain absolute filesystem paths",
             )
-            numbers = re.findall(r"\d+", text)
-            self.assertEqual(
-                numbers,
-                ["1", "20"],
-                f"{name} must not embed arbitrary metrics or personal numbers",
-            )
+            self.assertNotIn("1..20", text)
 
             for required in (
                 "~/.local/bin/broxy-vint act EVENT",
                 "act check -- git status --short",
-                'act read:missing_detail log slice "<ref>" 1..20',
+                "broxy-vint act read:missing_detail",
+                'log facts --field status -- "$ref" "$key"',
+                'log grep -C 0 -- "$ref" "$pattern"',
+                'log grep -C 3',
+                'log triage "$ref"',
+                'log slice --max-bytes 4096 -- "$ref" "$range"',
+                "BROXY_FEEDBACK=0",
                 "`start`",
                 "`check`",
                 "`read[:REASON]`",
