@@ -207,7 +207,7 @@ impl Collector {
     }
 
     fn inspect_words(&mut self, words: &[Word], env: &TaintEnv) {
-        let index = executable(words);
+        let (index, _) = executable(words);
         let Some((name, args)) = words.get(index..).and_then(<[_]>::split_first) else {
             return;
         };

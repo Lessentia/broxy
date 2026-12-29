@@ -4,7 +4,7 @@ use super::options::Options;
 use super::{
     ALWAYS_DESTRUCTIVE, EXFIL_SINKS, Word, WordKind, command_basename, is_shell_interpreter,
 };
-use super::{destructive, git_policy, sed};
+use super::{Arguments, destructive, git_policy, sed};
 
 pub(super) enum Effect {
     Read(WordKind),
@@ -27,20 +27,23 @@ impl Effect {
     }
 }
 
-pub(super) fn lower(command: &str, args: &[Word]) -> Vec<Effect> {
+pub(super) fn lower(command: &str, args: &[Word], arguments: Arguments) -> Vec<Effect> {
     let opts = Options::parse(command, args);
     let operands: Vec<_> = opts.operands.iter().filter_map(|&i| args.get(i)).collect();
     let mut effects = match command {
         "cp" | "ln" | "install" => copy(&opts, args, &operands),
-        "sed" => sed::effects(&opts, args, &operands),
+        "sed" => sed::effects(&opts, args, &operands, arguments),
         "git" => {
             let mut out: Vec<Effect> = destructive::git(&opts, args).into_iter().collect();
-            out.extend(git_policy::effects(&opts, args));
+            out.extend(git_policy::effects(&opts, args, arguments));
             out
         }
         "rsync" => destructive::rsync(&opts, args).into_iter().collect(),
         "find" => destructive::find(&opts, args).into_iter().collect(),
-        "dd" => args.iter().flat_map(destructive::dd).collect(),
+        "dd" => args
+            .iter()
+            .flat_map(|w| destructive::dd(w, arguments))
+            .collect(),
         "rm" | "chmod" | "chown" => destructive::recursive(command, &opts, &operands),
         "tee" | "truncate" | "mv" => {
             let mut writes: Vec<_> = operands
