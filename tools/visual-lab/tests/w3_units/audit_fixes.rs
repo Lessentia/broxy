@@ -35,6 +35,51 @@ fn load_sans() -> Result<Vec<u8>> {
 }
 
 #[test]
+fn post_mask_checks_use_the_final_pixels() -> Result<()> {
+    use crate::shell::w3_metrics::post_mask_objects;
+
+    let mut img = RgbImageBuf::new(400, 400, [255, 255, 255])?;
+    assert_eq!(post_mask_objects(&img, |_| Ok(0))?, (0, 0));
+    assert_eq!(post_mask_objects(&img, |_| Ok(1))?, (1, 0));
+    assert_eq!(post_mask_objects(&img, |_| Err(Failure::Guard)), Err(Failure::Guard));
+    let qr = encode_qr_rgb("ST00012|Name=ООО Синтез|PayeeINN=7707083893", "utf-8", 280)?;
+    img.blit(40, 60, &qr);
+    let (faces_after, barcodes_after) = post_mask_objects(&img, |_| Ok(0))?;
+    assert!(barcodes_after > 0);
+    let result = PostMaskLeaks {
+        faces_after,
+        barcodes_after,
+        post_verified: true,
+        ..PostMaskLeaks::zero()
+    };
+    assert!(!result.is_verified());
+    Ok(())
+}
+
+#[test]
+fn skipped_post_mask_checks_are_not_reported_as_zero_detections() {
+    use crate::shell::{ort_ocr::OcrTimings, ort_vision::VisionGuardOutput, w3_metrics::build_scenario_json};
+    let vis = VisionGuardOutput {
+        faces: vec![],
+        stamps_sigs_nn: vec![],
+        residual_graphics: vec![],
+        yunet_ns: 0,
+        rf_detr_ns: 0,
+        residual_ns: 0,
+    };
+    let report = build_scenario_json(
+        "blocked",
+        ("blocked", None, OcrTimings::default(), 0.0),
+        ("clear", &[], 0),
+        (&vis, None),
+        (serde_json::Value::Null, PostMaskLeaks::zero(), 0),
+    );
+    for key in ["/barcodes/after_mask_count", "/visual_pii/faces_after_mask"] {
+        assert_eq!(report.pointer(key), Some(&serde_json::Value::Null));
+    }
+}
+
+#[test]
 fn fail_closed_page_never_writes_and_removes_stale_masked_png() -> Result<()> {
     let dir = std::env::temp_dir().join(format!("broxy-w3-failclosed-{}", std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|_| Failure::Export)?;

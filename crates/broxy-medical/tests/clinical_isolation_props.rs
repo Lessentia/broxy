@@ -10,6 +10,63 @@ use broxy_medical::{
 };
 use proptest::prelude::*;
 
+#[test]
+fn bundle_dates_follow_the_subject_before_and_after_patient_entries()
+-> Result<(), Box<dyn std::error::Error>> {
+    let anchor = TimelineAnchor::new(ClinicalDate::new(2026, 2, 3)?);
+    let earlier = ClinicalDate::new(2026, 2, 1)?;
+    let later = ClinicalDate::new(2026, 2, 3)?;
+    let a = anchor.derive_sub_episode(1);
+    let b = anchor.derive_sub_episode(2);
+    assert_ne!(a.shift(later)?, b.shift(later)?);
+    let input = r#"{"resourceType":"Bundle","entry":[
+        {"resource":{"resourceType":"Observation","subject":{"reference":"urn:uuid:pat-b"},"effectiveDateTime":"2026-02-03"}},
+        {"resource":{"resourceType":"Patient","id":"pat-a"}},
+        {"resource":{"resourceType":"Observation","subject":{"reference":"Patient/pat-a"},"effectiveDateTime":"2026-02-01"}},
+        {"fullUrl":"urn:uuid:pat-b","resource":{"resourceType":"Patient","id":"pat-b"}},
+        {"resource":{"resourceType":"Observation","subject":{"reference":"Patient/pat-a"},"effectiveDateTime":"2026-02-03"}}
+    ]}"#;
+    let report = scrub_clinical_json(input, anchor)?;
+    let output: serde_json::Value = serde_json::from_str(&report.scrubbed)?;
+    let entries = &output["entry"];
+    assert_eq!(
+        entries[0]["resource"]["effectiveDateTime"],
+        b.shift(later)?.format_marker()
+    );
+    assert_eq!(
+        entries[2]["resource"]["effectiveDateTime"],
+        a.shift(earlier)?.format_marker()
+    );
+    assert_eq!(
+        entries[4]["resource"]["effectiveDateTime"],
+        a.shift(later)?.format_marker()
+    );
+    for raw in ["subject", "pat-a", "pat-b", "fullUrl"] {
+        assert!(!report.scrubbed.contains(raw));
+    }
+    Ok(())
+}
+
+#[test]
+fn unresolved_bundle_subjects_do_not_select_a_patient_by_position()
+-> Result<(), Box<dyn std::error::Error>> {
+    let anchor = TimelineAnchor::new(ClinicalDate::new(2026, 2, 3)?);
+    for reference in ["Patient/duplicate", "Patient/unknown"] {
+        let input = serde_json::json!({"resourceType": "Bundle", "entry": [
+            {"resource": {"resourceType": "Patient", "id": "duplicate"}},
+            {"resource": {"resourceType": "Patient", "id": "duplicate"}},
+            {"resource": {"resourceType": "Observation", "subject": {"reference": reference}}}
+        ]});
+        let Err(broxy_medical::MedicalError::InvalidJson(message)) =
+            scrub_clinical_json(&input.to_string(), anchor)
+        else {
+            return Err("expected a bundle reference error".into());
+        };
+        assert!(!message.contains(reference));
+    }
+    Ok(())
+}
+
 fn gate_cases(default: u32) -> u32 {
     std::env::var("BROXY_GATE_CASES")
         .ok()
@@ -84,7 +141,7 @@ proptest! {
 
     #[test]
     fn prop_fhir_references_stripped_and_multi_patient_bundle_risk_is_order_invariant(
-        pat_id in "[a-z0-9]{4,12}",
+        pat_id in "p-[a-z0-9]{4,12}",
         display_name in "[А-Я][а-я]{4,10} [А-Я][а-я]{4,10}",
         reverse_order in any::<bool>(),
     ) {

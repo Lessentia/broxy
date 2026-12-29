@@ -1,7 +1,7 @@
 //! Compose canonical node IDs from parser events. A collection stores one ID per
 //! edge, so aliases need neither recursive expansion nor subtree cloning.
 mod integer;
-mod scalar;
+pub(super) mod scalar;
 
 use saphyr_parser::{Event, Marker, Parser, Span, Tag};
 use std::collections::{BTreeMap, HashMap};

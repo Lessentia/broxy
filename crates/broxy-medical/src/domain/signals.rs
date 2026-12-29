@@ -41,9 +41,10 @@ impl SignalPreservationReport {
 pub fn extract_clinical_signals(text: &str) -> ClinicalSignals {
     let mut signals = ClinicalSignals::default();
     extract_icd10(text, &mut signals.icd10_codes);
-    extract_dosages(text, &mut signals.dosages);
-    extract_vitals(text, &mut signals.vitals);
-    extract_labs(text, &mut signals.lab_tokens);
+    let tokens = signal_tokens(text);
+    extract_dosages(&tokens, &mut signals.dosages);
+    extract_vitals(&tokens, &mut signals.vitals);
+    extract_labs(&tokens, &mut signals.lab_tokens);
     signals
 }
 
@@ -110,11 +111,68 @@ pub fn is_valid_icd10(token: &str) -> bool {
 
 const DOSAGE_UNITS: &[&str] = &["мкг", "мг", "мл", "ме", "ед", "г", "mcg", "mg", "ml", "iu"];
 
-fn extract_dosages(text: &str, out: &mut BTreeSet<String>) {
-    let tokens: Vec<&str> = text
-        .split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')' | ':' | '"'))
-        .filter(|s| !s.is_empty())
-        .collect();
+fn signal_tokens(text: &str) -> Vec<&str> {
+    let mut tokens = Vec::new();
+    let mut start = 0;
+    let bytes = text.as_bytes();
+    for (i, ch) in text.char_indices() {
+        if ch == ','
+            && i > start
+            && bytes
+                .get(start..i)
+                .is_some_and(|n| n.iter().all(u8::is_ascii_digit))
+            && text
+                .get(i + 1..)
+                .is_some_and(|tail| starts_fraction(tail, tokens.last().copied()))
+        {
+            continue;
+        }
+        if signal_separator(ch) {
+            if let Some(token) = text.get(start..i).filter(|s| !s.is_empty()) {
+                tokens.push(token);
+            }
+            start = i + ch.len_utf8();
+        }
+    }
+    if let Some(token) = text.get(start..).filter(|s| !s.is_empty()) {
+        tokens.push(token);
+    }
+    tokens
+}
+
+fn signal_separator(ch: char) -> bool {
+    ch.is_whitespace() || matches!(ch, ',' | ';' | '(' | ')' | ':' | '=' | '"')
+}
+
+fn starts_fraction(after_comma: &str, label: Option<&str>) -> bool {
+    let rest = after_comma.trim_start_matches(|ch: char| ch.is_ascii_digit());
+    // In "HR 80,0.5 mg" the digits start a new dose with its own decimal point.
+    if rest.len() == after_comma.len()
+        || rest
+            .strip_prefix('.')
+            .is_some_and(|s| s.starts_with(|ch: char| ch.is_ascii_digit()))
+    {
+        return false;
+    }
+    let Some(name) = label else { return true };
+    // SpO2 accepts whole numbers only. In "SpO2 98,0,5 mg" the second comma belongs to the dose.
+    if name.eq_ignore_ascii_case("spo2") && rest.starts_with(',') {
+        return false;
+    }
+    if matches!(
+        name.to_lowercase().as_str(),
+        "spo2" | "hr" | "чсс" | "t" | "т" | "temp"
+    ) {
+        return !rest
+            .trim_start()
+            .split(signal_separator)
+            .next()
+            .is_some_and(is_dosage_unit);
+    }
+    true
+}
+
+fn extract_dosages(tokens: &[&str], out: &mut BTreeSet<String>) {
     for (idx, &tok) in tokens.iter().enumerate() {
         if let Some((num, unit)) = split_num_unit(tok)
             && is_dosage_unit(unit)
@@ -140,11 +198,7 @@ fn normalize_unit(unit: &str) -> String {
     unit.trim_matches('.').to_lowercase()
 }
 
-fn extract_vitals(text: &str, out: &mut BTreeSet<String>) {
-    let tokens: Vec<&str> = text
-        .split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')' | ':' | '"'))
-        .filter(|s| !s.is_empty())
-        .collect();
+fn extract_vitals(tokens: &[&str], out: &mut BTreeSet<String>) {
     for (idx, &tok) in tokens.iter().enumerate() {
         let lower = tok.to_lowercase();
         let Some(&next) = tokens.get(idx + 1) else {
@@ -195,11 +249,7 @@ const LAB_NAMES: &[(&str, &str)] = &[
     ("glu", "Glu"),
 ];
 
-fn extract_labs(text: &str, out: &mut BTreeSet<String>) {
-    let tokens: Vec<&str> = text
-        .split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')' | ':' | '=' | '"'))
-        .filter(|s| !s.is_empty())
-        .collect();
+fn extract_labs(tokens: &[&str], out: &mut BTreeSet<String>) {
     for (idx, &tok) in tokens.iter().enumerate() {
         let lower = tok.to_lowercase();
         let Some((_, canonical)) = LAB_NAMES.iter().find(|(k, _)| *k == lower) else {

@@ -69,8 +69,9 @@ def render_patient(job, idx, private, public):
 
 
 def main():
+    decode_only = flash_r6.parse_decode_only()
     batch = Batch(PAT_V2_DIR, flash_r6.system_prompt(), "v2_id", "q", render_patient, count=2)
-    run_batch(batch, build_jobs(), flash_r6.TRANSPORT, "--decode-only" in sys.argv, workers=10)
+    run_batch(batch, build_jobs(), flash_r6.TRANSPORT, decode_only, workers=10)
 
 
 if __name__ == "__main__":

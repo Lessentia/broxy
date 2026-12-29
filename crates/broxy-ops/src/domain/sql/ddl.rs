@@ -232,8 +232,14 @@ impl Parser {
             self.any(&["CASCADE", "RESTRICT"]);
             return Ok(());
         }
+        let index = self.spelling(0) == "INDEX";
         self.object_kind()?;
-        self.eat("CONCURRENTLY");
+        if index && self.eat("CONCURRENTLY") {
+            self.if_exists()?;
+            self.name()?;
+            self.eat("RESTRICT");
+            return Ok(());
+        }
         self.if_exists()?;
         self.list(Self::name)?;
         self.any(&["CASCADE", "RESTRICT"]);

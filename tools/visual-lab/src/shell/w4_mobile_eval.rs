@@ -97,14 +97,7 @@ fn finish_readable_raster(
         MaskRenderReport::default()
     };
     prune_unrecoverable_aliases(&mut aliases, &mask_report);
-    let leaks = verify_post_mask_leaks(
-        doc,
-        &masked,
-        &mut eng.ocr,
-        &mut eng.vision,
-        (!scan.faces.is_empty(), !scan.barcodes.is_empty(), true),
-        Some(&gate),
-    )?;
+    let leaks = verify_post_mask_leaks(doc, &masked, &mut eng.ocr, &mut eng.vision, &gate)?;
     let acc = char_accuracy(&doc.expected_lines.join("\n"), &scan.ocr_doc.full_text);
     let fp_count = if doc.canaries.is_empty() {
         gate.redacted_lines + scan.residual_graphics.len() + scan.stamps_sigs_nn.len()
