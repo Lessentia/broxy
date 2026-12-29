@@ -3,6 +3,7 @@ use super::{Ends, FieldKind, Lead, Lexeme, Space, Token, ValueIntro};
 use crate::domain::fingerprint::{
     bare_colon_identity, environment_marker, host_key, host_range, identity_key, sensitive_key,
 };
+use crate::domain::unicode::{is_horizontal_space as hsp, is_json_space as jsp};
 use broxy_vault::RefKind;
 
 pub(in crate::domain) fn identities(
@@ -79,9 +80,9 @@ fn key_before(
 
 // The key and value may arrive in separate frames with arbitrary JSON whitespace.
 fn incomplete(text: &str, handles: &[(usize, usize)], ends: &mut Ends) -> Option<Lexeme> {
-    let head = text.trim_end_matches([' ', '\t', '\r', '\n']);
+    let head = text.trim_end_matches(jsp);
     let (before_sep, has_sep) = match head.strip_suffix([':', '=']) {
-        Some(before) => (before.trim_end_matches([' ', '\t', '\r', '\n']), true),
+        Some(before) => (before.trim_end_matches(jsp), true),
         None => (head, false),
     };
     let (context, _, quoted) = key_before(before_sep, true, false)?;
@@ -122,7 +123,7 @@ fn field(
     has_unicode: bool,
     ends: &mut Ends,
 ) -> Option<Lexeme> {
-    let head_all = text[..sep].trim_end_matches([' ', '\t', '\r', '\n']);
+    let head_all = text[..sep].trim_end_matches(jsp);
     let (mut context, key, quoted) = key_before(head_all, fingerprint, has_unicode)?;
     if !quoted && text[head_all.len()..sep].contains(['\r', '\n']) {
         return None;
@@ -136,9 +137,9 @@ fn field(
     }
     let after_sep = &text[sep + 1..];
     let tail = if quoted {
-        after_sep.trim_start_matches([' ', '\t', '\r', '\n'])
+        after_sep.trim_start_matches(jsp)
     } else {
-        after_sep.trim_start_matches([' ', '\t'])
+        after_sep.trim_start_matches(hsp)
     };
     let layout = if quoted {
         Space::Json

@@ -178,6 +178,47 @@ impl Syntax {
             .filter_map(move |&(at, lead)| (at == cut).then_some(lead))
     }
 
+    pub(super) fn project(&mut self, view: &super::unicode::CfView) {
+        let map_pair = |pair: &mut (usize, usize)| {
+            let s = view.orig_start(pair.0);
+            let e = if pair.0 == pair.1 {
+                s
+            } else {
+                view.orig_end(pair.1).max(s)
+            };
+            *pair = (s, e);
+        };
+        for pair in &mut self.breaks {
+            map_pair(pair);
+        }
+        for pair in &mut self.public {
+            map_pair(pair);
+        }
+        for pair in &mut self.parameters {
+            map_pair(pair);
+        }
+        for pair in &mut self.digests {
+            map_pair(pair);
+        }
+        for pair in &mut self.contexts {
+            let s = view.orig_start(pair.0);
+            let e = view.orig_end_or_eof(pair.1).max(s);
+            *pair = (s, e);
+        }
+        for (end, _) in &mut self.cuts {
+            *end = view.orig_end(*end);
+        }
+        for (start, _) in &mut self.data_units {
+            *start = view.orig_start(*start);
+        }
+        for (at, _) in &mut self.field_tails {
+            *at = view.orig_end(*at);
+        }
+        for claim in &mut self.claims {
+            *claim = view.project_span(*claim);
+        }
+    }
+
     fn integrity(&mut self, text: &str, start: usize, left: Left, rules: &Rules) {
         let tail = &text[start..];
         let Some((prefix, size)) = [("sha256-", 32usize), ("sha384-", 48), ("sha512-", 64)]

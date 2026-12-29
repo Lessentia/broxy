@@ -1,19 +1,44 @@
 //! Deterministic structural guards for Conformal Risk-Controlled early-exit cascade.
 
-use super::super::{
-    adjudicate::{Genre, at_sentence_start, is_non_name_sentence_starter, is_non_person_cap},
-    surface,
-};
+mod code_guard;
+mod safe_numbers;
 
-/// Detects unmasked numeric IDs, CVC/PIN/INN/SNILS runs, date/grouped numeric codes,
-/// or percentage/address numbers outside armored lock ranges.
-#[must_use]
-pub fn has_unmasked_digit_sequence(text: &str) -> bool {
-    let locked = if text.contains(['@', '{', '<']) {
+pub(crate) use code_guard::has_high_entropy_ascii_token;
+pub use code_guard::has_suspicious_code_text_token;
+pub use safe_numbers::{SafeNumericKind, SafeNumericSpan, safe_numeric_spans};
+
+use super::super::adjudicate::{
+    Genre, at_sentence_start, is_init_surname_or_name, is_non_name_sentence_starter,
+    is_non_person_cap, is_short_asian_caps, minzdrav_drug_table_numeric_range,
+};
+use std::ops::Range;
+
+fn merged_excluded_ranges(text: &str) -> Vec<Range<usize>> {
+    let mut ranges = if text.contains(['@', '{', '<']) {
         broxy_proxy::domain::gate2_proto::armored_ranges(text)
     } else {
         Vec::new()
     };
+    ranges.extend(safe_numeric_spans(text).into_iter().map(|s| s.range));
+    ranges.sort_unstable_by_key(|r| r.start);
+    let mut merged: Vec<Range<usize>> = Vec::with_capacity(ranges.len());
+    for r in ranges {
+        if let Some(last) = merged.last_mut()
+            && r.start <= last.end
+        {
+            last.end = last.end.max(r.end);
+        } else {
+            merged.push(r);
+        }
+    }
+    merged
+}
+
+/// Detects unmasked numeric IDs, CVC/PIN/INN/SNILS runs, date/grouped numeric codes,
+/// or percentage/address numbers outside armored lock ranges and typed safe public numbers.
+#[must_use]
+pub fn has_unmasked_digit_sequence(text: &str) -> bool {
+    let locked = merged_excluded_ranges(text);
     let mut group_digits = 0usize;
     let mut group_runs = 0usize;
     let mut run_start: Option<usize> = None;
@@ -71,6 +96,12 @@ fn has_sensitive_digit_context(text: &str, start: usize, end: usize) -> bool {
     };
     let trimmed = prefix.trim_end();
     if trimmed.ends_with('№') {
+        if text
+            .get(start..)
+            .is_some_and(safe_numbers::starts_with_fz_number)
+        {
+            return false;
+        }
         return true;
     }
     let low = trimmed.to_lowercase().replace('ё', "е");
@@ -81,9 +112,14 @@ fn has_sensitive_digit_context(text: &str, start: usize, end: usize) -> bool {
         "стр.",
         "каб.",
         "оф.",
+        "д",
+        "кв",
+        "корп",
+        "стр",
+        "каб",
+        "оф",
         "дом",
         "подъезд",
-        "кв",
         "cvc",
         "cvv",
         "пин",
@@ -95,164 +131,15 @@ fn has_sensitive_digit_context(text: &str, start: usize, end: usize) -> bool {
     })
 }
 
-/// Detects unmasked high-entropy ASCII tokens anywhere and quoted/commented personal
-/// or Cyrillic tokens in code snippets (while permitting pure 1C/SQL declarations).
-#[must_use]
-pub fn has_suspicious_code_text_token(text: &str, genre: Genre) -> bool {
-    if has_high_entropy_ascii_token(text) {
-        return true;
-    }
-    let code_like = genre == Genre::Code
-        || text.contains("//")
-        || text.contains("--")
-        || text.contains("/*")
-        || text.contains('`')
-        || text.contains('#');
-    if !code_like {
-        return false;
-    }
-    if surface::declaration(text) {
-        return false;
-    }
-    scan_code_literals_and_comments(text)
-}
-
-fn has_high_entropy_ascii_token(text: &str) -> bool {
-    let locked = if text.contains(['@', '{', '<']) {
-        broxy_proxy::domain::gate2_proto::armored_ranges(text)
-    } else {
-        Vec::new()
-    };
-    let mut start: Option<usize> = None;
-    for (idx, ch) in text
-        .char_indices()
-        .chain(std::iter::once((text.len(), ' ')))
-    {
-        let token_char = ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-');
-        if token_char {
-            start.get_or_insert(idx);
-            continue;
-        }
-        if let Some(a) = start.take()
-            && !locked.iter().any(|r| r.start < idx && a < r.end)
-            && let Some(tok) = text.get(a..idx)
-        {
-            let has_digit = tok.bytes().any(|b| b.is_ascii_digit());
-            let has_upper = tok.bytes().any(|b| b.is_ascii_uppercase());
-            let has_lower = tok.bytes().any(|b| b.is_ascii_lowercase());
-            if (tok.len() >= 16 && has_digit && has_upper && has_lower)
-                || (tok.len() >= 24 && has_digit && (has_upper || has_lower))
-            {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-fn scan_code_literals_and_comments(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let mut i = 0usize;
-    while let Some(&b) = bytes.get(i) {
-        let next = bytes.get(i + 1).copied();
-        if (b == b'/' && next == Some(b'/')) || (b == b'-' && next == Some(b'-')) {
-            let body_start = i + 2;
-            let end = text
-                .get(body_start..)
-                .and_then(|s| s.find('\n'))
-                .map_or(text.len(), |off| body_start + off);
-            if text
-                .get(body_start..end)
-                .is_none_or(|comment| comment.chars().any(char::is_alphabetic))
-            {
-                return true;
-            }
-            i = end;
-            continue;
-        }
-        if b == b'/' && next == Some(b'*') {
-            let body_start = i + 2;
-            let Some(rel_end) = text.get(body_start..).and_then(|s| s.find("*/")) else {
-                return true;
-            };
-            if text
-                .get(body_start..body_start + rel_end)
-                .is_none_or(|comment| comment.chars().any(char::is_alphabetic))
-            {
-                return true;
-            }
-            i = body_start + rel_end + 2;
-            continue;
-        }
-        if b == b'#' {
-            let body_start = i + 1;
-            let end = text
-                .get(body_start..)
-                .and_then(|s| s.find('\n'))
-                .map_or(text.len(), |off| body_start + off);
-            if text
-                .get(body_start..end)
-                .is_none_or(|comment| comment.chars().any(char::is_alphabetic))
-            {
-                return true;
-            }
-            i = end;
-            continue;
-        }
-        if matches!(b, b'"' | b'\'' | b'`') {
-            let quote = b;
-            let body_start = i + 1;
-            let Some(rel_end) = text
-                .get(body_start..)
-                .and_then(|s| s.as_bytes().iter().position(|&c| c == quote))
-            else {
-                return true;
-            };
-            let Some(literal) = text.get(body_start..body_start + rel_end) else {
-                return true;
-            };
-            if is_suspicious_code_literal(literal) {
-                return true;
-            }
-            i = body_start + rel_end + 1;
-            continue;
-        }
-        let step = text
-            .get(i..)
-            .and_then(|s| s.chars().next())
-            .map_or(1, char::len_utf8);
-        i += step;
-    }
-    false
-}
-
-fn is_suspicious_code_literal(literal: &str) -> bool {
-    if literal.chars().any(|c| !c.is_ascii() && c.is_alphabetic()) {
-        return true;
-    }
-    if literal.contains(['@', ':']) || literal.len() > 24 {
-        return true;
-    }
-    if literal.split_whitespace().count() >= 2 {
-        return true;
-    }
-    has_unmasked_digit_sequence(literal)
-}
-
 /// Closed-world fast-exit guard for sentence-initial capitalized words and mid-sentence
 /// Latin title-case words that `Priors::assess` intentionally leaves unflagged to avoid FP.
-/// Escalating unknown sentence-initial tokens to `Base` guarantees 0 leaks on single-word
-/// given names or unlisted surnames at sentence start while keeping 0 FP regression.
 #[must_use]
 pub fn has_unvetted_initial_cap(text: &str, genre: Genre) -> bool {
     if genre == Genre::Code {
         return false;
     }
-    let locked = if text.contains(['@', '{', '<']) {
-        broxy_proxy::domain::gate2_proto::armored_ranges(text)
-    } else {
-        Vec::new()
-    };
+    let locked = merged_excluded_ranges(text);
+    let inn_head_end = minzdrav_drug_table_numeric_range(text).map(|r| r.start);
     let mut start: Option<usize> = None;
     for (idx, ch) in text
         .char_indices()
@@ -276,9 +163,15 @@ pub fn has_unvetted_initial_cap(text: &str, genre: Genre) -> bool {
         }
         let all_caps = word.chars().all(char::is_uppercase);
         if all_caps && word.chars().count() <= 4 {
+            if is_short_asian_caps(word) {
+                return true;
+            }
             continue;
         }
         if at_sentence_start(text, a) {
+            if inn_head_end.is_some_and(|end| idx <= end) {
+                continue;
+            }
             if !is_vetted_cascade_starter(word) {
                 return true;
             }
@@ -294,7 +187,8 @@ fn is_vetted_cascade_starter(word: &str) -> bool {
         return true;
     }
     let low = word.to_lowercase().replace('ё', "е");
-    low.chars().count() >= 8
+    let chars = low.chars().count();
+    if chars >= 8
         && [
             "ельную",
             "ивную",
@@ -307,6 +201,49 @@ fn is_vetted_cascade_starter(word: &str) -> bool {
             "ским",
             "ское",
             "ские",
+        ]
+        .iter()
+        .any(|suf| low.ends_with(suf))
+    {
+        return true;
+    }
+    let surname_sky = ["овский", "евский", "инский", "овская", "евская", "инская"]
+        .iter()
+        .any(|s| low.ends_with(s));
+    chars >= 7
+        && !is_init_surname_or_name(&low)
+        && !surname_sky
+        && [
+            "ание",
+            "ение",
+            "ость",
+            "ство",
+            "ический",
+            "ическая",
+            "ическое",
+            "ические",
+            "альный",
+            "альная",
+            "альное",
+            "альные",
+            "онный",
+            "онная",
+            "онное",
+            "онные",
+            "ивный",
+            "ивная",
+            "ивное",
+            "ивные",
+            "овый",
+            "овая",
+            "овое",
+            "овые",
+            "ский",
+            "ская",
+            "ское",
+            "ские",
+            "тель",
+            "теля",
         ]
         .iter()
         .any(|suf| low.ends_with(suf))

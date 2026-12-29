@@ -120,8 +120,20 @@ impl OutputAvailability {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::SafeTriage { .. } => "partial_safe_summary",
-            Self::PartialRawStream { .. } => "partial_stream",
+            Self::SafeTriage { prefix_lines } => match prefix_lines {
+                Some(0) => "refused_none",
+                Some(_) | None => "partial_safe_summary",
+            },
+            Self::PartialRawStream {
+                stdout_bytes,
+                stderr_bytes,
+            } => {
+                if stdout_bytes > 0 || stderr_bytes > 0 {
+                    "partial_stream"
+                } else {
+                    "refused_none"
+                }
+            }
             Self::RefusedNone => "refused_none",
         }
     }
@@ -129,8 +141,20 @@ impl OutputAvailability {
     #[must_use]
     pub const fn artifact(self) -> RecoveryArtifact {
         match self {
-            Self::SafeTriage { .. } => RecoveryArtifact::SafeSummary,
-            Self::PartialRawStream { .. } => RecoveryArtifact::PartialStream,
+            Self::SafeTriage { prefix_lines } => match prefix_lines {
+                Some(0) => RecoveryArtifact::None,
+                Some(_) | None => RecoveryArtifact::SafeSummary,
+            },
+            Self::PartialRawStream {
+                stdout_bytes,
+                stderr_bytes,
+            } => {
+                if stdout_bytes > 0 || stderr_bytes > 0 {
+                    RecoveryArtifact::PartialStream
+                } else {
+                    RecoveryArtifact::None
+                }
+            }
             Self::RefusedNone => RecoveryArtifact::None,
         }
     }

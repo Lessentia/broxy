@@ -4,6 +4,7 @@ use super::{DetectedSpan, Left, RefKind, ScanPolicy, is_field_name};
 /// and RFC-4122 UUIDs (36 chars `8-4-4-4-12`).
 pub(super) fn find_hashes_and_uuids(
     text: &str,
+    cf: &[bool],
     policy: &ScanPolicy,
     left: Left,
     out: &mut Vec<DetectedSpan>,
@@ -13,52 +14,110 @@ pub(super) fn find_hashes_and_uuids(
         let mut at = run.start;
         while at < run.end {
             let start = at;
-            while bytes.get(at).is_some_and(u8::is_ascii_hexdigit) {
+            while at < run.end && bytes.get(at).is_some_and(u8::is_ascii_hexdigit) {
                 at += 1;
             }
             if at == start {
                 at += 1;
                 continue;
             }
-            if start == 0 && left.ascii_word()
-                || start
-                    .checked_sub(1)
-                    .and_then(|i| bytes.get(i))
-                    .is_some_and(|&b| is_word_byte(b))
+            if let Some((end, kind)) = match_at((bytes, cf), left, (start, at), run.end) {
+                push_hash_span(text, policy, (start, end), kind, out);
+                at = end;
+            } else if !cf.is_empty()
+                && let Some((hit_start, end, kind)) =
+                    match_cf_aligned((bytes, cf), left, (start, at), run.end)
             {
-                continue;
+                push_hash_span(text, policy, (hit_start, end), kind, out);
+                at = end;
             }
-            let kind = match at - start {
-                8 => {
-                    let Some(end) = match_uuid_at(bytes, start) else {
-                        continue;
-                    };
-                    if bytes.get(end).is_some_and(|&b| is_word_byte(b)) {
-                        continue;
-                    }
-                    at = end;
-                    RefKind::Uuid
-                }
-                64 => RefKind::Sha256,
-                40 | 128 => RefKind::Hash,
-                _ => continue,
-            };
-            if bytes.get(at).is_some_and(|&b| is_word_byte(b)) {
-                continue;
-            }
-            let assignment = (kind != RefKind::Uuid && policy.secrets.is_enabled())
-                .then(|| ambiguous_hex_assignment(&text[..start]))
-                .flatten();
-            let (kind, context_start) =
-                assignment.map_or((kind, start), |key| (RefKind::Secret, key));
-            out.push(DetectedSpan {
-                start,
-                end: at,
-                context_start,
-                kind,
-            });
         }
     }
+}
+
+fn push_hash_span(
+    text: &str,
+    policy: &ScanPolicy,
+    (start, end): (usize, usize),
+    kind: RefKind,
+    out: &mut Vec<DetectedSpan>,
+) {
+    let assignment = (kind != RefKind::Uuid && policy.secrets.is_enabled())
+        .then(|| ambiguous_hex_assignment(&text[..start]))
+        .flatten();
+    let (kind, context_start) = assignment.map_or((kind, start), |key| (RefKind::Secret, key));
+    out.push(DetectedSpan {
+        start,
+        end,
+        context_start,
+        kind,
+    });
+}
+
+fn match_at(
+    (bytes, cf): (&[u8], &[bool]),
+    left: Left,
+    (start, hex_end): (usize, usize),
+    run_end: usize,
+) -> Option<(usize, RefKind)> {
+    if !left_ok(bytes, cf, left, start) {
+        return None;
+    }
+    match hex_end - start {
+        8 => {
+            let end = match_uuid_at(bytes, start)?;
+            (end <= run_end && right_ok(bytes, cf, end)).then_some((end, RefKind::Uuid))
+        }
+        64 => right_ok(bytes, cf, hex_end).then_some((hex_end, RefKind::Sha256)),
+        40 | 128 => right_ok(bytes, cf, hex_end).then_some((hex_end, RefKind::Hash)),
+        _ if !cf.is_empty() => match_cf_fixed_hex(cf, start, hex_end),
+        _ => None,
+    }
+}
+
+fn match_cf_fixed_hex(cf: &[bool], start: usize, hex_end: usize) -> Option<(usize, RefKind)> {
+    for (len, kind) in [
+        (128, RefKind::Hash),
+        (64, RefKind::Sha256),
+        (40, RefKind::Hash),
+    ] {
+        let Some(end) = start.checked_add(len) else {
+            continue;
+        };
+        if end <= hex_end && cf.get(end).copied().unwrap_or(false) {
+            return Some((end, kind));
+        }
+    }
+    None
+}
+
+fn match_cf_aligned(
+    (bytes, cf): (&[u8], &[bool]),
+    left: Left,
+    (start, hex_end): (usize, usize),
+    run_end: usize,
+) -> Option<(usize, usize, RefKind)> {
+    for cand in (start + 1)..hex_end {
+        if cf.get(cand).copied().unwrap_or(false)
+            && let Some((end, kind)) = match_at((bytes, cf), left, (cand, hex_end), run_end)
+        {
+            return Some((cand, end, kind));
+        }
+    }
+    None
+}
+
+fn left_ok(bytes: &[u8], cf: &[bool], left: Left, start: usize) -> bool {
+    cf.get(start).copied().unwrap_or(false)
+        || !(start == 0 && left.ascii_word()
+            || start
+                .checked_sub(1)
+                .and_then(|i| bytes.get(i))
+                .is_some_and(|&b| is_word_byte(b)))
+}
+
+fn right_ok(bytes: &[u8], cf: &[bool], end: usize) -> bool {
+    cf.get(end).copied().unwrap_or(false) || !bytes.get(end).is_some_and(|&b| is_word_byte(b))
 }
 
 /// Clean digest handles include a preview. Only give a hash-shaped field value

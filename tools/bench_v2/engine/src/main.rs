@@ -5,6 +5,7 @@ mod calibration_ops;
 mod cmd_canary;
 mod cmd_diag;
 mod cmd_eval;
+mod cmd_invariants;
 mod cmd_parity;
 mod cmd_sweep;
 mod datasets;
@@ -16,6 +17,7 @@ use cache::Result;
 use cmd_canary::{CanaryArgs, cmd_canary_run};
 use cmd_diag::cmd_diag_dump;
 use cmd_eval::{EvalArgs, cmd_fit_and_eval};
+use cmd_invariants::cmd_invariants_6d;
 use cmd_parity::{ParityArgs, cmd_parity};
 use cmd_sweep::cmd_sweep_temp;
 use datasets::cmd_dump_protected;
@@ -123,7 +125,7 @@ fn write_output(out_path: Option<&str>, val: &Value) -> Result<()> {
 fn main() -> Result<()> {
     let raw: Vec<String> = env::args().skip(1).collect();
     let Some((cmd, rest)) = raw.split_first() else {
-        return Err("usage: bench-v2-engine <fit-and-eval|parity|sweep-temp|diag-dump|canary-run|dump-protected> --flag val ...".into());
+        return Err("usage: bench-v2-engine <fit-and-eval|parity|sweep-temp|diag-dump|canary-run|dump-protected|invariants-6d> --flag val ...".into());
     };
     let flags = parse_flags(rest)?;
     let out_path = flags.get("--out").map(String::as_str);
@@ -136,6 +138,7 @@ fn main() -> Result<()> {
         "sweep-temp" => run_sweep_cmd(&flags)?,
         "diag-dump" => cmd_diag_dump(&parse_eval_args(&flags)?)?,
         "canary-run" => run_canary_cmd(&flags)?,
+        "invariants-6d" => cmd_invariants_6d()?,
         "dump-protected" => cmd_dump_protected(
             PathBuf::from(req(&flags, "--repo")?).as_path(),
             PathBuf::from(req(&flags, "--out-dir")?).as_path(),

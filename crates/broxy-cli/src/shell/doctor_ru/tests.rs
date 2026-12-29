@@ -76,16 +76,17 @@ fn deidentified_cloud_and_standard_allow_openai() -> UnitResult {
 }
 
 #[test]
-fn runtime_parity_refuses_query_on_authority_and_userinfo_without_leaking() -> UnitResult {
-    // 1. `http://localhost?example=1`: runtime `ParsedUpstream::parse` keeps `?example=1` in host,
-    //    so `ru_sovereign` REFUSES it at runtime — doctor MUST also REFUSE and never print `example=1`.
+fn runtime_parity_parses_authority_host_and_refuses_userinfo_and_spoofed_query_fragment()
+-> UnitResult {
+    // 1. `http://localhost?example=1`: `ParsedUpstream::parse` extracts host `localhost`
+    //    (excluding query), so `ru_sovereign` ALLOWS it and never prints `example=1`.
     let mut query_cfg = BroxyConfig::parse_toml("[compliance.ru_152fz]\nenabled = true\n")?;
     query_cfg.proxy.upstream = "http://localhost?example=1".to_owned();
     let query_report = evaluate_egress_route(&query_cfg, UpstreamOrigin::Explicit);
-    assert_eq!(query_report.status, EgressRouteStatus::Refused);
+    assert_eq!(query_report.status, EgressRouteStatus::Allowed);
     let query_summary = query_report.format_summary_line();
     assert!(
-        query_summary.contains("REFUSED")
+        query_summary.contains("ALLOWED")
             && query_summary.contains("proxy.upstream=http://localhost (explicit)"),
         "{query_summary}"
     );
@@ -94,12 +95,34 @@ fn runtime_parity_refuses_query_on_authority_and_userinfo_without_leaking() -> U
         "query string leaked into doctor output: {query_summary}"
     );
 
-    // 2. `http://user:topsecret@127.0.0.1:8000`: runtime `ParsedUpstream::parse` keeps `user:topsecret@`
-    //    in host, so `ru_sovereign` REFUSES it at runtime — doctor MUST also REFUSE and never print `topsecret`.
+    // 1b. Query and fragment spoofing `.sbercloud.ru` MUST extract `evil.com` and be REFUSED.
+    for spoof in [
+        "https://evil.com?foo=.sbercloud.ru",
+        "https://evil.com#.sbercloud.ru",
+    ] {
+        let mut spoof_cfg = BroxyConfig::parse_toml("[compliance.ru_152fz]\nenabled = true\n")?;
+        spoof_cfg.proxy.upstream = spoof.to_owned();
+        let spoof_report = evaluate_egress_route(&spoof_cfg, UpstreamOrigin::Explicit);
+        assert_eq!(spoof_report.status, EgressRouteStatus::Refused);
+        let spoof_summary = spoof_report.format_summary_line();
+        assert!(
+            spoof_summary.contains("REFUSED")
+                && spoof_summary.contains("proxy.upstream=https://evil.com (explicit)")
+                && !spoof_summary.contains("sbercloud"),
+            "{spoof_summary}"
+        );
+    }
+
+    // 2. `http://user:topsecret@127.0.0.1:8000`: userinfo in authority is rejected fail-closed
+    //    (`InvalidUpstream` -> REFUSED) and never prints `topsecret`.
     let mut userinfo_cfg = BroxyConfig::parse_toml("[compliance.ru_152fz]\nenabled = true\n")?;
     userinfo_cfg.proxy.upstream = synthetic_secret_url("http", "127.0.0.1:8000", "");
     let userinfo_report = evaluate_egress_route(&userinfo_cfg, UpstreamOrigin::Explicit);
     assert_eq!(userinfo_report.status, EgressRouteStatus::Refused);
+    assert!(matches!(
+        userinfo_report.targets.first().map(|t| &t.decision),
+        Some(TargetDecision::InvalidUpstream)
+    ));
     let userinfo_summary = userinfo_report.format_summary_line();
     assert!(
         userinfo_summary.contains("REFUSED")

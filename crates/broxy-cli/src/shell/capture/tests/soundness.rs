@@ -278,7 +278,7 @@ fn overflow_witness_blocks_dropped_middle_openers_and_pure_jsonl_while_keeping_v
     for middle in valid_middles {
         let mut payload = format!("{FACT}{head}{middle}{tail}").into_bytes();
         payload.push(0xff);
-        let DrainOutcome::InvalidUtf8 { salvage, .. } = drain(Cursor::new(payload), None) else {
+        let DrainOutcome::InvalidUtf8 { salvage } = drain(Cursor::new(payload), None) else {
             return Err("expected invalid UTF-8".into());
         };
         let saved = resolve_utf8_salvage(salvage, None, IpcTermination::Success)
@@ -314,7 +314,7 @@ fn witness_rejects_omission_followed_by_invalid_utf8_and_presentation_refuses_li
 }
 
 fn assert_overflow_utf8_refused(payload: Vec<u8>) -> Result<(), String> {
-    let DrainOutcome::InvalidUtf8 { salvage, .. } = drain(Cursor::new(payload), None) else {
+    let DrainOutcome::InvalidUtf8 { salvage } = drain(Cursor::new(payload), None) else {
         return Err("expected InvalidUtf8".into());
     };
     assert!(

@@ -89,28 +89,23 @@ pub fn format_refusal_with_stop(receipt: &RefusalReceipt, stop: ChildStop) -> St
         OutputAvailability::SafeTriage {
             prefix_lines: Some(lines),
         } => {
-            format!("safe_summary=triage_prefix, safe_prefix_lines={lines}")
+            if lines > 0 {
+                "safe_summary=triage_prefix"
+            } else {
+                "safe_summary=none"
+            }
         }
-        OutputAvailability::SafeTriage { prefix_lines: None } => {
-            "safe_summary=triage_fallback".to_owned()
-        }
+        OutputAvailability::SafeTriage { prefix_lines: None } => "safe_summary=triage_fallback",
         OutputAvailability::PartialRawStream {
             stdout_bytes,
             stderr_bytes,
         } => match (stdout_bytes > 0, stderr_bytes > 0) {
-            (true, false) => {
-                format!("stream=stdout, emitted_bytes={stdout_bytes}, safe_summary=none")
-            }
-            (false, true) => {
-                format!("stream=stderr, emitted_bytes={stderr_bytes}, safe_summary=none")
-            }
-            (true, true) => format!(
-                "stream=both, emitted_bytes={}, stdout_emitted_bytes={stdout_bytes}, stderr_emitted_bytes={stderr_bytes}, safe_summary=none",
-                stdout_bytes.saturating_add(stderr_bytes),
-            ),
-            (false, false) => "safe_summary=none".to_owned(),
+            (true, false) => "stream=stdout, safe_summary=none",
+            (false, true) => "stream=stderr, safe_summary=none",
+            (true, true) => "stream=both, safe_summary=none",
+            (false, false) => "safe_summary=none",
         },
-        OutputAvailability::RefusedNone => "safe_summary=none".to_owned(),
+        OutputAvailability::RefusedNone => "safe_summary=none",
     };
     let mut message = format!(
         "{} (child={child_label}{status_part}, stop_requested={}, protection=refused, output={output_label}, stage={}, reason={}, {extra}, next={next})",

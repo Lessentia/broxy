@@ -17,9 +17,7 @@ pub(super) fn parse_profile(raw: String) -> Result<Profile, String> {
         "strict" => Ok(Profile::Strict),
         "dev" => Ok(Profile::Dev),
         "minimal" => Ok(Profile::Minimal),
-        _ => Err(format!(
-            "unknown profile {raw} (expected strict|dev|minimal)"
-        )),
+        _ => Err("unknown profile (expected strict|dev|minimal)".to_owned()),
     }
 }
 

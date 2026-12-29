@@ -151,10 +151,10 @@ fn transform_outbound_body(
         return Err(OutboundReject::Internal(ProxyError::ActorClosed));
     }
     let media = req.body_media();
-    if let BodyMedia::Compressed(enc) = &media {
-        return Err(OutboundReject::UnsupportedMedia(format!(
-            "refusing compressed outbound request body (`Content-Encoding: {enc}`) to guarantee zero-leak scanning"
-        )));
+    if matches!(media, BodyMedia::Compressed(_)) {
+        return Err(OutboundReject::UnsupportedMedia(
+            "refusing compressed outbound request body to guarantee zero-leak scanning".to_string(),
+        ));
     }
     if ru_active && let Some(bin_kind) = broxy_ru_pii::detect_binary(&req.body) {
         return Err(OutboundReject::UnsupportedMedia(format!(

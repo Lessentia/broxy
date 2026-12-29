@@ -122,9 +122,8 @@ impl Ru152FzConfig {
             .authorized_sinks
             .unwrap_or_else(|| vec!["1c-odata-local".to_owned()]);
         for sink in &authorized_sinks {
-            broxy_vault::SinkId::parse(sink).map_err(|_| {
-                ConfigError::InvalidValue(format!("invalid authorized_sinks entry: `{sink}`"))
-            })?;
+            broxy_vault::SinkId::parse(sink)
+                .map_err(|_| ConfigError::InvalidValue("invalid authorized_sinks entry".into()))?;
         }
         let audit_log_path = r.audit_log_path.unwrap_or_default().trim().to_owned();
         if free_text == FreeTextPolicy::AllowAfterGate1 && !ack.is_on() {
@@ -134,9 +133,9 @@ impl Ru152FzConfig {
         }
         for host in &r.sovereign_allow_hosts {
             if host.trim().is_empty() || host.contains(char::is_whitespace) {
-                return Err(ConfigError::InvalidValue(format!(
-                    "invalid sovereign_allow_hosts: `{host}`"
-                )));
+                return Err(ConfigError::InvalidValue(
+                    "invalid sovereign_allow_hosts entry".into(),
+                ));
             }
         }
         Ok(Self {

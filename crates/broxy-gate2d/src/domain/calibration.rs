@@ -1,6 +1,8 @@
 //! Temperature scaling for each model and a regularized logistic stacker.
+mod patient;
 use super::adjudicate::{Anchor, Context, Genre};
 use super::wire::{Hit, Kind};
+use patient::is_non_personal_patient_hit;
 use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy)]
 pub struct Observation {
@@ -262,6 +264,12 @@ pub fn decide_guarded_or_precision(
         && matches!(row.ctx.genre, Genre::Medical | Genre::Public | Genre::Code);
     let hits_non_personal = !concrete_address
         && hits.iter().all(|h| {
+            if h.kind == Kind::Patient {
+                return row.ctx.anchor == Anchor::Absent
+                    && !row.ctx.has_multi_word_name
+                    && row.ctx.genre == Genre::Medical
+                    && is_non_personal_patient_hit(h);
+            }
             !h.substring.contains(char::is_uppercase)
                 || h.substring
                     .split(|c: char| !c.is_alphabetic())
@@ -269,8 +277,29 @@ pub fn decide_guarded_or_precision(
                     .all(|w| {
                         !w.starts_with(char::is_uppercase)
                             || super::adjudicate::is_non_name_sentence_starter(w)
+                            || (row.ctx.anchor == Anchor::Absent
+                                && !row.ctx.has_multi_word_name
+                                && super::adjudicate::is_non_person_cap(w))
                     })
         });
+    let has_person_or_secret_hit = hits.iter().any(|h| {
+        matches!(
+            h.kind,
+            Kind::Person | Kind::Employee | Kind::CommercialSecret
+        )
+    });
+    if !concrete_address
+        && !code_text_person
+        && row.ctx.anchor == Anchor::Absent
+        && !row.ctx.has_person_name
+        && !row.ctx.has_multi_word_name
+        && (super::adjudicate::is_standalone_public_eponym_doc(text, hits)
+            || (!has_person_or_secret_hit
+                && !super::adjudicate::has_ru_identity_document(text)
+                && super::adjudicate::is_public_medical_catalog_line(text)))
+    {
+        return Decision::Safe;
+    }
     if public
         && hits_non_personal
         && !code_text_person

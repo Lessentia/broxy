@@ -68,7 +68,6 @@ pub(super) struct RawEmitted {
 enum CaptureOutcome {
     Complete(Captured),
     InvalidUtf8 {
-        offset: u64,
         salvage: Utf8Salvage,
     },
     Fault {
@@ -83,16 +82,11 @@ enum CaptureOutcome {
 pub(super) struct FilterFailure {
     pub(super) stage: Stage,
     pub(super) reason: FailureReason,
-    pub(super) offset: Option<u64>,
 }
 
 impl FilterFailure {
-    pub(super) const fn new(stage: Stage, reason: FailureReason, offset: Option<u64>) -> Self {
-        Self {
-            stage,
-            reason,
-            offset,
-        }
+    pub(super) const fn new(stage: Stage, reason: FailureReason) -> Self {
+        Self { stage, reason }
     }
 }
 
@@ -174,7 +168,7 @@ fn run_raw_capture<'s>(
             salvage_window: None,
         },
         Err(_) => CaptureOutcome::Fault {
-            failure: FilterFailure::new(Stage::Capture, FailureReason::CaptureError, None),
+            failure: FilterFailure::new(Stage::Capture, FailureReason::CaptureError),
             eof_reached: false,
             raw_emitted: Some(raw_emitted),
             salvage_window: None,
@@ -203,9 +197,7 @@ fn run_single_pipe(
     }
     match drained {
         DrainOutcome::Complete(captured) => CaptureOutcome::Complete(captured),
-        DrainOutcome::InvalidUtf8 { offset, salvage } => {
-            CaptureOutcome::InvalidUtf8 { offset, salvage }
-        }
+        DrainOutcome::InvalidUtf8 { salvage } => CaptureOutcome::InvalidUtf8 { salvage },
         DrainOutcome::Fault {
             failure,
             eof_reached,

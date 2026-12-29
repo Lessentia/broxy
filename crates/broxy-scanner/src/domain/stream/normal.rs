@@ -25,7 +25,7 @@ impl StreamScanner {
             policy,
             &handles,
             &self.heads,
-            (self.left, self.syntax),
+            (self.left, self.syntax, eof),
             |hit| facts.push(hit),
         );
         if eof {

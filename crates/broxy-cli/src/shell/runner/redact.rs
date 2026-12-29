@@ -140,7 +140,7 @@ pub(super) fn run_scan(
         format!("read stdin: {e}")
     })?;
     fail(terminal, Stage::InvalidUtf8, FailureReason::InvalidUtf8);
-    let input = String::from_utf8(bytes).map_err(|e| format!("stdin is not valid UTF-8: {e}"))?;
+    let input = String::from_utf8(bytes).map_err(|_| "stdin is not valid UTF-8".to_owned())?;
     if !rehydrate && let Ok(bytes) = u64::try_from(input.len()) {
         if let Some(call) = terminal.observation() {
             call.input.stdout = bytes;

@@ -8,7 +8,7 @@ pub(super) fn presented(result: Result<broxy_logzoom::RawSlice, LogZoomError>) -
             omitted_lines: 0,
             log_ref: None,
         },
-        Err(error) => ipc_error_coded(log_error_code(&error), log_error(error)),
+        Err(error) => ipc_error_coded(log_error_code(&error), log_error(&error)),
     }
 }
 
@@ -96,7 +96,7 @@ impl ActorState {
             ),
             Ok((hits, notice)) => grep_response(hits, notice, disclosed, cap)
                 .unwrap_or_else(|_| ipc_error_coded(IpcErrorCode::IpcError, "cannot encode hits")),
-            Err(error) => ipc_error_coded(log_error_code(&error), log_error(error)),
+            Err(error) => ipc_error_coded(log_error_code(&error), log_error(&error)),
         }
     }
 

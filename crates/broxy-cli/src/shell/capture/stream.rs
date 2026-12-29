@@ -82,7 +82,7 @@ impl Filter {
                     None,
                 ) => (Stage::Ipc, FailureReason::IpcError),
             };
-            io::Error::other(FilterFailure::new(stage, reason, None))
+            io::Error::other(FilterFailure::new(stage, reason))
         })
     }
 }
@@ -129,11 +129,7 @@ impl DaemonCapture {
             self.send_buffered(ep)?;
         }
         self.lease.take().ok_or_else(|| {
-            io::Error::other(FilterFailure::new(
-                Stage::Ipc,
-                FailureReason::IpcError,
-                None,
-            ))
+            io::Error::other(FilterFailure::new(Stage::Ipc, FailureReason::IpcError))
         })
     }
 
@@ -153,15 +149,11 @@ impl DaemonCapture {
         let req = IpcRequest::CaptureChunk { capture_id, chunk };
         let reply = ep
             .request(&req)
-            .map_err(|err| io::Error::other(FilterFailure::new(Stage::Ipc, err.reason, None)))?;
+            .map_err(|err| io::Error::other(FilterFailure::new(Stage::Ipc, err.reason)))?;
         match (opened_already, reply) {
             (false, IpcResponse::CaptureOpened { capture_id }) => {
                 let target = ep.keepalive_target().ok_or_else(|| {
-                    io::Error::other(FilterFailure::new(
-                        Stage::Ipc,
-                        FailureReason::IpcError,
-                        None,
-                    ))
+                    io::Error::other(FilterFailure::new(Stage::Ipc, FailureReason::IpcError))
                 })?;
                 self.lease = Some(CaptureLease::start(target, capture_id));
                 Ok(())
@@ -170,7 +162,6 @@ impl DaemonCapture {
             _ => Err(io::Error::other(FilterFailure::new(
                 Stage::Ipc,
                 FailureReason::IpcError,
-                None,
             ))),
         }
     }

@@ -280,18 +280,48 @@ fn find_partial_handle_start(text: &str) -> usize {
     text.len()
 }
 
+const VALID_REF_TAGS: &[&str] = &[
+    "sec", "pem", "jwt", "pii", "org", "pat", "acc", "sha", "hash", "uuid", "log", "env",
+];
+
 fn is_handle_prefix_compatible(candidate: &str) -> bool {
     if candidate.len() <= HANDLE_PREFIX.len() {
         return HANDLE_PREFIX.starts_with(candidate);
     }
-    if candidate.len() >= MAX_HANDLE_BYTES {
-        return false;
-    }
     let Some(rest) = candidate.strip_prefix(HANDLE_PREFIX) else {
         return false;
     };
-    // Allow at most one single trailing `}` (a handle split right between its two closing braces).
+    let has_trailing_brace = rest.ends_with('}');
     let body = rest.strip_suffix('}').unwrap_or(rest);
-    body.bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'|' | b'=' | b'.' | b'-'))
+    if body.contains('}') {
+        return false;
+    }
+    let remaining_close = if has_trailing_brace { 1 } else { 2 };
+    if candidate.len().saturating_add(remaining_close) > MAX_HANDLE_BYTES {
+        return false;
+    }
+    let Some((tag, after_under)) = body.split_once('_') else {
+        return !has_trailing_brace && VALID_REF_TAGS.iter().any(|t| t.starts_with(body));
+    };
+    let Ok(kind) = RefKind::from_tag(tag) else {
+        return false;
+    };
+    match after_under.split_once('|') {
+        None => {
+            after_under.len() <= 24
+                && after_under
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                && (!has_trailing_brace || after_under.len() >= 4)
+        }
+        Some((hex, meta)) => {
+            kind.allows_passport_preview()
+                && (4..=24).contains(&hex.len())
+                && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                && meta.bytes().all(|b| {
+                    b.is_ascii_alphanumeric() || matches!(b, b'|' | b'=' | b'.' | b'-' | b'_')
+                })
+                && (!has_trailing_brace || !meta.is_empty())
+        }
+    }
 }

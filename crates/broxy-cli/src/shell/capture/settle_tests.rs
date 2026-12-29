@@ -1,17 +1,15 @@
 //! Deterministic, zero-sleep unit tests for refusal child settlement, signal/stop separation,
 //! and physical write-byte accounting independent of telemetry.
 
+mod partial_sink;
+
 use std::{
-    collections::VecDeque,
-    io::{self, Write},
-    os::unix::process::ExitStatusExt,
-    process::ExitStatus,
+    collections::VecDeque, io, os::unix::process::ExitStatusExt, process::ExitStatus,
     time::Duration,
 };
 
 use super::super::io::{
-    ChildState, ChildStop, OutputAvailability, OutputStream, RefusalReceipt, ShellIo, Terminal,
-    format_refusal_with_stop,
+    ChildState, ChildStop, OutputAvailability, RefusalReceipt, format_refusal_with_stop,
 };
 use super::outcome::{ManagedChild, RefusalWait, WaitClock, WaitPolicy, settle_child};
 use crate::domain::efficiency::{FailureReason, Stage};
@@ -256,77 +254,4 @@ fn kill_failure_race_and_unkillable_child_are_bounded_and_honest() -> io::Result
     );
     assert!(!receipt.contains("child status "), "{receipt}");
     Ok(())
-}
-
-struct PartialSink {
-    limit: usize,
-    written: usize,
-    err_kind: io::ErrorKind,
-    interrupt_once: bool,
-}
-
-impl Write for PartialSink {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        if std::mem::take(&mut self.interrupt_once) {
-            return Err(io::ErrorKind::Interrupted.into());
-        }
-        let room = self.limit.saturating_sub(self.written);
-        if room == 0 {
-            return Err(self.err_kind.into());
-        }
-        let n = buf.len().min(room);
-        self.written += n;
-        Ok(n)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-#[test]
-fn shell_io_counts_exact_written_bytes_across_faults_without_telemetry() {
-    let mut full = PartialSink {
-        limit: 0,
-        written: 0,
-        err_kind: io::ErrorKind::StorageFull,
-        interrupt_once: false,
-    };
-    let mut partial_err = PartialSink {
-        limit: 11,
-        written: 0,
-        err_kind: io::ErrorKind::BrokenPipe,
-        interrupt_once: true,
-    };
-    let mut shell = ShellIo::new(&mut full, &mut partial_err);
-    assert!(shell.pending.is_none());
-    assert!(!shell.out(format_args!("{}", "a".repeat(22_500))));
-    shell.err(format_args!("0123456789abcdefghij"));
-    assert_eq!(shell.written_bytes(OutputStream::Stdout), 0);
-    assert_eq!(shell.written_bytes(OutputStream::Stderr), 11);
-    let _ = shell.finish(std::process::ExitCode::SUCCESS);
-
-    let both = format_refusal_with_stop(
-        &RefusalReceipt {
-            prefix: "capture refused".into(),
-            child: ChildState::ExitZero,
-            code: 0,
-            include_status_in_parens: true,
-            stage: Stage::InvalidUtf8,
-            reason: FailureReason::InvalidUtf8,
-            availability: OutputAvailability::PartialRawStream {
-                stdout_bytes: 22_500,
-                stderr_bytes: 11,
-            },
-            safe_summary_json: None,
-            include_description: false,
-        },
-        ChildStop::NotRequested,
-    );
-    assert!(
-        both.contains(
-            "stream=both, emitted_bytes=22511, stdout_emitted_bytes=22500, stderr_emitted_bytes=11"
-        ),
-        "{both}"
-    );
 }

@@ -118,6 +118,6 @@ pub(super) fn parse_content_length(
             .trim()
             .parse::<usize>()
             .map(Some)
-            .map_err(|_| ProxyError::InvalidHttp(format!("invalid Content-Length `{raw}`"))),
+            .map_err(|_| ProxyError::InvalidHttp("invalid Content-Length".to_string())),
     }
 }
