@@ -138,8 +138,14 @@ struct ChildGuard(Child);
 impl Drop for ChildGuard {
     fn drop(&mut self) {
         if !matches!(self.0.try_wait(), Ok(Some(_))) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
+            // Always reap the child, even if it exited between try_wait and kill.
+            let stopped = self.0.kill();
+            let reaped = self.0.wait();
+            if let Err(error) = stopped.and(reaped) {
+                // Drop cannot return an error. Keep the original failure even if stderr is closed.
+                let _diagnostic =
+                    writeln!(std::io::stderr(), "git cat-file cleanup failed: {error}");
+            }
         }
     }
 }
