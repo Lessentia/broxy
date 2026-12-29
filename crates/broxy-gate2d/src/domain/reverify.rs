@@ -1,7 +1,7 @@
 //! Build the view for a second opinion from original UTF-8 ranges. Never
 //! send a neutral placeholder back across the protocol as a predicted span.
 use super::{
-    defense::{breaks, expand},
+    defense::breaks,
     window::{Resolve, merge_with, prefer},
     wire::{Hit, Kind},
 };
@@ -9,6 +9,60 @@ use broxy_proxy::domain::gate2_proto::armored_ranges;
 use std::ops::Range;
 
 type Piece = (Range<usize>, Kind);
+
+/// Sorted, non-overlapping armored locks for `O(log L)` queries.
+/// Merges strictly overlapping spans (`start < last.end`) while keeping adjacent locks distinct.
+pub(super) struct ArmoredLocks(Vec<Range<usize>>);
+impl ArmoredLocks {
+    pub(super) fn scan(text: &str) -> Self {
+        if !text.as_bytes().iter().any(|&b| matches!(b, b'@' | b'{')) {
+            return Self(Vec::new());
+        }
+        Self(merge_overlapping_locks(armored_ranges(text)))
+    }
+    pub(super) fn overlaps(&self, span: &Range<usize>) -> bool {
+        let idx = self.0.partition_point(|r| r.end <= span.start);
+        self.0.get(idx).is_some_and(|r| r.start < span.end)
+    }
+}
+fn merge_overlapping_locks(raw: Vec<Range<usize>>) -> Vec<Range<usize>> {
+    let mut merged: Vec<Range<usize>> = Vec::with_capacity(raw.len());
+    for r in raw {
+        if r.start >= r.end {
+            continue;
+        }
+        if let Some(last) = merged.last_mut()
+            && r.start < last.end
+        {
+            last.end = last.end.max(r.end);
+        } else {
+            merged.push(r);
+        }
+    }
+    merged
+}
+fn expand_clause(
+    text: &str,
+    range: Range<usize>,
+    points: &[usize],
+) -> Result<Range<usize>, &'static str> {
+    let left = points
+        .partition_point(|&i| i <= range.start)
+        .checked_sub(1)
+        .and_then(|idx| points.get(idx))
+        .copied()
+        .ok_or("clause head")?;
+    let right = points
+        .get(points.partition_point(|&i| i < range.end))
+        .copied()
+        .ok_or("clause tail")?;
+    let clause = text.get(left..right).ok_or("bad clause")?;
+    Ok(
+        (left + clause.len() - clause.trim_start().len()).min(range.start)
+            ..(left + clause.trim_end().len()).max(range.end),
+    )
+}
+
 #[derive(Default, Clone, Copy, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Markers {
@@ -39,24 +93,33 @@ fn marker(kind: Kind, markers: Markers) -> &'static str {
         Kind::CommercialSecret => "[УСЛОВИЕ]",
     }
 }
-fn exact(text: &str, hits: Vec<Hit>, rule: Option<Resolve>) -> Result<Vec<Piece>, &'static str> {
+fn exact(
+    text: &str,
+    hits: Vec<Hit>,
+    rule: Option<Resolve>,
+    locks: &ArmoredLocks,
+) -> Result<Vec<Piece>, &'static str> {
     let resolve = rule.unwrap_or(|_, _| Err("ambiguous overlap"));
-    let locks = armored_ranges(text);
     let mut parts = Vec::new();
     for hit in hits {
-        if hit.substring.is_empty() || !text.contains(&hit.substring) {
+        if hit.substring.is_empty() {
             return Err("empty prediction");
         }
+        let mut found = false;
         for (a, s) in text.match_indices(&hit.substring) {
-            let b = a + s.len();
-            if parts.len() >= 8192 || locks.iter().any(|r| r.start < b && a < r.end) {
+            found = true;
+            let span = a..a + s.len();
+            if parts.len() >= 8192 || locks.overlaps(&span) {
                 return Err("unverifiable region");
             }
-            parts.push((a..b, hit.kind));
+            parts.push((span, hit.kind));
+        }
+        if !found {
+            return Err("empty prediction");
         }
     }
     parts.sort_by_key(|(r, _)| r.start);
-    let mut merged: Vec<Piece> = Vec::new();
+    let mut merged: Vec<Piece> = Vec::with_capacity(parts.len());
     for (r, k) in parts {
         if let Some((last, class)) = merged.last_mut()
             && (last.end > r.start
@@ -74,27 +137,29 @@ fn exact(text: &str, hits: Vec<Hit>, rule: Option<Resolve>) -> Result<Vec<Piece>
     }
     Ok(merged)
 }
-fn residual(
+fn residual_into(
     text: &str,
     clause: &Range<usize>,
     parts: &[Piece],
     markers: Markers,
-) -> Result<String, &'static str> {
+    output: &mut String,
+) -> Result<(), &'static str> {
+    output.clear();
     let mut left = clause.start;
-    let mut output = String::new();
     for (r, kind) in parts {
         output.push_str(text.get(left..r.start).ok_or("bad mask head")?);
         output.push_str(marker(*kind, markers));
         left = r.end;
     }
     output.push_str(text.get(left..clause.end).ok_or("bad mask tail")?);
-    Ok(output)
+    Ok(())
 }
-pub(super) fn widen(
+pub(super) fn widen_with_locks(
     text: &str,
     clause: Range<usize>,
     kind: Kind,
-    result: &mut Vec<Piece>,
+    locks: &ArmoredLocks,
+    result: &mut Vec<(Range<usize>, Kind)>,
 ) -> Result<(), &'static str> {
     let mut left = clause.start;
     let mut add = |r: Range<usize>| -> Result<(), &'static str> {
@@ -107,20 +172,33 @@ pub(super) fn widen(
         }
         Ok(())
     };
-    for r in armored_ranges(text) {
-        if r.start >= clause.end || r.end <= clause.start {
-            continue;
+    let start_idx = locks.0.partition_point(|r| r.end <= clause.start);
+    let Some(tail) = locks.0.get(start_idx..) else {
+        return add(left..clause.end);
+    };
+    for r in tail {
+        if r.start >= clause.end {
+            break;
         }
         if r.start < clause.start || r.end > clause.end {
             return Err("partial lock");
         }
-        // The proxy orders locks by start. A semantic token may contain a reference.
         if left < r.start {
             add(left..r.start)?;
         }
         left = left.max(r.end);
     }
     add(left..clause.end)
+}
+// Compare a fresh scan with the shared index in the boundary tests.
+#[cfg(test)]
+fn widen(
+    text: &str,
+    clause: Range<usize>,
+    kind: Kind,
+    result: &mut Vec<Piece>,
+) -> Result<(), &'static str> {
+    widen_with_locks(text, clause, kind, &ArmoredLocks::scan(text), result)
 }
 pub fn apply(
     text: &str,
@@ -135,6 +213,9 @@ pub fn with_markers(
     markers: Markers,
     mut is_clear: impl FnMut(&str) -> bool,
 ) -> Result<(Vec<Hit>, usize), &'static str> {
+    if hits.is_empty() {
+        return Ok((Vec::new(), 0));
+    }
     review(text, hits, markers, breaks(text), None, |view, _| {
         is_clear(view)
     })
@@ -159,6 +240,9 @@ pub fn structured_local(
             hits.push(doc_hit);
         }
     }
+    if hits.is_empty() {
+        return Ok((Vec::new(), 0));
+    }
     review(
         text,
         hits,
@@ -167,6 +251,16 @@ pub fn structured_local(
         Some(prefer),
         is_clear,
     )
+}
+fn clause_has_named(text: &str, group: &[Piece]) -> bool {
+    group.iter().any(|(r, k)| {
+        *k == Kind::Person
+            && text.get(r.clone()).is_some_and(|s| {
+                s.starts_with(char::is_uppercase)
+                    && s.chars().nth(1).is_some()
+                    && !s.contains(char::is_numeric)
+            })
+    })
 }
 fn review(
     text: &str,
@@ -177,20 +271,22 @@ fn review(
     mut is_clear: impl FnMut(&str, bool) -> bool,
 ) -> Result<(Vec<Hit>, usize), &'static str> {
     let resolve = rule.unwrap_or(Kind::combine);
-    let parts = exact(text, hits, rule)?;
+    let locks = ArmoredLocks::scan(text);
+    let parts = exact(text, hits, rule, &locks)?;
 
     let mut i = 0;
-    let mut result = Vec::new();
+    let mut result = Vec::with_capacity(parts.len());
+    let mut view = String::new();
     let mut promoted = 0;
     while let Some((r, kind)) = parts.get(i) {
-        let mut clause = expand(text, r.clone(), &points)?;
+        let mut clause = expand_clause(text, r.clone(), &points)?;
         if rule.is_some() {
             for (other, _) in parts.iter().skip(i + 1) {
                 if other.start >= clause.end {
                     break;
                 }
                 if other.end > clause.end {
-                    clause.end = expand(text, other.clone(), &points)?.end;
+                    clause.end = expand_clause(text, other.clone(), &points)?.end;
                 }
             }
         }
@@ -199,25 +295,21 @@ fn review(
         if group.is_empty() || group.iter().any(|(p, _)| p.end > clause.end) {
             return Err("split span");
         }
-        let view = residual(text, &clause, group, markers)?;
-        let named = group.iter().any(|(r, k)| {
-            *k == Kind::Person
-                && text.get(r.clone()).is_some_and(|s| {
-                    s.starts_with(char::is_uppercase)
-                        && s.chars().nth(1).is_some()
-                        && !s.contains(char::is_numeric)
-                })
-        });
+        residual_into(text, &clause, group, markers, &mut view)?;
+        let named = clause_has_named(text, group);
         if is_clear(&view, named) {
             result.extend_from_slice(group);
         } else {
             let class = group
                 .iter()
                 .try_fold(*kind, |k, (_, other)| resolve(k, *other))?;
-            widen(text, clause, class, &mut result)?;
+            widen_with_locks(text, clause, class, &locks, &mut result)?;
             promoted += 1;
         }
         i = j;
     }
     Ok((merge_with(text, result, resolve)?, promoted))
 }
+
+#[cfg(test)]
+mod tests;
