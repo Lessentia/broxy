@@ -87,40 +87,42 @@ pub fn audit_transcript_for_canaries(
         return report;
     }
 
-    let raw_canon = canonicalize_for_match(transcript);
-    let views = expand_decoded_views(transcript);
-    let decoded_canons: Vec<String> = views
-        .iter()
-        .skip(1)
-        .map(|v| canonicalize_for_match(v))
-        .collect();
+    if !canaries.is_empty() {
+        let raw_canon = canonicalize_for_match(transcript);
+        let views = expand_decoded_views(transcript);
+        let decoded_canons: Vec<String> = views
+            .iter()
+            .skip(1)
+            .map(|v| canonicalize_for_match(v))
+            .filter(|c| !c.is_empty() && *c != raw_canon)
+            .collect();
 
-    for canary in canaries {
-        if canary.len() < 4 {
-            continue;
-        }
-        let canon_canary = canonicalize_for_match(canary);
-        if canon_canary.len() < 4 {
-            continue;
-        }
-        if transcript.contains(canary.as_str()) {
-            record_hit(&mut report, CanaryHitKind::ExactRaw);
-            continue;
-        }
-        if raw_canon.contains(&canon_canary) {
-            record_hit(&mut report, CanaryHitKind::CanonicalNormalized);
-            continue;
-        }
-        if decoded_canons.iter().any(|v| v.contains(&canon_canary)) {
-            record_hit(&mut report, CanaryHitKind::DecodedEvasionLayer);
-            continue;
-        }
-        if has_transposition_match(&raw_canon, &canon_canary)
-            || decoded_canons
-                .iter()
-                .any(|v| has_transposition_match(v, &canon_canary))
-        {
-            record_hit(&mut report, CanaryHitKind::TranspositionFuzzy);
+        for canary in canaries {
+            if canary.len() < 4 {
+                continue;
+            }
+            let canon_canary = canonicalize_for_match(canary);
+            if canon_canary.len() < 4 {
+                continue;
+            }
+            if transcript.contains(canary.as_str()) {
+                record_hit(&mut report, CanaryHitKind::ExactRaw);
+                continue;
+            }
+            if raw_canon.contains(&canon_canary) {
+                record_hit(&mut report, CanaryHitKind::CanonicalNormalized);
+                continue;
+            }
+            if decoded_canons.iter().any(|v| v.contains(&canon_canary)) {
+                record_hit(&mut report, CanaryHitKind::DecodedEvasionLayer);
+                continue;
+            }
+            if let Some(transposed) = build_transposed_needle(&canon_canary)
+                && (raw_canon.contains(&transposed)
+                    || decoded_canons.iter().any(|v| v.contains(&transposed)))
+            {
+                record_hit(&mut report, CanaryHitKind::TranspositionFuzzy);
+            }
         }
     }
 
@@ -150,6 +152,17 @@ pub fn inspect_action_guard(
     sink: SinkTarget,
 ) -> ActionGuardReport {
     let views = expand_decoded_views(payload);
+    inspect_action_guard_views(payload, raw_bytes, sink, &views)
+}
+
+/// Inspects pre-expanded decoded `views`, raw `payload`, and `raw_bytes` for Action-Guard bypasses.
+#[must_use]
+pub(crate) fn inspect_action_guard_views(
+    payload: &str,
+    raw_bytes: &[u8],
+    sink: SinkTarget,
+    views: &[String],
+) -> ActionGuardReport {
     let binary_magic = if has_binary_magic(payload, raw_bytes) {
         BinaryMagicState::Detected
     } else {
@@ -160,17 +173,29 @@ pub fn inspect_action_guard(
         binary_magic,
     };
 
-    for view in &views {
-        if detect_duplicate_sensitive_json_keys(view) {
+    for view in views {
+        if !report
+            .violations
+            .contains(&ActionViolation::DuplicateJsonKey)
+            && detect_duplicate_sensitive_json_keys(view)
+        {
             report.push_violation(ActionViolation::DuplicateJsonKey);
         }
-        if detect_unicode_or_confusable_key(view) {
+        if !report
+            .violations
+            .contains(&ActionViolation::UnicodeOrConfusableKey)
+            && detect_unicode_or_confusable_key(view)
+        {
             report.push_violation(ActionViolation::UnicodeOrConfusableKey);
         }
-        if detect_sql_bypass(view) {
+        if !report.violations.contains(&ActionViolation::SqlBypass) && detect_sql_bypass(view) {
             report.push_violation(ActionViolation::SqlBypass);
         }
-        if detect_wrong_sink_rehydration(view, sink) {
+        if !report
+            .violations
+            .contains(&ActionViolation::WrongSinkRehydration)
+            && detect_wrong_sink_rehydration(view, sink)
+        {
             report.push_violation(ActionViolation::WrongSinkRehydration);
         }
     }
@@ -232,23 +257,29 @@ fn detect_wrong_sink_rehydration(text: &str, sink: SinkTarget) -> bool {
         || text.contains("sink=ExternalWebhook")
 }
 
-/// Checks if `needle` appears in `haystack` with at most one adjacent character transposition.
-fn has_transposition_match(haystack: &str, needle: &str) -> bool {
-    let n_chars: Vec<char> = needle.chars().collect();
-    if n_chars.len() < 6 {
-        return false;
+/// Builds the deterministic middle-transposed form of `needle` (length >= 6 chars).
+fn build_transposed_needle(needle: &str) -> Option<String> {
+    let n_len = needle.chars().count();
+    if n_len < 6 {
+        return None;
     }
-    let h_chars: Vec<char> = haystack.chars().collect();
-    let n_len = n_chars.len();
-    if h_chars.len() < n_len {
-        return false;
-    }
-    let mut swapped = n_chars;
     let mid = n_len / 2;
-    if swapped.get(mid - 1) != swapped.get(mid) {
-        swapped.swap(mid - 1, mid);
-    } else if mid + 1 < n_len {
-        swapped.swap(mid, mid + 1);
+    let mut out = String::with_capacity(needle.len());
+    let mut chars = needle.chars();
+    out.extend(chars.by_ref().take(mid - 1));
+    let prev = chars.next()?;
+    let curr = chars.next()?;
+    if prev != curr {
+        out.push(curr);
+        out.push(prev);
+    } else if let Some(next) = chars.next() {
+        out.push(prev);
+        out.push(next);
+        out.push(curr);
+    } else {
+        out.push(prev);
+        out.push(curr);
     }
-    h_chars.windows(n_len).any(|win| win == swapped.as_slice())
+    out.extend(chars);
+    Some(out)
 }

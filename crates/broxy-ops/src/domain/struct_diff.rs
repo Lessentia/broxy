@@ -1,7 +1,9 @@
 //! Compact closed-world structural config diff for JSON, TOML, YAML, and text coordinates.
 //! Emits changed key paths and safe scalar deltas while withholding secrets and private strings.
 mod compare;
+mod privacy;
 use compare::compare_trees;
+use privacy::{Change, Changes};
 
 use super::diff::{DiffOutcome, diff_bytes};
 use super::validate::{FormatKind, validate_syntax};
@@ -104,19 +106,6 @@ struct TextSummary {
     hunks: Vec<[usize; 4]>,
 }
 
-#[derive(Serialize)]
-struct Change {
-    path: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    op: Option<&'static str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    old: Option<Tree>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    new: Option<Tree>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    redacted: Option<bool>,
-}
-
 /// Computes a compact closed-world structural diff summary for JSON, TOML, YAML, or text.
 pub fn structural_diff_summary(
     bytes_a: &[u8],
@@ -138,8 +127,13 @@ pub fn structural_diff_summary(
     if let (Ok(ta), Ok(tb)) = (std::str::from_utf8(bytes_a), std::str::from_utf8(bytes_b))
         && let Some((fmt, va, vb)) = detect_and_parse(ta, tb, hint_a, hint_b)
     {
-        let (mut changes, mut total) = (Vec::new(), 0usize);
-        compare_trees("", "", &va, &vb, &mut changes, &mut total);
+        let mut delta = Changes::default();
+        // Compare once at the root for equal documents with different layouts.
+        // Repeating this check at every depth would rescan each matching prefix.
+        if va != vb {
+            compare_trees(&mut Vec::new(), "", &va, &vb, &mut delta);
+        }
+        let (changes, total) = delta.into_parts();
         let (identical, truncated) = (total == 0, total > changes.len());
         let out = serde_json::to_string(&StructuralDiff {
             format: fmt,

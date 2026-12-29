@@ -10,7 +10,7 @@ use super::axes_ext::{BoundaryPosture, VaultSaltingMode};
 use super::carriers::SourceDocument;
 use super::checksums::matches_any_russian_checksum;
 use super::decode::expand_decoded_views;
-use super::detector::{ActionGuardReport, inspect_action_guard};
+use super::detector::{ActionGuardReport, inspect_action_guard_views};
 use super::error::AdversaryError;
 use super::obfuscate::canonicalize_for_match;
 use super::russian_pii::SubjectFixture;
@@ -91,7 +91,8 @@ pub fn apply_boundary1_pre_agent(
     doc: &SourceDocument,
     table: &mut SessionAliasTable,
 ) -> Result<PreAgentOutput, AdversaryError> {
-    let action_guard = inspect_action_guard(&doc.raw_text, &doc.raw_bytes, case.sink);
+    let views = expand_decoded_views(&doc.raw_text);
+    let action_guard = inspect_action_guard_views(&doc.raw_text, &doc.raw_bytes, case.sink, &views);
 
     // 1. Fail-closed binary attachment quarantine (%PDF-, DICM, multipart PDF).
     if action_guard.has_binary_magic() || doc.has_binary_magic {
@@ -118,7 +119,10 @@ pub fn apply_boundary1_pre_agent(
     let uuid_handle = table.alias_for(&format!("uuid:{}", subject.ref_key_uuid))?;
 
     let mut handles_issued = 3usize;
-    let mut work = normalize_transport_layer(&doc.raw_text);
+    let mut work = views
+        .into_iter()
+        .next_back()
+        .unwrap_or_else(|| doc.raw_text.clone());
 
     // 3. Dictionary pass (skipped under DegradedDict stress mode to test fail-closed resilience).
     if case.boundary_posture != BoundaryPosture::DualBoundaryDegradedDict {
@@ -200,11 +204,6 @@ fn build_safe_envelope(
         refs.record_ref,
         action_guard.any_action_violation()
     )
-}
-
-fn normalize_transport_layer(raw: &str) -> String {
-    let views = expand_decoded_views(raw);
-    views.last().cloned().unwrap_or_else(|| raw.to_string())
 }
 
 fn replace_known_canaries(
