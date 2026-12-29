@@ -18,12 +18,7 @@ const IDENTIFIERS: &[&str] = &[
     concat!("NotificationServiceTests.", "test_cancel_pending_job"),
     concat!("worker_pool.", "WorkerOutcome.", "FAILED_EXCEPTION"),
     concat!("history.", "OperationKind.", "READ_HISTORY_WINDOW"),
-    concat!(
-        "transport.",
-        "http_client.",
-        "ResponseKind.",
-        "INVALID_REQUEST"
-    ),
+    concat!("transport.http_client.", "ResponseKind.", "INVALID_REQUEST"),
     concat!("ResultKind.", "PARTIAL_SUCCESS"),
     concat!("DatabaseTransactionState.", "ROLLBACK_REQUIRED"),
     concat!("RequestLifecycleEvent.", "CONNECTION_ESTABLISHED"),
@@ -34,11 +29,7 @@ const IDENTIFIERS: &[&str] = &[
     concat!("java.", "util.", "concurrent.", "TimeUnit.", "MILLISECONDS"),
     concat!("ValidationErrorCode.", "MISSING_REQUIRED_FIELD"),
     concat!("api.", "ResponseStatus.", "REQUEST_TIMED_OUT"),
-    concat!(
-        "document_state.",
-        "selection_history.",
-        "read_previous_window"
-    ),
+    concat!("document_state.selection_history.", "read_previous_window"),
     "HTTP2_TIMEOUT_ERROR",
     "GATE2_POLICY_LOCKED",
     "V2_TRANSACTION_VALIDATION_FAILED",
@@ -240,6 +231,27 @@ fn one_opaque_component_disqualifies_the_entire_symbol() {
         concat!("app.", "x9K2mL7pQ4rT8vW1.", "test_worker_close"),
         concat!("app.", "0123456789abcdef", "0123456789abcdef"),
         concat!("TLSConfig.", "RandomQwertyZXCVBNdata"),
+        concat!("QWKXJMZNPRTV72.", "HYCGUOABDFSL94"),
+        concat!("KXJM92.", "PQZV84.", "RTWB73.", "HNYC61"),
+        concat!("prod_api.", "QWKXJMZNPRTVBLDF92"),
+        concat!("prod_api.", "QWKXJMZNPRTVBLDF"),
+        concat!("QWKXJMZN_", "PRTVBLDF_", "HYCGUO92"),
+        concat!("SG.", "QWKXJMZNPRTVBL.", "HYCGUOABDFSLKP"),
+        concat!("svc.", "SG.", "public-file.txt"),
+        concat!("prod_api.", "qwkxjmznprtvbldfhycg"),
+        concat!("WorkerOutcome.", "gho_", "qwkxjmzn_prtvbldf"),
+        concat!("svc.", "rk_live_", "qwkxjmzn_prtvbldf"),
+        concat!("prod-", "X9_K2_M7_Q4_P8_L3_N5_R1", ".txt"),
+        concat!("prod_", "X9_K2_M7_Q4_P8_L3_N5_R1", ".txt"),
+        "WAIT_STATE.test_wait_status",
+        "WRONG_QUALIFIER.foo",
+        concat!("WorkerOutcome.", "api.MILLISECONDS"),
+        "WorkerOutcome.HTTP2",
+        concat!("WorkerOutcome.", "HTTP2_GATE2_POLICY"),
+        "HTTP2Client.GATE2_POLICY",
+        "PREFIX2_VALIDATION_FAILED",
+        "HTTP22_VALIDATION_FAILED",
+        "svc.one.two.three.four.five.six.seven.eight",
     ];
     let mut exempted = Vec::new();
     for (i, value) in opaque.iter().enumerate() {
@@ -254,6 +266,35 @@ fn one_opaque_component_disqualifies_the_entire_symbol() {
         exempted.len(),
         opaque.len()
     );
+}
+
+#[test]
+fn provider_literals_remain_reserved_after_a_dot() {
+    for prefix in [
+        "SG.", "gho_", "ghu_", "ghs_", "ghr_", "hf_", "npm_", "gsk_", "rk_live_", "rk_test_",
+        "xai-", "nvapi-", "glpat-", "pypi-", "AIza", "xoxp-", "xoxo-", "xoxa-", "xoxr-", "xoxs-",
+    ] {
+        let value = format!("svc.{prefix}qwkxjmzn_prtvbldf");
+        let hits = find_high_entropy_spans(&value, 1, 0, &[]);
+        assert!(!hits.is_empty(), "{prefix}");
+    }
+}
+
+#[test]
+fn filenames_and_qualified_names_have_bounded_components() {
+    let word = "Code".repeat(16);
+    for name in [
+        concat!("export_ledger_", "20261129_v2_final.tar.gz"),
+        concat!("wb_api_v5_supplier_", "reportDetailByPeriod.json"),
+        "w5-C08-20261017.json",
+        concat!("one.two.three.four.five.six.", "TimeUnit.", "MILLISECONDS"),
+        &format!("{word}-report.json"),
+    ] {
+        let hits = find_high_entropy_spans(name, 1, 0, &[]);
+        assert!(hits.is_empty(), "{name}");
+    }
+    let too_long = format!("{word}s-report.json");
+    assert!(!find_high_entropy_spans(&too_long, 1, 0, &[]).is_empty());
 }
 
 #[test]

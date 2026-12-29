@@ -1,53 +1,63 @@
 //! Bounded, ASCII-only identifier shapes for the entropy fallback.
 
 const MAX_WORD: usize = 16;
+const MAX_SEGMENT: usize = 64;
 
 enum Word {
     Ordinary,
     Acronym,
 }
 
-pub(super) fn is_code_identifier(token: &str) -> bool {
-    let qualified = token.contains('.');
-    token.split('.').all(|segment| {
-        if !(1..=64).contains(&segment.len()) {
-            return false;
-        }
-        if qualified
-            && segment.split('_').all(|word| {
-                (1..=MAX_WORD).contains(&word.len()) && word.bytes().all(|b| b.is_ascii_lowercase())
-            })
-        {
-            return true;
-        }
-        (qualified || segment.contains('_')) && is_screaming_snake(segment)
-            || is_camel_case_words(segment)
-    })
+fn is_lower_snake(segment: &str) -> bool {
+    segment.len() <= MAX_SEGMENT
+        && segment.split('_').all(|word| {
+            (1..=MAX_WORD).contains(&word.len()) && word.bytes().all(|b| b.is_ascii_lowercase())
+        })
 }
 
-// Only one version suffix per constant. A single letter may introduce a
-// version only in the conventional V2 form.
-fn is_screaming_snake(segment: &str) -> bool {
-    let mut versions = 0;
-    for word in segment.split('_') {
-        let stem = word.trim_end_matches(|c: char| c.is_ascii_digit());
-        if !(1..=MAX_WORD).contains(&stem.len()) || !stem.bytes().all(|b| b.is_ascii_uppercase()) {
-            return false;
-        }
-        if stem != word {
-            versions += 1;
-            if versions > 1 || word.len() - stem.len() > 2 || stem.len() == 1 && stem != "V" {
-                return false;
-            }
-        }
+fn is_upper_word(word: &str) -> bool {
+    (1..=MAX_WORD).contains(&word.len()) && word.bytes().all(|b| b.is_ascii_uppercase())
+}
+
+pub(super) fn is_code_identifier(token: &str) -> bool {
+    // A constant can carry one version digit across the entire path.
+    if token.contains('_') && token.bytes().filter(u8::is_ascii_digit).nth(1).is_some() {
+        return false;
     }
-    true
+    let Some((path, member)) = token.rsplit_once('.') else {
+        return is_camel_case_words(token) || is_screaming_snake(token);
+    };
+    if !path
+        .split('.')
+        .all(|s| is_lower_snake(s) || is_camel_case_words(s))
+    {
+        return false;
+    }
+    // A bare uppercase member needs a type-like owner, e.g. TimeUnit.MILLISECONDS.
+    is_lower_snake(member)
+        || is_camel_case_words(member)
+        || is_screaming_snake(member)
+        || is_upper_word(member) && path.rsplit('.').next().is_some_and(is_camel_case_words)
+}
+
+// Versions belong to short stems such as HTTP2, GATE2 or V2.
+fn is_screaming_snake(segment: &str) -> bool {
+    segment.len() <= MAX_SEGMENT
+        && segment.contains('_')
+        && segment.split('_').all(|word| {
+            let stem = word.trim_end_matches(|c: char| c.is_ascii_digit());
+            is_upper_word(stem)
+                && (stem == word
+                    || word.len() == stem.len() + 1
+                        && (stem == "V" || (2..=5).contains(&stem.len())))
+        })
 }
 
 pub(super) fn is_camel_case_words(segment: &str) -> bool {
     // A 40-byte key can consist entirely of letters. The qualified form
     // also needs its own hex guard since the full token includes dots.
-    if !segment.bytes().any(|b| b.is_ascii_uppercase())
+    if segment.len() > MAX_SEGMENT
+        || !segment.bytes().any(|b| b.is_ascii_uppercase())
         || segment.len() == 40
         || segment.len() >= 32 && segment.bytes().all(|b| b.is_ascii_hexdigit())
     {
