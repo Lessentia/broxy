@@ -2,12 +2,15 @@
 
 use super::super::super::diagnostics::BlockKind;
 use super::super::super::window::LineMap;
-use super::super::causal::ErrorBlock;
+use super::super::causal::{ErrorBlock, is_indented_cause};
 use super::super::salience::{
     LineTier, SpanKind, classify_before_tiers, classify_trace_tiers, measure_span_with_gaps,
     render_span_with_gaps,
 };
-use super::super::truncate::{extract_long_line_evidence, truncate_error_head, truncate_line};
+use super::super::truncate::{
+    comparison_row, extract_long_line_evidence, metric_head, truncate_error_head, truncate_line,
+};
+use super::AgentSpec;
 
 #[derive(Clone, Copy)]
 pub(super) enum UpgradeSlot {
@@ -36,20 +39,28 @@ impl BlockPlan {
         block: &ErrorBlock,
         map: &LineMap,
         lines: &[&str],
-        max_chars: usize,
+        spec: &AgentSpec,
     ) -> Option<Self> {
+        let max_chars = spec.config.max_line_chars;
         let (head, trace_lines) = lines.get(block.rows.clone())?.split_first()?;
         let source_line = map.source(block.rows.start + 1);
-        let (rendered_head, head_cut) = truncate_error_head(head, max_chars);
+        let (mut rendered_head, head_cut) = truncate_error_head(head, max_chars);
+        let evidence = extract_long_line_evidence(head, head_cut, max_chars);
+        if spec.is_failure
+            && evidence.is_none()
+            && let Some(focused) = metric_head(head, head_cut, max_chars)
+        {
+            rendered_head = focused;
+        }
         let mut head_rendered = format!(
             "L{source_line} [occurrences={}] {rendered_head}\n",
             block.count
         );
-        if let Some(evidence) = extract_long_line_evidence(head, head_cut, max_chars) {
+        if let Some(evidence) = evidence {
             head_rendered.push_str(&format!("  … {evidence}\n"));
         }
         let (before_entries, before_tiers) = collect_before(block, map, lines, max_chars);
-        let (trace_entries, trace_tiers) = collect_trace(block, trace_lines, max_chars);
+        let (trace_entries, trace_tiers) = collect_trace(block, trace_lines, spec);
         Some(Self {
             kind: block.kind,
             source_line,
@@ -200,9 +211,24 @@ fn collect_before(
 fn collect_trace(
     block: &ErrorBlock,
     trace_lines: &[&str],
-    max_chars: usize,
+    spec: &AgentSpec,
 ) -> (Vec<(usize, String)>, Vec<LineTier>) {
-    let raw_tiers = classify_trace_tiers(block.kind, trace_lines);
+    let max_chars = spec.config.max_line_chars;
+    let mut raw_tiers = classify_trace_tiers(block.kind, trace_lines);
+    if spec.is_failure && block.kind == BlockKind::PytestError {
+        prioritize_diff(trace_lines, &mut raw_tiers);
+    }
+    // Keep the payload with the marker when the soft context allowance
+    // is exhausted. Framing already enforced source and stream continuity.
+    if spec.is_failure && block.kind == BlockKind::Generic {
+        for (pair, tier) in trace_lines.windows(2).zip(raw_tiers.iter_mut().skip(1)) {
+            if let [marker, payload] = pair
+                && is_indented_cause(marker, payload)
+            {
+                *tier = LineTier::Decisive;
+            }
+        }
+    }
     let trace_start = block.rows.start + 1;
     let mut entries = Vec::with_capacity(trace_lines.len());
     let mut tiers = Vec::with_capacity(trace_lines.len());
@@ -211,10 +237,14 @@ fn collect_trace(
         if clean.trim().is_empty() {
             continue;
         }
-        entries.push((
-            trace_start + offset,
-            format!("  {}\n", truncate_line(clean, max_chars)),
-        ));
+        let rendered = if spec.is_failure
+            && let Some(focused) = comparison_row(trace_lines, offset, max_chars)
+        {
+            focused
+        } else {
+            truncate_line(clean, max_chars)
+        };
+        entries.push((trace_start + offset, format!("  {rendered}\n")));
         tiers.push(raw_tiers.get(offset).copied().unwrap_or(LineTier::Context));
     }
     (entries, tiers)
@@ -223,5 +253,32 @@ fn collect_trace(
 fn set_bool(slice: &mut [bool], idx: usize, value: bool) {
     if let Some(slot) = slice.get_mut(idx) {
         *slot = value;
+    }
+}
+
+// Pytest prints unchanged values before the first modification in a full
+// diff. Keep the first changed pair and show source ranges for skipped rows.
+fn prioritize_diff(rows: &[&str], tiers: &mut [LineTier]) {
+    let Some(start) = rows.iter().position(|row| {
+        row.strip_prefix("E   ")
+            .is_some_and(|s| s.trim() == "Full diff:")
+    }) else {
+        return;
+    };
+    let diff = rows
+        .iter()
+        .skip(start + 1)
+        .map_while(|line| line.strip_prefix("E   ").map(str::trim_start));
+    let removed = diff.clone().position(|s| s.starts_with("- "));
+    let added = diff.clone().position(|s| s.starts_with("+ "));
+    if removed.is_none() && added.is_none() {
+        return;
+    }
+    for (idx, (body, tier)) in diff.zip(tiers.iter_mut().skip(start + 1)).enumerate() {
+        if Some(idx) == removed || Some(idx) == added {
+            *tier = LineTier::Decisive;
+        } else if *tier == LineTier::Context && !body.starts_with("- ") && !body.starts_with("+ ") {
+            *tier = LineTier::Boilerplate;
+        }
     }
 }

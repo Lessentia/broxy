@@ -1,16 +1,20 @@
 //! Context-gated O(N) OCR/typo confusable-digit detectors for anchored RF document numbers.
 //!
-//! Maps only genuine Cyrillic/Latin digit lookalikes (`О`/`о`/`O`/`o` -> `0`, `З`/`з` -> `3`,
-//! `I`/`l` -> `1`, `Б` -> `6`), requires an explicit document anchor, majority real ASCII digits,
-//! at most 2 substitutions, and exact original UTF-8 byte offsets.
+//! Only the least ambiguous glyphs can use distant anchors. A wider OCR
+//! alphabet, keyboard errors and length errors require an adjacent label.
 
+mod adjacent;
 mod anchors;
+
+pub(super) use anchors::names_product;
 
 use self::anchors::{
     CarryAnchors, LineAnchors, analyze_line, has_birth_anchor, has_oms_anchor, has_passport_anchor,
     has_snils_anchor,
 };
-use crate::domain::detectors::context::{fold_lower_ru, is_left_boundary, is_right_boundary};
+use crate::domain::detectors::context::{
+    fold_lower_ru, is_document_end, is_left_boundary, is_right_boundary,
+};
 use crate::domain::types::{DetectedRuSpan, DetectionBasis, RuEntityKind};
 
 const MAX_CONFUSABLE_SUBS: usize = 2;
@@ -22,8 +26,9 @@ enum DigitKind {
     Confusable,
 }
 
-/// Scans `text` line-by-line in O(N) for anchored document IDs containing 1..=2 lookalike letters.
+/// Keep the local field grammar separate from the cross-line and list rules.
 pub(super) fn scan(text: &str, out: &mut Vec<DetectedRuSpan>) {
+    adjacent::scan(text, out);
     let mut carry = CarryAnchors::default();
     let mut line_start = 0usize;
     for raw_line in text.split_inclusive('\n') {
@@ -72,6 +77,7 @@ fn scan_line(
             push_span(out, idx, end, RuEntityKind::Snils);
         }
         if let Some(end) = match_confusable_passport(text, idx)
+            && is_document_end(text, end)
             && has_passport_anchor(text, line_end, local_idx, end, line_anchors, carry)
         {
             push_span(out, idx, end, RuEntityKind::PassportRf);

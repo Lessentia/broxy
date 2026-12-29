@@ -2,18 +2,16 @@
 
 use super::JsonFrame;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum GapState {
-    Normal,
-    InDouble,
-    InSingle,
-    InBacktick,
-    InRawRust(usize),
+pub(super) struct BalancedFrame {
+    pub(super) end: usize,
+    // A bracket inside a string can start a different candidate extending
+    // beyond this frame. Only structural openers inherit its inspection.
+    pub(super) recheck_from: usize,
 }
 
-/// Returns the byte length of a strictly balanced `{...}` or `[...]` container at byte 0 of `tail`.
+/// Finds the first balanced object or array starting at byte zero.
 /// Rejects unclosed strings, mismatched delimiters (`{]` / `[}`), and unclosed containers.
-pub(super) fn strict_balanced_json_end(tail: &str) -> Option<usize> {
+pub(super) fn strict_balanced_json_end(tail: &str) -> Option<BalancedFrame> {
     let bytes = tail.as_bytes();
     let first = *bytes.first()?;
     let mut stack = vec![match first {
@@ -23,8 +21,12 @@ pub(super) fn strict_balanced_json_end(tail: &str) -> Option<usize> {
     }];
     let mut in_string = false;
     let mut escaped = false;
+    let mut recheck_from = tail.len();
     for (i, &b) in bytes.iter().enumerate().skip(1) {
         if in_string {
+            if matches!(b, b'{' | b'[') {
+                recheck_from = recheck_from.min(i);
+            }
             if escaped {
                 escaped = false;
             } else if b == b'\\' {
@@ -43,7 +45,11 @@ pub(super) fn strict_balanced_json_end(tail: &str) -> Option<usize> {
                     return None;
                 }
                 if stack.is_empty() {
-                    return Some(i + 1);
+                    let end = i + 1;
+                    return Some(BalancedFrame {
+                        end,
+                        recheck_from: recheck_from.min(end),
+                    });
                 }
             }
             _ => {}
@@ -52,95 +58,74 @@ pub(super) fn strict_balanced_json_end(tail: &str) -> Option<usize> {
     None
 }
 
-/// Checks that outer non-JSON gaps on a single line have balanced quotes, raw strings, and brackets.
-pub(super) fn outer_gaps_balanced(gaps: &[&str]) -> bool {
-    let mut state = GapState::Normal;
-    let mut brackets: Vec<u8> = Vec::new();
-    for gap in gaps {
-        if !advance_gap_state(gap, &mut state, &mut brackets) {
-            return false;
-        }
-    }
-    state == GapState::Normal && brackets.is_empty()
+fn is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
 }
 
-fn advance_gap_state(gap: &str, state: &mut GapState, brackets: &mut Vec<u8>) -> bool {
-    let bytes = gap.as_bytes();
-    let mut i = 0;
-    while let Some(&b) = bytes.get(i) {
-        match *state {
-            GapState::Normal => {
-                if let Some((hashes, next_i)) = rust_raw_string_opener(bytes, i) {
-                    *state = GapState::InRawRust(hashes);
-                    i = next_i;
-                    continue;
-                }
-                match b {
-                    b'"' => *state = GapState::InDouble,
-                    b'\'' if is_single_quote_opener(bytes, i) => *state = GapState::InSingle,
-                    b'`' => *state = GapState::InBacktick,
-                    b'{' => brackets.push(b'}'),
-                    b'[' => brackets.push(b']'),
-                    b'}' | b']' if brackets.pop() != Some(b) => return false,
-                    _ => {}
-                }
-                i += 1;
-            }
-            GapState::InDouble => {
-                if b == b'\\' {
-                    i = i.saturating_add(2);
-                } else if b == b'"' {
-                    *state = GapState::Normal;
-                    i += 1;
-                } else {
-                    i += 1;
-                }
-            }
-            GapState::InSingle => {
-                if b == b'\\' {
-                    i = i.saturating_add(2);
-                } else if b == b'\'' {
-                    *state = GapState::Normal;
-                    i += 1;
-                } else {
-                    i += 1;
-                }
-            }
-            GapState::InBacktick => {
-                if b == b'\\' {
-                    i = i.saturating_add(2);
-                } else if b == b'`' {
-                    *state = GapState::Normal;
-                    i += 1;
-                } else {
-                    i += 1;
-                }
-            }
-            GapState::InRawRust(hashes) => {
-                if b == b'"'
-                    && bytes
-                        .get(i + 1..i + 1 + hashes)
-                        .is_some_and(|s| s.iter().all(|&c| c == b'#'))
-                {
-                    *state = GapState::Normal;
-                    i += 1 + hashes;
-                } else {
-                    i += 1;
-                }
-            }
-        }
+fn has_non_ident_before(bytes: &[u8], pos: usize) -> bool {
+    pos == 0 || bytes.get(pos - 1).is_some_and(|&p| !is_ident_byte(p))
+}
+
+pub(super) fn has_f_prefix_before(bytes: &[u8], quote_at: usize) -> bool {
+    let Some(&p1) = quote_at.checked_sub(1).and_then(|i| bytes.get(i)) else {
+        return false;
+    };
+    let c1 = p1.to_ascii_lowercase();
+    if matches!(c1, b'f' | b't') && has_non_ident_before(bytes, quote_at - 1) {
+        return true;
     }
-    true
+    let Some(&p0) = quote_at.checked_sub(2).and_then(|i| bytes.get(i)) else {
+        return false;
+    };
+    let c0 = p0.to_ascii_lowercase();
+    matches!((c0, c1), (b'f' | b't', b'r') | (b'r', b'f' | b't'))
+        && has_non_ident_before(bytes, quote_at - 2)
+}
+
+pub(super) fn has_raw_prefix_before(bytes: &[u8], quote_at: usize) -> bool {
+    let Some(&p1) = quote_at.checked_sub(1).and_then(|i| bytes.get(i)) else {
+        return false;
+    };
+    let c1 = p1.to_ascii_lowercase();
+    if c1 == b'r' && has_non_ident_before(bytes, quote_at - 1) {
+        return true;
+    }
+    let Some(&p0) = quote_at.checked_sub(2).and_then(|i| bytes.get(i)) else {
+        return false;
+    };
+    let c0 = p0.to_ascii_lowercase();
+    matches!(
+        (c0, c1),
+        (b'b' | b'c' | b'f' | b't', b'r') | (b'r', b'b' | b'f' | b't')
+    ) && has_non_ident_before(bytes, quote_at - 2)
+}
+
+fn has_python_quote_prefix_before(bytes: &[u8], quote_at: usize) -> bool {
+    let Some(&p1) = quote_at.checked_sub(1).and_then(|i| bytes.get(i)) else {
+        return false;
+    };
+    let c1 = p1.to_ascii_lowercase();
+    if matches!(c1, b'r' | b'f' | b'b' | b'u' | b't') && has_non_ident_before(bytes, quote_at - 1) {
+        return true;
+    }
+    let Some(&p0) = quote_at.checked_sub(2).and_then(|i| bytes.get(i)) else {
+        return false;
+    };
+    let c0 = p0.to_ascii_lowercase();
+    matches!(
+        (c0, c1),
+        (b'r', b'f' | b'b' | b't') | (b'f' | b'b' | b't', b'r')
+    ) && has_non_ident_before(bytes, quote_at - 2)
 }
 
 pub(super) fn rust_raw_string_opener(bytes: &[u8], at: usize) -> Option<(usize, usize)> {
     if bytes.get(at) != Some(&b'r') {
         return None;
     }
-    let prev_ok = at == 0
-        || bytes
-            .get(at - 1)
-            .is_some_and(|&p| p == b'b' || !(p.is_ascii_alphanumeric() || p == b'_'));
+    let prev_ok = has_non_ident_before(bytes, at)
+        || (at >= 1
+            && bytes.get(at - 1).is_some_and(|&p| matches!(p, b'b' | b'c'))
+            && has_non_ident_before(bytes, at - 1));
     if !prev_ok {
         return None;
     }
@@ -158,6 +143,9 @@ pub(super) fn rust_raw_string_opener(bytes: &[u8], at: usize) -> Option<(usize, 
 }
 
 pub(super) fn is_single_quote_opener(bytes: &[u8], at: usize) -> bool {
+    if has_python_quote_prefix_before(bytes, at) {
+        return true;
+    }
     // Operators and punctuation can all precede a string. Exclude only
     // apostrophes inside words, e.g. "don't", in ordinary log messages.
     let previous = at.checked_sub(1).and_then(|i| bytes.get(i));
@@ -168,32 +156,63 @@ pub(super) fn is_single_quote_opener(bytes: &[u8], at: usize) -> bool {
 /// Returns true if a non-JSON prefix looks like a bare JSON object property (`"key":`).
 pub(super) fn is_json_member_prefix(prefix: &str) -> bool {
     let trimmed = prefix.trim();
-    trimmed.starts_with('"') && trimmed.ends_with(':')
+    if !trimmed.starts_with('"') {
+        return false;
+    }
+    trimmed.ends_with(':')
+        || trimmed
+            .split('"')
+            .skip(1)
+            .any(|tail| tail.trim_start().starts_with(':'))
 }
 
 /// Checks whether a kept block leaves a JSON-like opener, raw string, triple quote, or PEM open.
 pub(super) fn has_open_multiline_context(block: &str) -> bool {
     let mut rest = block;
-    let mut non_json = String::new();
+    let mut quotes = super::quotes::MultilineQuoteState::default();
+    let mut pem_depth = 0usize;
     while !rest.is_empty() {
         match super::json_frame(rest, false) {
             Ok(JsonFrame::Text) => {
-                non_json.push_str(rest);
+                if has_unclosed_json_like_opener(rest) || !advance_pem_depth(rest, &mut pem_depth) {
+                    return true;
+                }
+                quotes.advance(rest);
                 break;
             }
             Ok(JsonFrame::Pending(_)) | Err(_) => return true,
             Ok(JsonFrame::Complete(span)) => {
-                if let Some(prefix) = rest.get(..span.start) {
-                    non_json.push_str(prefix);
+                let (Some(prefix), Some(json)) = (rest.get(..span.start), rest.get(span.clone()))
+                else {
+                    return true;
+                };
+                if has_unclosed_json_like_opener(prefix)
+                    || !advance_pem_depth(prefix, &mut pem_depth)
+                {
+                    return true;
                 }
+                quotes.advance(prefix);
+                quotes.advance_container(json);
                 rest = rest.get(span.end..).unwrap_or("");
             }
         }
     }
-    if has_unclosed_json_like_opener(&non_json) || has_unbalanced_pem(&non_json) {
-        return true;
+    pem_depth != 0 || quotes.is_open()
+}
+
+fn advance_pem_depth(text: &str, depth: &mut usize) -> bool {
+    for line in text.lines() {
+        if line.contains("-----BEGIN ") {
+            *depth = depth.saturating_add(1);
+        }
+        if line.contains("-----END ") {
+            if *depth == 0 {
+                return false;
+            }
+            *depth -= 1;
+        }
     }
-    has_unclosed_raw_or_triple_quote(&non_json)
+    true
 }
 
 fn has_unclosed_json_like_opener(text: &str) -> bool {
@@ -213,24 +232,7 @@ fn has_unclosed_json_like_opener(text: &str) -> bool {
 
 pub(super) fn has_unbalanced_pem(text: &str) -> bool {
     let mut depth = 0usize;
-    for line in text.lines() {
-        if line.contains("-----BEGIN ") {
-            depth = depth.saturating_add(1);
-        }
-        if line.contains("-----END ") {
-            if depth == 0 {
-                return true;
-            }
-            depth -= 1;
-        }
-    }
-    depth != 0
-}
-
-fn has_unclosed_raw_or_triple_quote(text: &str) -> bool {
-    let mut state = super::quotes::MultilineQuoteState::default();
-    state.advance(text);
-    state.is_open()
+    !advance_pem_depth(text, &mut depth) || depth != 0
 }
 
 /// Checks whether a line immediately following an omitted line has stray closers or unclosed quotes.
@@ -248,10 +250,7 @@ pub(super) fn has_stray_closing_syntax(trimmed: &str) -> bool {
     if trimmed.contains("-----END ") && !trimmed.contains("-----BEGIN ") {
         return true;
     }
-    if trimmed.starts_with('"')
-        && trimmed.contains("\":")
-        && strict_balanced_json_end(trimmed).is_none()
-    {
+    if is_json_member_prefix(trimmed) {
         return true;
     }
     let mut depth_brace = 0usize;

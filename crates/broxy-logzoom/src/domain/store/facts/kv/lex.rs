@@ -1,7 +1,7 @@
 //! Single-pass quote, escape, and bracket-aware plain/KV line lexer.
 
 use super::roles::{
-    RECORD_HEADER_WORDS, ident_prefix_len, is_continuation_id_field, is_field_ident,
+    FieldContext, RECORD_HEADER_WORDS, ident_prefix_len, is_continuation_id_field, is_field_ident,
     looks_like_timestamp, next_token_starts_field, scan_quoted, scan_unquoted_end, visible_prefix,
 };
 
@@ -73,7 +73,7 @@ pub(in super::super) fn lex_line(line: &str) -> LexedLine {
             continue;
         }
         if !items.is_empty() && starts_embedded_json(rest) {
-            let scan = scan_unquoted_end(rest, false);
+            let scan = scan_unquoted_end(rest, None);
             let end = pos + scan.end;
             let text = visible.get(pos..end).unwrap_or("").to_owned();
             items.push(LexItem::Quoted(BareToken {
@@ -88,8 +88,8 @@ pub(in super::super) fn lex_line(line: &str) -> LexedLine {
             }
             continue;
         }
-        let prev_is_header = last_item_is_record_header(&items);
-        if let Some((pair, next_pos, open)) = try_lex_bare_pair(visible, pos, prev_is_header) {
+        if let Some((pair, next_pos, open)) = try_lex_bare_pair(visible, pos, field_context(&items))
+        {
             items.push(LexItem::Pair(pair));
             pos = next_pos;
             if open.is_some() {
@@ -154,7 +154,7 @@ fn lex_quoted_start(line: &str, start: usize, quote: char) -> (LexItem, usize, O
 fn try_lex_bare_pair(
     line: &str,
     start: usize,
-    prev_is_header: bool,
+    context: FieldContext,
 ) -> Option<(KvPair, usize, Option<char>)> {
     let rest = line.get(start..)?;
     if looks_like_timestamp(rest) {
@@ -167,7 +167,7 @@ fn try_lex_bare_pair(
     }
     let after_ident = start + ident_len;
     let tail = line.get(after_ident..)?;
-    let (sep, val_start, spaced_colon) = detect_separator(tail, after_ident, key, prev_is_header)?;
+    let (sep, val_start, spaced_colon) = detect_separator(tail, after_ident, key, context)?;
     let (value, value_kind, end, open) = scan_value(line, val_start, sep, spaced_colon, key);
     if value_kind == ValueKind::Empty && !is_continuation_id_field(key) {
         return None;
@@ -189,37 +189,38 @@ fn detect_separator(
     tail: &str,
     after_ident: usize,
     key: &str,
-    prev_is_header: bool,
+    context: FieldContext,
 ) -> Option<(KvSep, usize, bool)> {
-    if let Some(after_eq) = tail.strip_prefix('=') {
-        let ws = leading_hws(after_eq);
-        let skip = if ws > 0 && !next_token_starts_field(after_eq) {
-            ws
+    let ws = leading_hws(tail);
+    if let Some(after_eq) = tail.get(ws..)?.strip_prefix('=') {
+        let spaces = leading_hws(after_eq);
+        let skip = if spaces > 0 && !next_token_starts_field(after_eq, FieldContext::after_key(key))
+        {
+            spaces
         } else {
             0
         };
-        return Some((KvSep::Equals, after_ident + 1 + skip, false));
+        return Some((KvSep::Equals, after_ident + ws + 1 + skip, false));
     }
-    let ws = leading_hws(tail);
-    if ws > 0
-        && let Some(after_eq) = tail.get(ws..)?.strip_prefix('=')
-    {
-        let after_ws = leading_hws(after_eq);
-        return Some((KvSep::Equals, after_ident + ws + 1 + after_ws, false));
-    }
-    let after_colon = tail.strip_prefix(':')?;
+    // CLI tables pad labels to a fixed width. Require whitespace on both
+    // sides in this form, keeping paths and double colons out of the grammar.
+    let after_colon = tail.get(ws..)?.strip_prefix(':')?;
     if after_colon.starts_with(['/', ':']) {
         return None;
     }
     let cws = leading_hws(after_colon);
+    if ws > 0 && !context.padded_colon(key, tail) {
+        return None;
+    }
     let spaced = cws > 0 || after_colon.is_empty();
-    if spaced && prev_is_header && !is_continuation_id_field(key) {
+    if spaced
+        && !is_continuation_id_field(key)
+        && (context == FieldContext::RecordHeader
+            || next_token_starts_field(after_colon, FieldContext::after_key(key)))
+    {
         return None;
     }
-    if spaced && !is_continuation_id_field(key) && next_token_starts_field(after_colon) {
-        return None;
-    }
-    Some((KvSep::Colon, after_ident + 1 + cws, spaced))
+    Some((KvSep::Colon, after_ident + ws + 1 + cws, spaced))
 }
 
 fn scan_value(
@@ -244,7 +245,7 @@ fn scan_value(
         return (String::new(), ValueKind::Empty, at, None);
     }
     let allow_multiword = sep == KvSep::Colon && spaced_colon && !is_continuation_id_field(key);
-    let scan = scan_unquoted_end(slice, allow_multiword);
+    let scan = scan_unquoted_end(slice, allow_multiword.then(|| FieldContext::after_key(key)));
     let raw = slice.get(..scan.end).unwrap_or("").trim_end();
     if raw.is_empty() {
         return (String::new(), ValueKind::Empty, at, scan.unclosed_quote);
@@ -314,12 +315,19 @@ fn leading_hws(text: &str) -> usize {
         .count()
 }
 
-fn last_item_is_record_header(items: &[LexItem]) -> bool {
-    let Some(LexItem::Bare(tok)) = items.last() else {
-        return false;
+fn field_context(items: &[LexItem]) -> FieldContext {
+    let tok = match items.last() {
+        None => return FieldContext::Column,
+        Some(LexItem::Pair(pair)) => return FieldContext::after_key(&pair.key),
+        Some(LexItem::Quoted(_)) => return FieldContext::Prose,
+        Some(LexItem::Bare(tok)) => tok,
     };
     let clean = tok
         .text
         .trim_matches(|c| matches!(c, '(' | '[' | '{' | '<'));
-    RECORD_HEADER_WORDS.contains(&clean.to_ascii_lowercase().as_str())
+    if RECORD_HEADER_WORDS.contains(&clean.to_ascii_lowercase().as_str()) {
+        FieldContext::RecordHeader
+    } else {
+        FieldContext::Prose
+    }
 }

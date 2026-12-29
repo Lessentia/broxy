@@ -7,6 +7,8 @@ mod invocation;
 mod options;
 mod redirect;
 mod sed;
+#[cfg(test)]
+mod tests;
 mod traversal;
 
 use tree_sitter::{Node, Parser};
@@ -31,7 +33,7 @@ const EXFIL_SINKS: &[&str] = &[
     "echo", "printf", "cat", "tee", "head", "tail", "od", "xxd", "hexdump", "base64", "base32",
     "rev", "tr", "sed", "awk", "cut", "grep", "strings", "env", "printenv", "set", "export",
     "python", "python3", "perl", "ruby", "node", "php", "lua", "jq", "sh", "bash", "zsh", "dash",
-    "ash", "ksh", "eval",
+    "ash", "ksh", "eval", "command",
 ];
 const PROTECTED_PROXY_VARS: &[&str] = &[
     "HTTP_PROXY",
@@ -165,8 +167,33 @@ impl AstGuard {
     }
 }
 
-pub(in crate::domain) fn executable(words: &[Word]) -> usize {
+fn command_lookup(args: &[Word]) -> bool {
+    // Only the option prefix can put the builtin in query mode. A later -v
+    // (in particular after --) belongs to the command being executed.
+    for word in args {
+        let Some(flags) = word.fixed_literal().and_then(|s| s.strip_prefix('-')) else {
+            return false;
+        };
+        if flags.is_empty() || !flags.bytes().all(|b| matches!(b, b'p' | b'v' | b'V')) {
+            return false;
+        }
+        if flags.contains(['v', 'V']) {
+            return true;
+        }
+    }
+    false
+}
+
+/// xargs can append operands or replace parts of the input words at runtime.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::domain) enum Arguments {
+    Complete,
+    Template,
+}
+
+pub(in crate::domain) fn executable(words: &[Word]) -> (usize, Arguments) {
     let mut index = 0;
+    let mut arguments = Arguments::Complete;
     while let Some(wrapper) = words
         .get(index)
         .and_then(Word::literal)
@@ -178,6 +205,13 @@ pub(in crate::domain) fn executable(words: &[Word]) -> usize {
         let Some(args) = words.get(index + 1..) else {
             break;
         };
+        if index == 0
+            && wrapper == "command"
+            && words.first().and_then(Word::fixed_literal) == Some("command")
+            && command_lookup(args)
+        {
+            break;
+        }
         let options = Options::parse(wrapper, args);
         let Some(&first) = options.operands.first() else {
             break;
@@ -191,9 +225,12 @@ pub(in crate::domain) fn executable(words: &[Word]) -> usize {
         else {
             break;
         };
+        if wrapper == "xargs" {
+            arguments = Arguments::Template;
+        }
         index += next + 1;
     }
-    index
+    (index, arguments)
 }
 
 fn parse_bash(script: &str) -> Option<tree_sitter::Tree> {

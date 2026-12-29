@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use super::super::diagnostics::{
-    BlockKind, advance_block, is_js_test_continuation, is_pytest_error_line,
+    BlockKind, MAX_STRUCTURED_CAPTURE, advance_block, is_js_test_continuation, is_pytest_error_line,
 };
 use super::super::window::LineMap;
 use super::salience::{
@@ -17,7 +17,6 @@ use super::{DigestConfig, normalize_error_identity};
 mod preceding;
 use preceding::{GoSegmentDigest, MAX_PRECEDING_KEEP, collect_preceding, is_contiguous};
 
-const MAX_STRUCTURED_CAPTURE: usize = 128;
 const PLAIN_BLOCK_CAP: usize = 24;
 const COMPACT_BLOCK_CAP: usize = 10;
 const COMPACT_BEFORE_CAP: usize = 3;
@@ -38,6 +37,7 @@ pub(super) fn classify_errors(
     error_rows: &[bool],
     config: &DigestConfig,
     stream_boundary: usize,
+    failure: bool,
 ) -> Vec<ErrorBlock> {
     let mut errors: Vec<ErrorBlock> = Vec::new();
     let mut positions: HashMap<String, usize> = HashMap::new();
@@ -86,6 +86,10 @@ pub(super) fn classify_errors(
                 &mut tb_file_indent,
                 &mut pytest_exc,
                 trace,
+                lines
+                    .get(end - 1)
+                    .copied()
+                    .filter(|_| failure && error_rows.get(end) == Some(&false)),
             ) {
                 state = next_state;
                 key.push('\n');
@@ -93,7 +97,20 @@ pub(super) fn classify_errors(
                 end += 1;
                 continue;
             }
-            if can_bridge_blank(state, pytest_exc, map, lines, end, stream_boundary) {
+            let cargo_cause = failure
+                && end == index + 1
+                && head
+                    .trim_start()
+                    .starts_with("error: failed to run custom build command for ");
+            if can_bridge_blank(
+                state,
+                pytest_exc,
+                map,
+                lines,
+                end,
+                stream_boundary,
+                cargo_cause,
+            ) {
                 end += 1;
                 continue;
             }
@@ -247,14 +264,25 @@ fn structured_capture_limit(state: BlockKind, config_limit: usize) -> usize {
     }
 }
 
+pub(super) fn is_indented_cause(previous: &str, line: &str) -> bool {
+    previous.trim() == "Caused by:"
+        && line.starts_with([' ', '\t'])
+        && !line.trim().is_empty()
+        && !BlockKind::is_indented_block_boundary(line)
+}
+
 fn advance_causal_line<'a>(
     state: BlockKind,
     tb_base_indent: usize,
     tb_file_indent: &mut Option<usize>,
     pytest_exc: &mut Option<&'a str>,
     trace: &'a str,
+    cause_marker: Option<&str>,
 ) -> Option<BlockKind> {
     match state {
+        BlockKind::Generic if cause_marker.is_some_and(|prev| is_indented_cause(prev, trace)) => {
+            Some(state)
+        }
         BlockKind::Traceback => BlockKind::step_traceback(tb_base_indent, tb_file_indent, trace),
         BlockKind::PytestError => BlockKind::step_pytest_error(pytest_exc, trace),
         BlockKind::Idle
@@ -275,6 +303,7 @@ fn can_bridge_blank(
     lines: &[&str],
     blank_idx: usize,
     stream_boundary: usize,
+    cargo_cause: bool,
 ) -> bool {
     if !lines.get(blank_idx).is_some_and(|l| l.trim().is_empty()) {
         return false;
@@ -287,6 +316,7 @@ fn can_bridge_blank(
         return false;
     };
     match state {
+        BlockKind::Generic => cargo_cause && next_line.trim() == "Caused by:",
         BlockKind::JsTestFailure | BlockKind::Assert => is_js_test_continuation(next_line),
         BlockKind::PytestError => {
             is_pytest_error_line(next_line)
@@ -297,8 +327,7 @@ fn can_bridge_blank(
         | BlockKind::RustcNote
         | BlockKind::PanicHeader
         | BlockKind::Traceback
-        | BlockKind::TracebackDone
-        | BlockKind::Generic => false,
+        | BlockKind::TracebackDone => false,
     }
 }
 

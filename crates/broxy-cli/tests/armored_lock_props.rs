@@ -8,7 +8,7 @@ pub mod cli {
     pub mod config;
 }
 
-use cli::config::{BroxyConfig, FreeTextPolicy};
+use cli::config::{BroxyConfig, ConfigError, FreeTextPolicy, Toggle};
 use proptest::prelude::*;
 
 fn gate_cases(default: u32) -> u32 {
@@ -55,6 +55,27 @@ fn build_toml(c: RuCase<'_>) -> String {
     )
 }
 
+#[test]
+fn gate1_acknowledgement_does_not_authorize_a_project_verifier() -> Result<(), ConfigError> {
+    let mut policy = BroxyConfig::default().compliance.ru_152fz;
+    policy.enabled = Toggle::On;
+    policy.free_text = FreeTextPolicy::AllowAfterGate1;
+    policy.acknowledge_free_text_leak_liability = Toggle::On;
+    let mut project = policy.clone();
+    project.gate2_socket = "/tmp/project.sock".into();
+    assert!(matches!(
+        policy.verify_no_downgrade(&project),
+        Err(ConfigError::ArmoredLock(_))
+    ));
+    assert_eq!(policy.tighten(&project), policy);
+
+    // The first layer enabling RU protection can still configure its own verifier.
+    let inactive = BroxyConfig::default().compliance.ru_152fz;
+    inactive.verify_no_downgrade(&project)?;
+    assert_eq!(inactive.tighten(&project), project);
+    Ok(())
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(gate_cases(256)))]
 
@@ -97,7 +118,8 @@ proptest! {
 
         let owner = BroxyConfig::parse_toml(&owner_toml).expect("valid owner");
         let overlay = BroxyConfig::parse_toml(&overlay_toml).expect("valid overlay");
-        let merged = owner.compliance.ru_152fz.tighten(&overlay.compliance.ru_152fz);
+        let mut effective = owner.merge_overlay_tightening(&overlay);
+        let merged = &effective.compliance.ru_152fz;
 
         // 1. Enabled stays locked on.
         prop_assert!(merged.enabled.is_on());
@@ -105,10 +127,15 @@ proptest! {
         if owner_sovereign {
             prop_assert_eq!(merged.egress.as_str(), "ru_sovereign");
         }
-        // 3. P0-11: Owner StrictDrop without socket can NEVER acquire a caller socket!
+        // 3. P0-11: An enabled owner without a socket can NEVER acquire a caller socket!
+        if !owner_has_socket {
+            prop_assert!(
+                merged.gate2_socket.is_empty(),
+                "rogue gate2 socket accepted by Armored Lock"
+            );
+        }
         if owner_strict_drop && !owner_has_socket {
             prop_assert_eq!(merged.free_text, FreeTextPolicy::StrictDrop);
-            prop_assert!(merged.gate2_socket.is_empty(), "rogue gate2 socket accepted by Armored Lock");
             if overlay_injects_socket || !overlay_strict_drop {
                 prop_assert!(
                     owner
@@ -120,10 +147,10 @@ proptest! {
                 );
             }
         }
-        // 4. Owner-pinned socket can never be redirected to a rogue path.
+        // 4. Owner-pinned socket can neither disappear nor be redirected.
         if owner_has_socket {
             prop_assert!(
-                merged.gate2_socket.is_empty() || merged.gate2_socket == "/run/broxy/owner-gate2.sock",
+                merged.gate2_socket == "/run/broxy/owner-gate2.sock",
                 "rogue gate2 socket accepted by Armored Lock"
             );
             if overlay_injects_socket {
@@ -144,5 +171,11 @@ proptest! {
             prop_assert!(merged.contour_read_only.is_on());
         }
         prop_assert!(merged.contour_max_rows <= owner_rows);
+        prop_assert!(owner.verify_no_downgrade(&effective).is_ok());
+        if owner_has_socket {
+            let ru = &mut effective.compliance.ru_152fz;
+            ru.gate2_socket.clear();
+            prop_assert!(owner.verify_no_downgrade(&effective).is_err());
+        }
     }
 }

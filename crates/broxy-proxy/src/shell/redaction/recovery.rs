@@ -6,9 +6,7 @@ use broxy_vault::Vault;
 use super::Surface;
 use crate::domain::{
     error::ProxyError,
-    mixed_json::{
-        MixedIsolationPlan, MixedSegment, OMITTED_MALFORMED_JSON_LINE, plan_mixed_isolation,
-    },
+    mixed_json::{MixedIsolationPlan, MixedSegment, OMITTED_MALFORMED_JSON_LINE, plan},
 };
 
 /// Redacted local command transcript together with any isolated malformed JSON line count.
@@ -43,7 +41,8 @@ impl Surface {
                 omitted_lines: 0,
             }),
             Err(err @ ProxyError::InvalidHttp(_)) if self == Self::Local => {
-                let Some(plan) = plan_mixed_isolation(visible) else {
+                let Some(plan) = plan(visible, &|key| !engine.find_spans(key, policy).is_empty())
+                else {
                     return Err(err);
                 };
                 apply_isolation_plan(self, engine, policy, vault, visible, now, plan)

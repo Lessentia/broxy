@@ -12,9 +12,8 @@ pub(super) fn summary(
         return None;
     }
     let span = series_span(spec, lines, errors)?;
-    let limit = spec.config.max_line_chars;
     let mut body = String::from("[ERRORS]\n");
-    endpoint(errors.first()?, map, lines, limit, &mut body)?;
+    endpoint(errors.first()?, map, lines, spec, &mut body)?;
     let count = errors.len() - 2;
     let from = span + 1;
     let to = lines.len() - span;
@@ -22,7 +21,7 @@ pub(super) fn summary(
         "... (+{count} omitted error blocks, L{from}..{to}) \
          numbered sequence (each changing run of digits increases by 1 per block)\n"
     ));
-    endpoint(errors.last()?, map, lines, limit, &mut body)?;
+    endpoint(errors.last()?, map, lines, spec, &mut body)?;
     (body.len().saturating_add(spec.index_at) <= spec.budget).then_some(body)
 }
 
@@ -98,10 +97,10 @@ fn endpoint(
     block: &ErrorBlock,
     map: &LineMap,
     lines: &[&str],
-    limit: usize,
+    spec: &AgentSpec,
     body: &mut String,
 ) -> Option<()> {
-    let mut plan = BlockPlan::from_block(block, map, lines, limit)?;
+    let mut plan = BlockPlan::from_block(block, map, lines, spec)?;
     for tier in [
         LineTier::Decisive,
         LineTier::Proof,

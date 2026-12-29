@@ -3,6 +3,9 @@ use super::{RepoLoc, SourceLoc};
 /// Extracts a repo-anchored `path:line[:col]` or `File "<repo>", line N` coordinate.
 /// Rejects non-repo paths and `HH:MM:SS` timestamps so they never shadow real coordinates.
 pub(in super::super) fn extract_repo_location(line: &str) -> Option<RepoLoc> {
+    if let Some(loc) = shell_location(line) {
+        return Some(loc);
+    }
     for token in line.split_whitespace() {
         let clean = token
             .trim_matches(|c: char| {
@@ -30,6 +33,17 @@ pub(in super::super) fn extract_repo_location(line: &str) -> Option<RepoLoc> {
     }
     let (file, line_no, col_no) = parse_labeled_location(line);
     RepoLoc::new(&file?, line_no?, col_no)
+}
+
+// Bash prints the script before "line N". Bind only this exact prefix, never
+// an arbitrary path mentioned later in the command's diagnostic text.
+fn shell_location(line: &str) -> Option<RepoLoc> {
+    let (script, rest) = line.trim_start().split_once(": line ")?;
+    let (digits, _) = rest.split_once(": ")?;
+    if !script.ends_with(".sh") || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    RepoLoc::new(script, digits.parse().ok()?, None)
 }
 
 /// Extracts a coordinate from `line`, strictly preferring repo-anchored paths over bare `line N`.

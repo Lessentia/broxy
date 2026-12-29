@@ -103,6 +103,12 @@ pub(super) fn starts_new_record(line: &str, lexed: &LexedLine, key: &str) -> boo
     {
         return true;
     }
+    if let Some(LexItem::Pair(first)) = lexed.items.first()
+        && first.sep == KvSep::Colon
+        && LEVEL_PREFIXES.contains(&first.key.as_str())
+    {
+        return true;
+    }
     has_conflicting_continuation_identity(lexed, key)
 }
 

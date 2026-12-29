@@ -105,6 +105,9 @@ impl StreamRedactor {
                 JsonFrame::Text => break,
                 JsonFrame::Pending(start) => {
                     let (prefix, partial) = rest.split_at(start);
+                    if return_to_mixed && !prefix.trim().is_empty() {
+                        return_to_mixed = false;
+                    }
                     self.quotes.advance(prefix);
                     self.scan_into(prefix, rules, ctx, store, out)?;
                     self.check_size(partial)?;
@@ -122,7 +125,11 @@ impl StreamRedactor {
                 JsonFrame::Complete(span) => {
                     let (prefix, tail) = rest.split_at(span.start);
                     let (json, suffix) = tail.split_at(span.len());
+                    if return_to_mixed && !prefix.trim().is_empty() {
+                        return_to_mixed = false;
+                    }
                     self.quotes.advance(prefix);
+                    self.quotes.advance_container(json);
                     self.scan_into(prefix, rules, ctx, store, out)?;
                     self.check_size(json)?;
                     if self.scan.mode() != StreamMode::Normal {
@@ -153,6 +160,9 @@ impl StreamRedactor {
             }
         }
         if !rest.is_empty() {
+            if return_to_mixed && !rest.trim().is_empty() {
+                return_to_mixed = false;
+            }
             self.quotes.advance(rest);
             self.scan_into(rest, rules, ctx, store, out)?;
         }
@@ -161,9 +171,95 @@ impl StreamRedactor {
             ..
         } = &mut self.mode
         {
-            *return_to_mixed_at_nl = return_to_mixed;
+            *return_to_mixed_at_nl &= return_to_mixed;
         }
         buf.zeroize();
         Ok(hand_back)
+    }
+
+    fn disable_mixed_return(&mut self) {
+        if let RedactMode::Strict {
+            return_to_mixed_at_nl,
+            ..
+        } = &mut self.mode
+        {
+            *return_to_mixed_at_nl = false;
+        }
+    }
+
+    fn finish_strict_line_tail<C, S, R>(
+        &mut self,
+        mut rest: &str,
+        rules: (&ScannerEngine, &ScanPolicy),
+        ctx: &mut C,
+        hooks: (&mut S, &mut R),
+        out: &mut String,
+    ) -> Result<bool, ProxyError>
+    where
+        S: FnMut(&mut C, RefKind, &[u8]) -> Result<RefHandle, VaultError>,
+        R: FnMut(&mut C, &str) -> Result<String, ProxyError>,
+    {
+        let (store, redact_doc) = hooks;
+        let mut can_return = true;
+        while !rest.is_empty() {
+            match json_frame(rest, false)? {
+                JsonFrame::Text => {
+                    if !rest.trim().is_empty() {
+                        can_return = false;
+                    }
+                    self.quotes.advance(rest);
+                    self.scan_into(rest, rules, ctx, store, out)?;
+                    if !can_return {
+                        self.disable_mixed_return();
+                    }
+                    return Ok(can_return);
+                }
+                JsonFrame::Pending(start) => {
+                    let (prefix, partial) = rest.split_at(start);
+                    if !prefix.trim().is_empty() {
+                        can_return = false;
+                    }
+                    self.quotes.advance(prefix);
+                    self.scan_into(prefix, rules, ctx, store, out)?;
+                    self.check_size(partial)?;
+                    if partial.len() > STREAM_DOCUMENT_LIMIT {
+                        self.quotes.advance(partial);
+                        self.scan_into(partial, rules, ctx, store, out)?;
+                        self.disable_mixed_return();
+                        return Ok(false);
+                    }
+                    if let RedactMode::Strict { pending, probe, .. } = &mut self.mode {
+                        *probe = (partial.len() * 2).min(STREAM_DOCUMENT_LIMIT + 1);
+                        pending.push_str(partial);
+                    }
+                    if !can_return {
+                        self.disable_mixed_return();
+                    }
+                    return Ok(false);
+                }
+                JsonFrame::Complete(span) => {
+                    let (prefix, tail) = rest.split_at(span.start);
+                    let (json, suffix) = tail.split_at(span.len());
+                    if !prefix.trim().is_empty() {
+                        can_return = false;
+                    }
+                    self.quotes.advance(prefix);
+                    self.quotes.advance_container(json);
+                    self.scan_into(prefix, rules, ctx, store, out)?;
+                    self.check_size(json)?;
+                    if self.scan.mode() != StreamMode::Normal {
+                        self.scan_into(json, rules, ctx, store, out)?;
+                    } else {
+                        let masked = redact_doc(ctx, json)?;
+                        self.scan_into(&masked, rules, ctx, store, out)?;
+                    }
+                    rest = suffix;
+                }
+            }
+        }
+        if !can_return {
+            self.disable_mixed_return();
+        }
+        Ok(can_return)
     }
 }

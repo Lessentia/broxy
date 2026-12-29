@@ -43,6 +43,13 @@ where
     super::guard_json::scalars(body, &value)
 }
 
+pub(super) fn needs_key_scan(field: &str) -> bool {
+    field.len() >= 20
+        || field.contains(['/', '\\', '.', '@', ':', '=', '\'', '’'])
+        || field.contains(char::is_whitespace)
+        || (field.len() >= 6 && field.contains('-'))
+}
+
 fn scrub(
     value: &mut JsonNode,
     key: &str,
@@ -64,10 +71,7 @@ fn scrub(
             let secret = is_sensitive_field(key);
             for (field, child) in fields {
                 // Renaming a key can collide with another property or change a tool schema.
-                if (field.len() >= 20
-                    || field.contains(['/', '\\', '.', '@', ':', '=', '\'', '’'])
-                    || (field.len() >= 10 && field.contains('-')))
-                    && transform(JsonFieldRole::GeneralText, field)? != *field
+                if needs_key_scan(field) && transform(JsonFieldRole::GeneralText, field)? != *field
                 {
                     return Err(ProxyError::InvalidHttp("private JSON property name".into()));
                 }

@@ -220,6 +220,10 @@ fn extract_scoped_fields(
 ) {
     for (field_index, field) in fields.iter().enumerate() {
         let name = field.as_str();
+        // Flat metric names and object paths can coexist. Keep both locations
+        // so the normal duplicate/conflict notice covers either spelling.
+        let before = out.fields.len();
+        collect_direct_scoped(members, name, field_index, out);
         if name.contains('.') {
             let parts: Vec<&str> = name.split('.').collect();
             if !obj_path.is_empty() && path_starts_with(&parts, obj_path) {
@@ -229,12 +233,8 @@ fn extract_scoped_fields(
                 }
             }
             collect_path_scoped(members, &parts, field_index, key, out);
-        } else {
-            let before = out.fields.len();
-            collect_direct_scoped(members, name, field_index, out);
-            if out.fields.len() == before {
-                collect_nested_scoped(members, name, field_index, key, out);
-            }
+        } else if out.fields.len() == before {
+            collect_nested_scoped(members, name, field_index, key, out);
         }
     }
 }

@@ -53,20 +53,14 @@ pub(super) fn render_agent_body(
     }
     let mut plans: Vec<BlockPlan> = errors
         .iter()
-        .filter_map(|b| BlockPlan::from_block(b, map, lines, spec.config.max_line_chars))
+        .filter_map(|b| BlockPlan::from_block(b, map, lines, spec))
         .collect();
     let order = priority_order(&plans);
 
     // For opaque non-zero failures (`unique_errors == 0`), prioritize `[TAIL]` before repeats/stderr.
     let opaque_tail = if plans.is_empty() && spec.is_failure {
         let cap = spec.budget.saturating_sub(out.len());
-        build_bounded_tail(
-            map,
-            lines,
-            spec.tail_window,
-            spec.config.max_line_chars,
-            cap,
-        )
+        build_bounded_tail(map, lines, spec.tail_window, spec, &plans, cap).0
     } else {
         String::new()
     };
@@ -102,6 +96,7 @@ pub(super) fn render_agent_body(
     {
         out.insert_str(spec.index_at, sec);
     }
+    let mut saved = 0;
     if opaque_tail.is_empty() {
         let cap = spec.budget.saturating_sub(out.len());
         // A diagnosed stderr failure must not inherit the end of a different stdout test.
@@ -112,11 +107,12 @@ pub(super) fn render_agent_body(
         } else {
             spec.tail_window
         };
-        let tail = build_bounded_tail(map, lines, window, spec.config.max_line_chars, cap);
+        let (tail, savings) = build_bounded_tail(map, lines, window, spec, &plans, cap);
+        saved = savings;
         out.push_str(&tail);
     }
     if omitted_notice.is_empty() {
-        let cap = spec.budget.saturating_sub(out.len());
+        let cap = spec.budget.saturating_sub(out.len() + saved);
         let repeats = build_bounded_repeats(map, lines, error_rows, &spec.config, cap);
         out.push_str(&repeats);
     }

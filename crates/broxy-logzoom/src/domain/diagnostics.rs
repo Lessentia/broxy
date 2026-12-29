@@ -17,6 +17,9 @@ pub(super) use safe_value::{
 };
 use zero::{zero_after, zero_count_at};
 
+/// Shared lookahead for structured diagnostic blocks in digest and triage.
+pub(super) const MAX_STRUCTURED_CAPTURE: usize = 128;
+
 /// Classified diagnostic signal for a single log line (P3: non-empty typed codes or unclassified).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum DiagnosticKind {

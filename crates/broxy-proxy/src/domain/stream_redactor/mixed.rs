@@ -14,19 +14,20 @@ use super::{
 };
 use crate::domain::error::ProxyError;
 use crate::domain::mixed_json::{
-    JsonFrame, OMITTED_MALFORMED_JSON_LINE, is_non_json_text_line, is_self_contained_problem_line,
-    json_frame, line_has_json_error, line_starts_with_closing_fragment, split_line_ending,
+    JsonFrame, MultilineQuoteState, OMITTED_MALFORMED_JSON_LINE, has_closed_boundaries,
+    is_non_json_text_line, json_frame, line_has_json_error, line_has_json_error_depth,
+    line_starts_with_closing_fragment, split_line_ending,
 };
 
 enum LineOutcome {
     Plain,
     Clean {
         redacted_line: String,
-        non_json_gaps: String,
+        quotes_after: MultilineQuoteState,
     },
     Pending {
         redacted_prefix: String,
-        non_json_gaps: String,
+        quotes_after: MultilineQuoteState,
         pending_tail: String,
     },
     Broken(ProxyError),
@@ -60,7 +61,7 @@ impl StreamRedactor {
                 self.mode = RedactMode::Strict {
                     pending: String::new(),
                     probe: 0,
-                    return_to_mixed_at_nl: true,
+                    return_to_mixed_at_nl: false,
                 };
                 let tail = self.push_strict_slice(
                     (&oversized, false),
@@ -69,18 +70,6 @@ impl StreamRedactor {
                     (store, redact_doc),
                     out,
                 )?;
-                if matches!(
-                    &self.mode,
-                    RedactMode::Strict {
-                        pending,
-                        return_to_mixed_at_nl: true,
-                        ..
-                    } if pending.is_empty()
-                ) {
-                    self.mode = RedactMode::MixedLine {
-                        line_buf: String::new(),
-                    };
-                }
                 return Ok((nl + 1, tail));
             }
             if line_buf.is_empty() {
@@ -114,7 +103,7 @@ impl StreamRedactor {
             self.mode = RedactMode::Strict {
                 pending: String::new(),
                 probe: 0,
-                return_to_mixed_at_nl: true,
+                return_to_mixed_at_nl: false,
             };
             let tail =
                 self.push_strict_slice((&oversized, false), rules, ctx, (store, redact_doc), out)?;
@@ -166,20 +155,20 @@ impl StreamRedactor {
             }
             LineOutcome::Clean {
                 redacted_line,
-                non_json_gaps,
+                quotes_after,
             } => {
                 if !self.saw_non_json_kept_line && is_non_json_text_line(body) {
                     self.saw_non_json_kept_line = true;
                 }
-                self.quotes.advance(&non_json_gaps);
+                self.quotes = quotes_after;
                 self.scan_into(&redacted_line, rules, ctx, store, out)
             }
             LineOutcome::Pending {
                 redacted_prefix,
-                non_json_gaps,
+                quotes_after,
                 pending_tail,
             } => {
-                self.quotes.advance(&non_json_gaps);
+                self.quotes = quotes_after;
                 self.scan_into(&redacted_prefix, rules, ctx, store, out)?;
                 self.check_size(&pending_tail)?;
                 self.mode = RedactMode::Strict {
@@ -190,7 +179,13 @@ impl StreamRedactor {
                 Ok(())
             }
             LineOutcome::Broken(err) => {
-                if self.quotes.is_open() || !is_self_contained_problem_line(body) {
+                let (engine, policy) = rules;
+                if self.quotes.is_open()
+                    || !has_closed_boundaries(body)
+                    || !line_has_json_error_depth(body, 0, &|key| {
+                        !engine.find_spans(key, policy).is_empty()
+                    })
+                {
                     return Err(err);
                 }
                 // Route the fixed marker through StreamScanner so FIFO line order is preserved.
@@ -216,27 +211,27 @@ impl StreamRedactor {
     ) -> Result<LineOutcome, ProxyError> {
         let mut rest = body;
         let mut redacted = String::new();
-        let mut gaps = String::new();
+        let mut quotes = self.quotes;
         let mut saw_json = false;
         while !rest.is_empty() {
             match json_frame(rest, !has_nl) {
                 Ok(JsonFrame::Text) => {
                     if saw_json {
                         redacted.push_str(rest);
-                        gaps.push_str(rest);
+                        quotes.advance(rest);
                     }
                     break;
                 }
                 Ok(JsonFrame::Pending(start)) => {
                     let (prefix, partial) = rest.split_at(start);
                     redacted.push_str(prefix);
-                    gaps.push_str(prefix);
+                    quotes.advance(prefix);
                     let mut pending_tail = String::with_capacity(partial.len() + line_ending.len());
                     pending_tail.push_str(partial);
                     pending_tail.push_str(line_ending);
                     return Ok(LineOutcome::Pending {
                         redacted_prefix: redacted,
-                        non_json_gaps: gaps,
+                        quotes_after: quotes,
                         pending_tail,
                     });
                 }
@@ -249,7 +244,8 @@ impl StreamRedactor {
                         Ok(masked) => {
                             redacted.push_str(prefix);
                             redacted.push_str(&masked);
-                            gaps.push_str(prefix);
+                            quotes.advance(prefix);
+                            quotes.advance_container(json);
                             rest = suffix;
                         }
                         Err(err @ ProxyError::InvalidHttp(_)) => {
@@ -266,56 +262,10 @@ impl StreamRedactor {
             return Ok(LineOutcome::Plain);
         }
         redacted.push_str(line_ending);
-        gaps.push_str(line_ending);
+        quotes.advance(line_ending);
         Ok(LineOutcome::Clean {
             redacted_line: redacted,
-            non_json_gaps: gaps,
+            quotes_after: quotes,
         })
-    }
-
-    pub(super) fn finish_strict_line_tail<C, S, R>(
-        &mut self,
-        mut rest: &str,
-        rules: (&ScannerEngine, &ScanPolicy),
-        ctx: &mut C,
-        hooks: (&mut S, &mut R),
-        out: &mut String,
-    ) -> Result<bool, ProxyError>
-    where
-        S: FnMut(&mut C, RefKind, &[u8]) -> Result<RefHandle, VaultError>,
-        R: FnMut(&mut C, &str) -> Result<String, ProxyError>,
-    {
-        let (store, redact_doc) = hooks;
-        while !rest.is_empty() {
-            match json_frame(rest, false)? {
-                JsonFrame::Text => {
-                    self.quotes.advance(rest);
-                    self.scan_into(rest, rules, ctx, store, out)?;
-                    return Ok(true);
-                }
-                JsonFrame::Pending(start) => {
-                    let (prefix, partial) = rest.split_at(start);
-                    self.quotes.advance(prefix);
-                    self.scan_into(prefix, rules, ctx, store, out)?;
-                    self.check_size(partial)?;
-                    if let RedactMode::Strict { pending, probe, .. } = &mut self.mode {
-                        *probe = (partial.len() * 2).min(STREAM_DOCUMENT_LIMIT + 1);
-                        pending.push_str(partial);
-                    }
-                    return Ok(false);
-                }
-                JsonFrame::Complete(span) => {
-                    let (prefix, tail) = rest.split_at(span.start);
-                    let (json, suffix) = tail.split_at(span.len());
-                    self.quotes.advance(prefix);
-                    self.scan_into(prefix, rules, ctx, store, out)?;
-                    self.check_size(json)?;
-                    let masked = redact_doc(ctx, json)?;
-                    self.scan_into(&masked, rules, ctx, store, out)?;
-                    rest = suffix;
-                }
-            }
-        }
-        Ok(true)
     }
 }

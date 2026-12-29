@@ -113,7 +113,11 @@ impl AstGuard {
                 | RedirectKind::Append
                 | RedirectKind::DupFd => {
                     io.file_output = true;
-                    Some(Effect::write(word.value.kind))
+                    if word.literal().is_none() && self.temporary_pid_output(&word.raw) {
+                        None
+                    } else {
+                        Some(Effect::write(word.value.kind))
+                    }
                 }
                 RedirectKind::HereString => {
                     io.receive(word);
@@ -137,6 +141,28 @@ impl AstGuard {
         }
     }
 
+    fn temporary_pid_output(&self, raw: &str) -> bool {
+        // $$ can only insert digits. Keep the directory literal and forbid
+        // any other expansion, glob, path separator or ambiguous quoting.
+        let path = match raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+            Some(quoted) => quoted,
+            None => raw,
+        };
+        let Some((left, right)) = path.strip_prefix("/tmp/").and_then(|s| s.split_once("$$"))
+        else {
+            return false;
+        };
+        let fixed = left
+            .bytes()
+            .chain(right.bytes())
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+        fixed
+            && !self.config.protected_files.iter().any(|p| {
+                let name = super::command_basename(p);
+                name.starts_with(left) && name.ends_with(right)
+            })
+    }
+
     fn is_input_body(kind: RedirectKind, node: Node<'_>) -> bool {
         node.kind() == "heredoc_body"
             || (kind == RedirectKind::HereString && node.kind() != "file_descriptor")
@@ -146,4 +172,27 @@ impl AstGuard {
 fn is_fd(s: &str) -> bool {
     let fd = s.strip_suffix('-').unwrap_or(s);
     s == "-" || (!fd.is_empty() && fd.bytes().all(|b| b.is_ascii_digit()))
+}
+
+#[test]
+fn temporary_outputs_require_one_fixed_directory_and_a_non_policy_basename() {
+    let guard = AstGuard::default();
+    assert!(guard.temporary_pid_output("/tmp/build-$$.log"));
+    assert!(guard.temporary_pid_output(r#""/tmp/build-$$.log""#));
+    for path in [
+        "/tmp/$$/broxy.toml",
+        "/tmp/../.git/hooks/pre-commit-$$",
+        "/tmp/$name-$$",
+        "/tmp/$(cmd)-$$",
+        "/tmp/build-$$*",
+        "/tmp/broxy.toml$$",
+        "$TMPDIR/build-$$",
+    ] {
+        assert!(!guard.temporary_pid_output(path), "{path}");
+    }
+    let custom = AstGuard::new(crate::AstGuardConfig {
+        protected_files: vec!["build-123.log".into()],
+        ..crate::AstGuardConfig::default()
+    });
+    assert!(!custom.temporary_pid_output("/tmp/build-$$.log"));
 }
