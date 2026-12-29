@@ -35,6 +35,7 @@ from model_factory.domain.types import (
 from model_factory.shell.colab_runner import ColabRunner
 from model_factory.shell.store import FactoryStore
 from model_factory.shell.verifier import verify_and_write_report
+from model_factory.shell.zerocot_synth import NUSD_PER_USD, run_zerocot_synthesis
 
 
 @dataclass(frozen=True)
@@ -231,6 +232,61 @@ def build_colab_training_bundle(
         _atomic_write(dest / name, content)
         manifest[name] = hashlib.sha256(content).hexdigest()
     return verify_approved_bundle_manifest(dest, manifest, allowed_write_roots)
+
+
+@dataclass(frozen=True)
+class ZeroCotSynthAdapter:
+    """Connect ZeroCotSynthesizer to ClosedLoopCycleRunner with fail-closed accounting."""
+
+    forbidden_hashes: tuple[str, ...] = ()
+    known_eval_hashes: tuple[str, ...] = ()
+    transport_fn: Any = None
+    now_fn: Any = None
+
+    def __call__(
+        self,
+        spec: ZeroCotDatasetSpec,
+        synth_dir: Path,
+        max_budget_usd: float,
+        dry_run: bool,
+    ) -> Mapping[str, Any]:
+        receipt = run_zerocot_synthesis(
+            spec,
+            synth_dir,
+            max_budget_usd=max_budget_usd,
+            allowed_write_roots=[synth_dir.parent],
+            dry_run=dry_run,
+            transport_fn=self.transport_fn,
+            forbidden_hashes=self.forbidden_hashes,
+            known_eval_hashes=self.known_eval_hashes,
+            now_fn=self.now_fn,
+        )
+        committed_usd = receipt.committed_nusd / NUSD_PER_USD
+        accounted_usd = max(receipt.actual_usd, committed_usd)
+        if dry_run:
+            return {
+                "status": "dry_run",
+                "synth_status": receipt.status,
+                "actual_usd_spent": 0.0,
+                "committed_usd": 0.0,
+                "accepted_triplets": 0,
+                "rejected_triplets": 0,
+                "calls": 0,
+                "synth_jsonl_path": Path(receipt.output_jsonl_path).name,
+            }
+        ok = receipt.status in ("completed", "budget_capped", "partial") and receipt.accepted_triplets > 0
+        return {
+            "status": "completed" if ok else "failed",
+            "synth_status": receipt.status,
+            "synth_jsonl_path": Path(receipt.output_jsonl_path).name,
+            "actual_usd_spent": accounted_usd,
+            "committed_usd": committed_usd,
+            "accepted_triplets": receipt.accepted_triplets,
+            "rejected_triplets": receipt.rejected_triplets,
+            "calls": receipt.calls_attempted,
+            "output_jsonl_sha256": receipt.output_jsonl_sha256,
+            "budget_exhausted": receipt.status == "budget_capped" and receipt.accepted_triplets == 0,
+        }
 
 
 @dataclass(frozen=True)
@@ -449,6 +505,10 @@ class ClosedLoopCycleRunner:
         record = _save(directory, replace(record, actual_usd_spent=usd))
         if usd > plan.max_usd_budget or (plan.dry_run and usd):
             raise _Refusal("USD budget exceeded")
+        if plan.dry_run and result.get("status") == "dry_run":
+            summary = {"actual_usd_spent": 0.0, "accepted_triplets": 0, "calls": 0, "dry_run": True}
+            record = _save(directory, replace(record, synth_summary=summary))
+            return record, None
         _check_executor_status(result)
         assert_path_allowed_for_read(synth_dir, [directory])
         path = Path(result["synth_jsonl_path"])

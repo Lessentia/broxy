@@ -30,8 +30,8 @@ from model_factory.domain.types import (
 from model_factory.shell import cycle_runner
 from model_factory.shell.colab_runner import ColabRunner
 from model_factory.shell.cycle_runner import (
-    ClosedLoopCycleRunner, ColabTrainAdapter, EvaluationBundle, build_colab_training_bundle,
-    list_cycle_records, load_cycle_record,
+    ClosedLoopCycleRunner, ColabTrainAdapter, EvaluationBundle, ZeroCotSynthAdapter,
+    build_colab_training_bundle, list_cycle_records, load_cycle_record,
 )
 from model_factory.shell.seed_history import build_seeded_backlog, build_seeded_experiments
 from model_factory.shell.store import FactoryStore
@@ -447,6 +447,86 @@ class ClosedLoopTests(unittest.TestCase):
         self.assertEqual(result["colab_run_record"].state, ColabRunState.PLANNED)
         probe.assert_called_once()
         cli.assert_not_called()
+
+    def test_zerocot_synth_adapter_live_and_dry_run_integration(self):
+        plan = self._plan(cycle_id="cycle-zc-live", max_usd_budget=0.50, dry_run=False)
+        calls = []
+
+        stratum_id = plan.zerocot_spec.targets[0].stratum_id
+
+        def fake_transport(payload):
+            calls.append(payload)
+            batch = [
+                {
+                    "stratum_id": stratum_id,
+                    "private_text": f"Пациент из группы {len(calls)}-{i} сдал карту ID-90{i} и МКБ-10 J06.{i}",
+                    "clean_text": f"Справочник МКБ-10 J06.{i} раздел {len(calls)} без персональных данных.",
+                    "counterfactual_text": f"Аналитическая сводка по коду J06.{i} и шаблону ref-{len(calls)}-{i} без ФИО.",
+                }
+                for i in range(8)
+            ]
+            return {
+                "choices": [{"message": {"content": json.dumps({"triplets": batch}, ensure_ascii=False)}}],
+                "usage": {
+                    "prompt_tokens": 200,
+                    "prompt_cache_hit_tokens": 100,
+                    "prompt_cache_miss_tokens": 100,
+                    "completion_tokens": 400,
+                },
+            }
+
+        def train_live(plan_arg, bundle_dir, manifest, run_dir):
+            artifacts = run_dir / "artifacts"
+            artifacts.mkdir()
+            (artifacts / "model.onnx").write_bytes(b"test export zc")
+            return {
+                "artifacts_dir": artifacts,
+                "model_sha256": hashlib.sha256(b"test export zc").hexdigest(),
+                "actual_cu_spent": self.colab.actual_cu_spent,
+                "colab_run_record": self.colab.to_dict(),
+                "train_wall_secs": 12.0,
+            }
+
+        def eval_live(plan_arg, source, training, eval_dir):
+            return EvaluationBundle("exp-zc-live", self.candidate, self.baseline)
+
+        adapter = ZeroCotSynthAdapter(transport_fn=fake_transport)
+        live_runner = ClosedLoopCycleRunner(
+            self.store, self.cycles, allowed_write_roots=[self.root],
+            train_executor=train_live, eval_executor=eval_live, synth_executor=adapter,
+        )
+        record = live_runner.run_cycle(plan, self.backlog, self.source)
+        self.assertEqual(record.state, CycleState.RECORDED)
+        self.assertGreater(len(calls), 0)
+        self.assertGreater(record.actual_usd_spent, 0.0)
+        self.assertLessEqual(record.actual_usd_spent, 0.50)
+        self.assertEqual(record.produced_experiment_id, "exp-zc-live")
+
+        dry_plan = self._plan(cycle_id="cycle-zc-dry", max_usd_budget=0.50, dry_run=True)
+        dry_calls = []
+
+        def forbidden_transport(payload):
+            dry_calls.append(payload)
+            raise RuntimeError("dry run must not invoke transport")
+
+        def train_dry(plan_arg, bundle_dir, manifest, run_dir):
+            artifacts = run_dir / "artifacts"
+            artifacts.mkdir()
+            return {
+                "artifacts_dir": artifacts,
+                "actual_cu_spent": 0.0,
+                "colab_run_record": replace(self.colab, state=ColabRunState.PLANNED, actual_cu_spent=0.0).to_dict(),
+            }
+
+        dry_runner = ClosedLoopCycleRunner(
+            self.store, self.cycles, allowed_write_roots=[self.root],
+            train_executor=train_dry, eval_executor=eval_live,
+            synth_executor=ZeroCotSynthAdapter(transport_fn=forbidden_transport),
+        )
+        dry_record = dry_runner.run_cycle(dry_plan, self.backlog, self.source)
+        self.assertEqual(dry_calls, [])
+        self.assertEqual(dry_record.actual_usd_spent, 0.0)
+        self.assertEqual(dry_record.state, CycleState.ABORTED)
 
     def test_zero_ast_assert_in_all_three_files(self):
         root = Path(__file__).resolve().parents[1] / "src" / "model_factory"

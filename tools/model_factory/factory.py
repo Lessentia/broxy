@@ -23,24 +23,37 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from model_factory.domain.colab_policy import recommend_backend
+from model_factory.domain.cycle_planner import plan_closed_loop_cycle
 from model_factory.domain.cycle_spec import (
     build_default_nightly_policy,
     estimate_nightly_cycle_budget,
 )
 from model_factory.domain.privacy_guard import (
     assert_clean_text,
+    assert_path_allowed_for_read,
     assert_path_allowed_for_write,
     fsync_directory,
 )
 from model_factory.domain.types import (
     ColabQuotaPolicy,
+    ColabQuotaSnapshot,
     ComputeBackend,
+    EvalSnapshot,
     ModelRole,
     ModelTrack,
     PrivacyViolationError,
     ValidationError,
+    ZeroCotDatasetSpec,
 )
 from model_factory.shell.colab_runner import ColabRunner
+from model_factory.shell.cycle_runner import (
+    ClosedLoopCycleRunner,
+    ColabTrainAdapter,
+    EvaluationBundle,
+    ZeroCotSynthAdapter,
+    list_cycle_records,
+    load_cycle_record,
+)
 from model_factory.shell.seed_history import seed_store, sync_external_sources
 from model_factory.shell.store import FactoryStore
 from model_factory.shell.verifier import verify_and_write_report
@@ -49,6 +62,7 @@ from model_factory.shell.web_server import (
     create_dashboard_server,
     render_static_snapshot_html,
 )
+from model_factory.shell.zerocot_synth import run_zerocot_synthesis
 
 
 DEFAULT_COLAB_BIN = Path.home() / ".local" / "bin" / "colab"
@@ -348,6 +362,139 @@ def _cmd_snapshot(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_zerocot_synth(args: argparse.Namespace) -> int:
+    repo_root = Path(args.repo_root).resolve()
+    data_dir = Path(args.data_dir).resolve()
+    spec_path = assert_path_allowed_for_read(
+        Path(args.spec_json).resolve(),
+        [data_dir, FACTORY_DIR, repo_root, Path(args.spec_json).resolve().parent],
+        repo_root=repo_root,
+    )
+    spec = ZeroCotDatasetSpec.from_dict(json.loads(spec_path.read_text(encoding="utf-8")))
+    out_dir = Path(args.out_dir).resolve()
+    dry_run = not bool(args.execute)
+    receipt = run_zerocot_synthesis(
+        spec,
+        out_dir,
+        max_budget_usd=float(args.max_usd),
+        allowed_write_roots=[data_dir, out_dir],
+        dry_run=dry_run,
+    )
+    print(json.dumps(receipt.to_dict(), ensure_ascii=False, indent=2))
+    return 0
+
+
+def _cmd_cycle_status(args: argparse.Namespace) -> int:
+    data_dir = Path(args.data_dir).resolve()
+    cycles_dir = data_dir / "cycles"
+    if args.cycle_id:
+        record = load_cycle_record(cycles_dir / args.cycle_id)
+        print(json.dumps(record.to_dict(), ensure_ascii=False, indent=2))
+        return 0
+    records = list_cycle_records(cycles_dir)
+    out = {
+        "cycles_dir": str(cycles_dir),
+        "count": len(records),
+        "cycles": [r.to_dict() for r in records[: int(args.limit)]],
+    }
+    print(json.dumps(out, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _cmd_run_cycle(args: argparse.Namespace) -> int:
+    repo_root = Path(args.repo_root).resolve()
+    data_dir = Path(args.data_dir).resolve()
+    store = _build_store(data_dir)
+    runner = _build_colab_runner(
+        data_dir=data_dir,
+        repo_root=repo_root,
+        colab_bin=Path(args.colab_bin),
+    )
+
+    backlog_map = {item.backlog_id: item for item in store.list_backlog()}
+    if args.backlog_id not in backlog_map:
+        raise ValidationError(f"Unknown backlog_id: {args.backlog_id}")
+    backlog_item = backlog_map[args.backlog_id]
+
+    source_exp = store.get_experiment(args.source_experiment_id)
+    if source_exp is None:
+        raise ValidationError(f"Unknown source_experiment_id: {args.source_experiment_id}")
+
+    if args.probe_colab:
+        quota = runner.probe_usage()
+        store.record_quota_snapshot(quota)
+    else:
+        quota = store.get_latest_quota()
+        if quota is None:
+            quota = ColabQuotaSnapshot(
+                captured_at_utc=_utc_now_iso(),
+                balance_cu=0.0,
+                usage_rate_cu_hr=0.0,
+                active_assignments=0,
+                source="unavailable",
+            )
+
+    backend_override = None if args.backend == "auto" else ComputeBackend(args.backend)
+    dry_run = not bool(args.execute)
+    cycle_id = args.cycle_id or f"cycle-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}"
+    plan = plan_closed_loop_cycle(
+        cycle_id=cycle_id,
+        backlog_item=backlog_item,
+        source_experiment=source_exp,
+        quota=quota,
+        policy=ColabQuotaPolicy(),
+        has_unconfirmed_release=bool(store.has_unconfirmed_release() or runner.has_unconfirmed_release()),
+        max_usd_budget=float(args.max_usd),
+        max_cu_budget=float(args.max_cu),
+        wall_budget_s=int(args.wall_budget_s),
+        backend_override=backend_override,
+        dry_run=dry_run,
+        created_at_utc=_utc_now_iso(),
+    )
+
+    def _eval_from_file(plan_arg, source_arg, train_result, eval_dir):
+        if not args.eval_bundle_json:
+            raise ValidationError("Live evaluation requires --eval-bundle-json")
+        eval_path = assert_path_allowed_for_read(
+            Path(args.eval_bundle_json).resolve(),
+            [data_dir, FACTORY_DIR, repo_root, Path(args.eval_bundle_json).resolve().parent],
+            repo_root=repo_root,
+        )
+        raw = json.loads(eval_path.read_text(encoding="utf-8"))
+        return EvaluationBundle(
+            experiment_id=str(raw["experiment_id"]),
+            candidate=EvalSnapshot.from_dict(raw["candidate"]),
+            baseline=EvalSnapshot.from_dict(raw["baseline"]) if raw.get("baseline") else None,
+            artifact_sha256=raw.get("artifact_sha256"),
+        )
+
+    def _local_dry_train(plan_arg, bundle_dir, manifest, run_dir):
+        if plan_arg.backend is ComputeBackend.VINT_CPU:
+            artifacts_dir = run_dir / "artifacts"
+            artifacts_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            return {
+                "artifacts_dir": artifacts_dir,
+                "actual_cu_spent": 0.0,
+                "status": "completed",
+                "pilot_only": True,
+                "hardware_label": "vint_cpu",
+            }
+        return ColabTrainAdapter(runner)(plan_arg, bundle_dir, manifest, run_dir)
+
+    cycle_runner = ClosedLoopCycleRunner(
+        store,
+        data_dir / "cycles",
+        allowed_write_roots=[data_dir],
+        train_executor=_local_dry_train,
+        eval_executor=_eval_from_file,
+        synth_executor=ZeroCotSynthAdapter(),
+        repo_root=repo_root,
+    )
+    record = cycle_runner.run_cycle(plan, backlog_item, source_exp)
+    print(json.dumps(record.to_dict(), ensure_ascii=False, indent=2))
+    return 0
+
+
 def _cmd_backup(args: argparse.Namespace) -> int:
     data_dir = Path(args.data_dir).resolve()
     store = _build_store(data_dir)
@@ -457,6 +604,31 @@ def build_parser() -> argparse.ArgumentParser:
     p_snap = sub.add_parser("snapshot", help="Write self-contained Zero-Trace static HTML dashboard snapshot")
     p_snap.add_argument("--output", default=None)
     p_snap.set_defaults(func=_cmd_snapshot)
+
+    p_zc = sub.add_parser("zerocot-synth", help="Run bounded Zero-CoT DeepSeek synthesis from a ZeroCotDatasetSpec JSON")
+    p_zc.add_argument("--spec-json", required=True)
+    p_zc.add_argument("--out-dir", required=True)
+    p_zc.add_argument("--max-usd", type=float, default=0.25)
+    p_zc.add_argument("--execute", action="store_true", help="Actually call DeepSeek API (default is dry-run)")
+    p_zc.set_defaults(func=_cmd_zerocot_synth)
+
+    p_cyc = sub.add_parser("run-cycle", help="Plan and execute one closed-loop Step 2 cycle (dry-run by default)")
+    p_cyc.add_argument("--cycle-id", default=None)
+    p_cyc.add_argument("--backlog-id", required=True)
+    p_cyc.add_argument("--source-experiment-id", required=True)
+    p_cyc.add_argument("--backend", default="auto", choices=["auto", "vint_cpu", "colab_t4", "colab_l4", "colab_a100"])
+    p_cyc.add_argument("--max-usd", type=float, default=0.25)
+    p_cyc.add_argument("--max-cu", type=float, default=4.0)
+    p_cyc.add_argument("--wall-budget-s", type=int, default=1200)
+    p_cyc.add_argument("--probe-colab", action="store_true")
+    p_cyc.add_argument("--eval-bundle-json", default=None)
+    p_cyc.add_argument("--execute", action="store_true", help="Execute live paid steps (default is dry-run)")
+    p_cyc.set_defaults(func=_cmd_run_cycle)
+
+    p_cst = sub.add_parser("cycle-status", help="Show recorded Step 2 closed-loop cycles")
+    p_cst.add_argument("--cycle-id", default=None)
+    p_cst.add_argument("--limit", type=int, default=20)
+    p_cst.set_defaults(func=_cmd_cycle_status)
 
     p_bak = sub.add_parser("backup", help="Create crash-consistent SQLite backup")
     p_bak.add_argument("backup_path")
