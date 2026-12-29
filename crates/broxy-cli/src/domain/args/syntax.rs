@@ -164,7 +164,13 @@ pub const GRAMMAR: &[Syntax] = &[
     command(
         "reconcile",
         "<before> <after>",
-        &["--key FIELD", "--amount FIELD", "--field FIELD"],
+        &[
+            "--key FIELD",
+            "--amount FIELD",
+            "--field FIELD",
+            "--only KIND",
+            "--offset N",
+        ],
     ),
     command("validate", "<json|yaml|toml|sql> [file]", &[]),
     command("snapshot", "<path>", &[TX, "--legacy"]),

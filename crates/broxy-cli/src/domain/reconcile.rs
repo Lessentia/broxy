@@ -4,7 +4,7 @@ mod report;
 
 use input::{Cell, Fields, MAX_FIELDS, rows};
 pub use report::Verdict;
-use report::{AmountMode, Scope, Summary};
+use report::{AmountMode, SampleFilter, SampleQuery, Scope, Summary};
 use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_OUTPUT_BYTES: usize = 2048;
@@ -13,9 +13,13 @@ const INVALID_AMOUNT: &str = "reconcile expects a signed integer amount on every
 const INVALID_FIELD: &str = "reconcile expects every selected field on every row";
 const INVALID_SELECTION: &str = "reconcile requires distinct nonblank field names";
 const TOO_MANY_FIELDS: &str = "reconcile selects at most 31 non-key fields";
+const AMOUNT_FILTER_REQUIRES_AMOUNT: &str = "--only amount-mismatch requires --amount";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Spec(Mode);
+pub struct Spec {
+    mode: Mode,
+    query: SampleQuery,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Mode {
@@ -28,6 +32,35 @@ enum Mode {
 }
 
 impl Mode {
+    fn new(
+        key: Option<String>,
+        amount: Option<String>,
+        fields: Vec<String>,
+    ) -> Result<Self, &'static str> {
+        let Some(key) = key else {
+            if amount.is_some() {
+                return Err("--amount requires --key");
+            }
+            if !fields.is_empty() {
+                return Err("--field requires --key");
+            }
+            return Ok(Self::Ids);
+        };
+        if key.trim().is_empty()
+            || amount
+                .as_ref()
+                .is_some_and(|a| a.trim().is_empty() || a == &key)
+        {
+            return Err(INVALID_SELECTION);
+        }
+        let selection = validate_selection(&key, amount.as_deref(), fields)?;
+        Ok(Self::Table {
+            key,
+            amount,
+            selection,
+        })
+    }
+
     fn scope(&self) -> Option<Scope> {
         match self {
             Self::Ids
@@ -116,33 +149,21 @@ impl Spec {
         key: Option<String>,
         amount: Option<String>,
         fields: Vec<String>,
+        only: Option<&str>,
+        offset: Option<&str>,
     ) -> Result<Self, &'static str> {
-        let Some(key) = key else {
-            if amount.is_some() {
-                return Err("--amount requires --key");
-            }
-            if !fields.is_empty() {
-                return Err("--field requires --key");
-            }
-            return Ok(Self(Mode::Ids));
-        };
-        if key.trim().is_empty()
-            || amount
-                .as_ref()
-                .is_some_and(|a| a.trim().is_empty() || a == &key)
+        let query = SampleQuery::parse(only, offset)?;
+        let mode = Mode::new(key, amount, fields)?;
+        if query.filter() == SampleFilter::AmountMismatch
+            && mode.amount_mode() == AmountMode::Disabled
         {
-            return Err(INVALID_SELECTION);
+            return Err(AMOUNT_FILTER_REQUIRES_AMOUNT);
         }
-        let selection = validate_selection(&key, amount.as_deref(), fields)?;
-        Ok(Self(Mode::Table {
-            key,
-            amount,
-            selection,
-        }))
+        Ok(Self { mode, query })
     }
 
     fn records(&self, bytes: &[u8]) -> Result<Vec<(Key, Record)>, &'static str> {
-        match &self.0 {
+        match &self.mode {
             Mode::Ids => rows::<Cell>(bytes)?
                 .into_iter()
                 .map(|cell| {
@@ -184,11 +205,12 @@ impl Spec {
                 record,
             });
         }
-        let mut summary = Summary::new(self.0.selected_count());
+        let mut summary = Summary::new(self.mode.selected_count(), self.query);
         for group in groups.values() {
             summary.observe(group)?;
         }
-        let report = summary.finish(sizes.0, sizes.1, self.0.scope(), self.0.amount_mode())?;
+        let report =
+            summary.finish(sizes.0, sizes.1, self.mode.scope(), self.mode.amount_mode())?;
         let json = serde_json::to_string(&report).map_err(|_| "cannot encode reconciliation")?;
         if json.len() >= MAX_OUTPUT_BYTES {
             return Err("reconciliation report exceeds output limit");
