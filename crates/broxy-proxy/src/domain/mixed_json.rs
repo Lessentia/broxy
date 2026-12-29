@@ -168,7 +168,7 @@ pub(super) fn has_closed_boundaries(body: &str) -> bool {
         else {
             return false;
         };
-        if !tracker.advance_gap(gap) || tracker.container_may_close_literal(container) {
+        if !tracker.advance_gap(gap) || !tracker.advance_container(container) {
             return false;
         }
         saw_container = true;

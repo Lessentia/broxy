@@ -127,10 +127,15 @@ proptest! {
         if owner_sovereign {
             prop_assert_eq!(merged.egress.as_str(), "ru_sovereign");
         }
-        // 3. P0-11: Owner StrictDrop without socket can NEVER acquire a caller socket!
+        // 3. P0-11: An enabled owner without a socket can NEVER acquire a caller socket!
+        if !owner_has_socket {
+            prop_assert!(
+                merged.gate2_socket.is_empty(),
+                "rogue gate2 socket accepted by Armored Lock"
+            );
+        }
         if owner_strict_drop && !owner_has_socket {
             prop_assert_eq!(merged.free_text, FreeTextPolicy::StrictDrop);
-            prop_assert!(merged.gate2_socket.is_empty(), "rogue gate2 socket accepted by Armored Lock");
             if overlay_injects_socket || !overlay_strict_drop {
                 prop_assert!(
                     owner
