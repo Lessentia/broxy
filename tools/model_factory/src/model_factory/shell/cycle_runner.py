@@ -595,6 +595,8 @@ class ClosedLoopCycleRunner:
         artifacts = assert_path_allowed_for_read(Path(training["artifacts_dir"]), [run_dir])
         if not artifacts.is_dir():
             raise ValidationError("Missing training artifacts directory")
+        if training.get("pilot_only"):
+            raise _Refusal("Pilot statistics cannot establish model quality")
         return record, training, duration
 
     def _evaluate(

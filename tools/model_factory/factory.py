@@ -22,13 +22,14 @@ SRC_DIR = FACTORY_DIR / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from model_factory.domain.colab_policy import recommend_backend
+from model_factory.domain.colab_policy import recommend_backend, validate_sha256_hex
 from model_factory.domain.cycle_planner import plan_closed_loop_cycle
 from model_factory.domain.cycle_spec import (
     build_default_nightly_policy,
     estimate_nightly_cycle_budget,
 )
 from model_factory.domain.privacy_guard import (
+    assert_clean_payload,
     assert_clean_text,
     assert_path_allowed_for_read,
     assert_path_allowed_for_write,
@@ -44,6 +45,8 @@ from model_factory.domain.types import (
     PrivacyViolationError,
     ValidationError,
     ZeroCotDatasetSpec,
+    require_mapping,
+    require_str,
 )
 from model_factory.shell.colab_runner import ColabRunner
 from model_factory.shell.cycle_runner import (
@@ -429,12 +432,24 @@ def _cmd_run_cycle(args: argparse.Namespace) -> int:
             Path(args.eval_bundle_json).resolve(),
             [data_dir, FACTORY_DIR, repo_root, Path(args.eval_bundle_json).resolve().parent],
         )
-        raw_eval = json.loads(eval_path.read_text(encoding="utf-8"))
+        raw_eval = require_mapping(json.loads(eval_path.read_text(encoding="utf-8")), "eval_bundle")
+        assert_clean_payload(raw_eval, location="eval_bundle")
+        exp_id = require_str(raw_eval.get("experiment_id"), "experiment_id")
+        cand_snap = EvalSnapshot.from_dict(raw_eval.get("candidate"))
+        if cand_snap.role != backlog_item.role:
+            raise ValidationError(
+                f"Evaluation candidate role {cand_snap.role.value!r} does not match backlog role {backlog_item.role.value!r}"
+            )
+        if cand_snap.infra_error is not None:
+            raise ValidationError("Evaluation candidate carries an infra_error")
+        base_snap = EvalSnapshot.from_dict(raw_eval["baseline"]) if raw_eval.get("baseline") is not None else None
+        raw_art = raw_eval.get("artifact_sha256")
+        art_sha = validate_sha256_hex(raw_art) if raw_art is not None else None
         preloaded_eval_bundle = EvaluationBundle(
-            experiment_id=str(raw_eval["experiment_id"]),
-            candidate=EvalSnapshot.from_dict(raw_eval["candidate"]),
-            baseline=EvalSnapshot.from_dict(raw_eval["baseline"]) if raw_eval.get("baseline") else None,
-            artifact_sha256=raw_eval.get("artifact_sha256"),
+            experiment_id=exp_id,
+            candidate=cand_snap,
+            baseline=base_snap,
+            artifact_sha256=art_sha,
         )
     elif not dry_run:
         raise ValidationError("Live --execute requires a pre-validated --eval-bundle-json")

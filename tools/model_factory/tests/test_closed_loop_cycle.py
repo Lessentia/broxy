@@ -307,6 +307,7 @@ class ClosedLoopTests(unittest.TestCase):
     def test_pilot_without_evaluated_model_cannot_promote(self):
         self.train.side_effect = lambda *args: self._train(*args) | {"pilot_only": True}
         self._run()
+        self.evaluate.assert_not_called()
         self._check_isolation(CycleState.ABORTED)
 
     def test_bad_graph_proof_cannot_promote(self):
@@ -531,12 +532,10 @@ class ClosedLoopTests(unittest.TestCase):
 
     def test_pilot_only_refuses_even_with_external_artifact_sha256(self):
         self.train.side_effect = lambda *args: self._train(*args) | {"pilot_only": True}
-        self.evaluate.side_effect = None
-        self.evaluate.return_value = EvaluationBundle(
-            "exp-forged-pilot", self.candidate, self.baseline, artifact_sha256="a" * 64,
-        )
+        self.evaluate.side_effect = RuntimeError("evaluator must never be called for pilot_only")
         record = self._run()
         self.assertEqual(record.state, CycleState.ABORTED)
+        self.evaluate.assert_not_called()
         self._check_isolation(CycleState.ABORTED)
 
     def test_synthesis_digest_mismatch_aborts_before_training(self):
@@ -650,6 +649,42 @@ class ClosedLoopTests(unittest.TestCase):
         )
         self.assertEqual(no_eval.returncode, 2)
         self.assertIn("eval-bundle-json", no_eval.stderr)
+
+        # 4. Upfront eval-bundle validation rejects empty ID, wrong role, reasoning_content, bad SHA BEFORE any spend.
+        bad_payloads = [
+            {"experiment_id": "   ", "candidate": self.candidate.to_dict()},
+            {
+                "experiment_id": "exp-wrong-role",
+                "candidate": replace(self.candidate, role=ModelRole.TEACHER).to_dict(),
+            },
+            {
+                "experiment_id": "exp-bad-sha",
+                "candidate": self.candidate.to_dict(),
+                "artifact_sha256": "not-a-sha256",
+            },
+            {
+                "experiment_id": "exp-reasoning",
+                "candidate": self.candidate.to_dict(),
+                "reasoning_content": "hidden chain",
+            },
+        ]
+        for idx, payload in enumerate(bad_payloads):
+            bad_file = data_dir / f"bad_eval_{idx}.json"
+            bad_file.write_text(json.dumps(payload), encoding="utf-8")
+            bad_proc = subprocess.run(
+                [
+                    sys.executable, "-OB", str(factory_script), "--data-dir", str(data_dir),
+                    "run-cycle",
+                    "--backlog-id", "bl-p0-student-globaltail-v7c-wave6",
+                    "--source-experiment-id", "exp-wave5-test1-globaltail-v7c",
+                    "--backend", "vint_cpu",
+                    "--eval-bundle-json", str(bad_file),
+                    "--execute",
+                ],
+                capture_output=True, text=True, env=env, timeout=20,
+            )
+            self.assertEqual(bad_proc.returncode, 2, f"Expected exit 2 for bad_payloads[{idx}]: {bad_proc.stdout}")
+            self.assertFalse((data_dir / "cycles").exists(), "Bad eval bundle must fail before creating cycles dir")
 
     def test_zero_ast_assert_in_all_three_files(self):
         root = Path(__file__).resolve().parents[1] / "src" / "model_factory"
