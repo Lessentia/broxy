@@ -2,7 +2,7 @@
 //! with per-occurrence technical-passport, product-series, and SQL-alias exclusions.
 
 use crate::domain::detectors::context::{
-    fold_lower_ru, is_left_boundary, is_right_boundary, window_has_word,
+    context_window, fold_lower_ru, is_left_boundary, is_right_boundary, window_has_word,
 };
 
 const TRAILING_ANCHOR_BYTES: usize = 32;
@@ -94,6 +94,22 @@ fn is_preceded_by_tech_adj(folded: &str, pos: usize) -> bool {
     TECH_ADJECTIVE_WORDS
         .iter()
         .any(|adj| is_preceded_by_word(folded, pos, adj))
+}
+
+/// A qualified identifier, SQL alias or technical document cannot grant
+/// permission to relax digit checks. Keep the original byte offset for slicing.
+pub(super) fn excluded_field(text: &str, start: usize) -> bool {
+    let before = context_window(text, start, start, 64, 0);
+    before.ends_with('.')
+        || is_preceded_by_tech_adj(&before, before.len())
+        || ["as", "как", "тех.", "кадастровый", "заводской"]
+            .iter()
+            .any(|word| is_preceded_by_word(&before, before.len(), word))
+}
+
+/// Only an explicit product label overrides a legacy partial passport match.
+pub(in crate::domain::detectors) fn names_product(text: &str, start: usize) -> bool {
+    is_tech_passport_occurrence(&context_window(text, start, start, 0, 64), 0)
 }
 
 fn is_tech_passport_occurrence(folded: &str, pos: usize) -> bool {

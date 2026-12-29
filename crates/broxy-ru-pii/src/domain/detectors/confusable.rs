@@ -1,10 +1,12 @@
 //! Context-gated O(N) OCR/typo confusable-digit detectors for anchored RF document numbers.
 //!
-//! Maps only genuine Cyrillic/Latin digit lookalikes (`О`/`о`/`O`/`o` -> `0`, `З`/`з` -> `3`,
-//! `I`/`l` -> `1`, `Б` -> `6`), requires an explicit document anchor, majority real ASCII digits,
-//! at most 2 substitutions, and exact original UTF-8 byte offsets.
+//! Only the least ambiguous glyphs can use distant anchors. A wider OCR
+//! alphabet, keyboard errors and length errors require an adjacent label.
 
+mod adjacent;
 mod anchors;
+
+pub(super) use anchors::names_product;
 
 use self::anchors::{
     CarryAnchors, LineAnchors, analyze_line, has_birth_anchor, has_oms_anchor, has_passport_anchor,
@@ -22,8 +24,9 @@ enum DigitKind {
     Confusable,
 }
 
-/// Scans `text` line-by-line in O(N) for anchored document IDs containing 1..=2 lookalike letters.
+/// Keep the local field grammar separate from the cross-line and list rules.
 pub(super) fn scan(text: &str, out: &mut Vec<DetectedRuSpan>) {
+    adjacent::scan(text, out);
     let mut carry = CarryAnchors::default();
     let mut line_start = 0usize;
     for raw_line in text.split_inclusive('\n') {

@@ -127,7 +127,9 @@ static PATTERNS: LazyLock<Result<Vec<(RuEntityKind, Regex)>, regex::Error>> = La
 
 static SERIES_PAIR: LazyLock<Result<Regex, regex::Error>> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)\b(?:сери(?:я|ю|и|ей)|сер\.)[\s:=№—–\-]{0,8}(?P<s4>[0-9]{2}[ -]?[0-9]{2})[\s,;—–\-]{1,6}(?:\b(?:номер|ном\b\.?)|№)[\s:=№—–\-]{0,8}(?P<n6>[0-9]{6})\b",
+        r"(?imx)(?:(?P<bare>^[\x20\t]{0,6}сер\.)|\b(?:сери(?:я|ю|и|ей)|сер\.))
+          [\s:=№—–\-]{0,8}(?P<s4>[0-9]{2}[\x20-]?[0-9]{2})[\s,;—–\-]{1,6}
+          (?:\b(?:номер|ном\b\.?|(?P<short>н\.))|№)[\s:=№—–\-]{0,8}(?P<n6>[0-9]{6})\b",
     )
 });
 
@@ -153,6 +155,11 @@ pub(super) fn scan(text: &str, out: &mut Vec<DetectedRuSpan>) {
     scan_formatted_phones(text, out);
     if let Ok(pair) = &*SERIES_PAIR {
         for cap in pair.captures_iter(text) {
+            // Without a passport key, only accept the weaker abbreviation
+            // in a standalone "сер. ... н. ..." field.
+            if cap.name("short").is_some() && cap.name("bare").is_none() {
+                continue;
+            }
             for name in ["s4", "n6"] {
                 if let Some(m) = cap.name(name) {
                     push_context(out, m.start(), m.end(), PassportRf);
@@ -171,7 +178,20 @@ pub(super) fn scan(text: &str, out: &mut Vec<DetectedRuSpan>) {
     }
     let Ok(rules) = &*PATTERNS else { return };
     for (kind, pattern) in rules {
-        for value in pattern.captures_iter(text).filter_map(|c| c.name("value")) {
+        for fields in pattern.captures_iter(text) {
+            let Some(value) = fields.name("value") else {
+                continue;
+            };
+            // Do not mask a standalone four-digit series or six-digit number
+            // when the governing label explicitly names a technical passport.
+            if *kind == PassportRf
+                && matches!(value.as_str().len(), 4 | 6)
+                && fields
+                    .get(0)
+                    .is_some_and(|m| super::confusable::names_product(text, m.start()))
+            {
+                continue;
+            }
             let mut end = value.end();
             let raw = value.as_str();
             if raw.ends_with('}') && !raw.contains('{') {
