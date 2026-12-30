@@ -12,14 +12,13 @@ use super::super::{
     io::{OutputStream, Terminal},
 };
 use super::stream::Filter;
-use super::utf8::read_utf8;
+use super::utf8::{Utf8Failure, read_utf8};
 use super::{Captured, FilterFailure};
 use crate::domain::efficiency::{FailureReason, Stage};
 
 enum Packet {
     Chunk(OutputStream, String),
     End(OutputStream, u64),
-    Fault(FilterFailure, bool),
 }
 
 pub(super) struct RawFault {
@@ -48,13 +47,7 @@ pub(super) fn run_raw<'s>(
                     let _sent = tx.send(Ok(Packet::End(channel, u64::MAX - reader.limit())));
                 }
                 Ok(()) => (),
-                Err(PumpError::Fault {
-                    failure,
-                    eof_reached,
-                }) => {
-                    let _sent = tx.send(Ok(Packet::Fault(failure, eof_reached)));
-                }
-                Err(PumpError::Io(error)) => {
+                Err(error) => {
                     let _sent = tx.send(Err(error));
                 }
             }
@@ -62,8 +55,8 @@ pub(super) fn run_raw<'s>(
     }
     drop(send);
     for next in recv {
-        match next? {
-            Packet::End(stream, bytes) => {
+        match next {
+            Ok(Packet::End(stream, bytes)) => {
                 if let Some(call) = terminal.observation() {
                     match stream {
                         OutputStream::Stdout => call.input.stdout = bytes,
@@ -71,16 +64,29 @@ pub(super) fn run_raw<'s>(
                     }
                 }
             }
-            Packet::Chunk(OutputStream::Stdout, text) => {
+            Ok(Packet::Chunk(OutputStream::Stdout, text)) => {
                 terminal.out(format_args!("{text}"));
             }
-            Packet::Chunk(OutputStream::Stderr, text) => {
+            Ok(Packet::Chunk(OutputStream::Stderr, text)) => {
                 terminal.err(format_args!("{text}"));
                 sample.push_str(&text);
                 let cut = sample.ceil_char_boundary(sample.len().saturating_sub(2048));
                 sample.drain(..cut);
             }
-            Packet::Fault(failure, eof_reached) => {
+            Err(PumpError::Io(error)) => return Err(error),
+            Err(PumpError::InvalidUtf8(error)) => {
+                if let Some(call) = terminal.observation() {
+                    call.utf8_kind = Some(error.kind);
+                }
+                return Ok(Err(RawFault {
+                    failure: FilterFailure::new(Stage::InvalidUtf8, FailureReason::InvalidUtf8),
+                    eof_reached: true,
+                }));
+            }
+            Err(PumpError::Fault {
+                failure,
+                eof_reached,
+            }) => {
                 return Ok(Err(RawFault {
                     failure,
                     eof_reached,
@@ -98,6 +104,7 @@ pub(super) fn run_raw<'s>(
 }
 
 pub(super) enum PumpError {
+    InvalidUtf8(Utf8Failure),
     Fault {
         failure: FilterFailure,
         eof_reached: bool,
@@ -158,12 +165,7 @@ fn pump_until(
         return Ok(());
     }
     let status = status.map_err(|err| classify_pump_io(err, false))?;
-    if status.is_err() {
-        return Err(PumpError::Fault {
-            failure: FilterFailure::new(Stage::InvalidUtf8, FailureReason::InvalidUtf8),
-            eof_reached: true,
-        });
-    }
+    status.map_err(PumpError::InvalidUtf8)?;
     let tail = filter
         .filter(ep, None)
         .map_err(|err| classify_pump_io(err, true))?;

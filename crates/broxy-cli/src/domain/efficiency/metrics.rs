@@ -7,7 +7,7 @@ use serde::Serialize;
 
 use super::coverage::ActionMetrics;
 use super::{
-    Day, FailureReason, LogViewDay, ReasonDay, ReasonsStatus,
+    Day, FailureReason, LogViewDay, ReasonDay, ReasonsStatus, Utf8Day,
     attribution::{AttributionSummary, CallAttribution},
     facts::LogViewMetrics,
     reasons::ExactReasons,
@@ -19,9 +19,17 @@ use super::{
 #[derive(Serialize)]
 pub struct Report {
     counts: Day,
-    reasons: ReasonDay,
+    reasons: ReasonReport,
     log_views: LogViewDay,
     metrics: Metrics,
+}
+
+#[derive(Serialize)]
+struct ReasonReport {
+    #[serde(flatten)]
+    totals: ReasonDay,
+    #[serde(flatten)]
+    utf8: Option<Utf8Day>,
 }
 
 #[derive(Serialize)]
@@ -61,6 +69,11 @@ struct Metrics {
 }
 
 impl Report {
+    pub fn with_utf8(mut self, utf8: Option<Utf8Day>) -> Self {
+        self.reasons.utf8 = utf8;
+        self
+    }
+
     pub(super) fn from_window(
         counts: Day,
         reasons: ReasonDay,
@@ -79,7 +92,10 @@ impl Report {
         );
         Self {
             counts,
-            reasons,
+            reasons: ReasonReport {
+                totals: reasons,
+                utf8: None,
+            },
             log_views,
             metrics,
         }

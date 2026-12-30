@@ -1,4 +1,6 @@
 //! Unified active/archive daily store operations with crash-safe rollover and hot-day isolation.
+pub(in crate::shell) mod reasons;
+
 use super::locks::{
     ErrorText, StorageError, WriteMode, check_clock, parse_unique_map, read_private_bytes, replace,
 };
