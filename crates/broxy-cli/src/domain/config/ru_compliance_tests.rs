@@ -118,3 +118,33 @@ fn armored_lock_blocks_every_ru_152fz_downgrade() -> Result<(), ConfigError> {
     assert!(merged_vis.compliance.ru_152fz.visual_socket.is_empty());
     Ok(())
 }
+
+#[test]
+fn armored_lock_pins_visual_socket_and_only_shortens_the_timeout() -> Result<(), ConfigError> {
+    let policy = |socket: &str, timeout: u64| {
+        Ru152FzConfig::from_raw(Some(RawRu152Fz {
+            enabled: Some(true),
+            visual_socket: Some(socket.to_owned()),
+            visual_timeout_ms: Some(timeout),
+            ..RawRu152Fz::default()
+        }))
+    };
+    let owner = policy("owner.sock", 2000)?;
+    let redirect = policy("other.sock", 2000)?;
+    let slower = policy("owner.sock", 2001)?;
+    let faster = policy("owner.sock", 500)?;
+    for weaker in [&redirect, &slower] {
+        assert!(owner.verify_no_downgrade(weaker).is_err());
+        let merged = owner.tighten(weaker);
+        assert_eq!(merged.visual_socket, "owner.sock");
+        assert_eq!(merged.visual_timeout_ms, 2000);
+        owner.verify_no_downgrade(&merged)?;
+    }
+    owner.verify_no_downgrade(&faster)?;
+    let guard = owner.tighten(&faster).to_ru_guard_config();
+    assert_eq!(guard.visual_socket, Some("owner.sock".into()));
+    assert_eq!(guard.visual_timeout_ms, 500);
+    assert!(policy("owner.sock", 499).is_err());
+    assert!(policy("owner.sock", 120_001).is_err());
+    Ok(())
+}

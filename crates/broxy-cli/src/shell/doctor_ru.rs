@@ -1,18 +1,20 @@
-//! RU-152FZ compliance, live `broxy.gate2.v1` readiness, and `egress_route` policy checks
+//! RU-152FZ compliance, live Gate 2 and visual readiness, and `egress_route` policy checks
 //! for `broxy doctor`.
 
 mod egress;
 mod gate2;
 #[cfg(test)]
 mod tests;
+mod visual;
 
-use broxy_proxy::GATE2_PROTOCOL_VERSION;
+use broxy_proxy::{GATE2_PROTOCOL_VERSION, VISUAL_PROTOCOL_VERSION};
 
 use super::io::Terminal;
 use crate::domain::config::{BroxyConfig, FreeTextPolicy};
 
 use egress::{EgressRouteReport, UpstreamOrigin, evaluate_egress_route};
 pub use gate2::{Gate2Readiness, RuDoctorVerdict, probe_gate2_socket};
+use visual::VisualReadiness;
 
 /// Maps config-loading failures to fixed static messages (`&'static str`), making it
 /// structurally impossible for `broxy doctor` to echo raw TOML, URLs, or credentials to stderr.
@@ -93,8 +95,7 @@ fn sanitize_invalid_config_value(err: &str) -> &'static str {
     "invalid config value (raw config text omitted)"
 }
 
-/// Evaluates and prints RU-152FZ contour status plus BOTH independent `gate2_socket` and
-/// `egress_route` checks without short-circuiting either diagnostic.
+/// Report each configured check independently, even if another one fails.
 pub fn report(terminal: &mut dyn Terminal, cfg: &BroxyConfig) -> RuDoctorVerdict {
     let ru = &cfg.compliance.ru_152fz;
     let origin = detect_upstream_origin(cfg);
@@ -109,6 +110,7 @@ pub fn report(terminal: &mut dyn Terminal, cfg: &BroxyConfig) -> RuDoctorVerdict
         emit_egress_report(terminal, &egress_report);
         return RuDoctorVerdict {
             gate2: Gate2Readiness::Disabled,
+            visual: VisualReadiness::Disabled,
             egress: egress_report.status,
         };
     }
@@ -131,9 +133,29 @@ pub fn report(terminal: &mut dyn Terminal, cfg: &BroxyConfig) -> RuDoctorVerdict
     let gate2 = probe_gate2_socket(&ru.gate2_socket);
     emit_gate2_report(terminal, gate2, &ru.gate2_socket, ru.free_text);
     emit_egress_report(terminal, &egress_report);
+    let visual = visual::probe(&ru.visual_socket, ru.visual_timeout_ms);
+    // Any extra DISABLED line fails the rollout healthcheck.
+    let detail = match visual {
+        VisualReadiness::Disabled => None,
+        VisualReadiness::UnsafePermissions => {
+            Some("require a current-user Unix socket, mode 0600, no symlink")
+        }
+        VisualReadiness::Unreachable => {
+            Some("check the configured path and start the visual sidecar")
+        }
+        VisualReadiness::ProbeFailed => Some("check sidecar readiness and timeout"),
+        VisualReadiness::Ready => Some(VISUAL_PROTOCOL_VERSION),
+    };
+    if let Some(detail) = detail {
+        terminal.out_line(format_args!(
+            "Check visual_socket: {} | {detail}",
+            visual.status_code()
+        ));
+    }
 
     RuDoctorVerdict {
         gate2,
+        visual,
         egress: egress_report.status,
     }
 }

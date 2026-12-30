@@ -3,6 +3,9 @@
 
 mod lock;
 mod modes;
+#[cfg(test)]
+#[path = "ru_compliance_tests.rs"]
+mod tests;
 
 use broxy_proxy::{RuEgressPolicy, WireMicroTokens};
 use modes::free_text_liability_warning;
