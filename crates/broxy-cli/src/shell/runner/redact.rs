@@ -17,7 +17,7 @@ use super::super::{
     io::{OutputAvailability, RefusalReceipt, Terminal, format_refusal},
 };
 use super::MAX_TEXT_INPUT_BYTES;
-use crate::domain::efficiency::{FailureReason, Stage, code as parse_code};
+use crate::domain::efficiency::{FailureReason, Stage, Utf8FailureKind, code as parse_code};
 
 pub(crate) struct LocalRedactError {
     pub(crate) reason: FailureReason,
@@ -139,8 +139,16 @@ pub(super) fn run_scan(
         fail(terminal, Stage::Capture, reason);
         format!("read stdin: {e}")
     })?;
-    fail(terminal, Stage::InvalidUtf8, FailureReason::InvalidUtf8);
-    let input = String::from_utf8(bytes).map_err(|_| "stdin is not valid UTF-8".to_owned())?;
+    let input = String::from_utf8(bytes).map_err(|err| {
+        fail(terminal, Stage::InvalidUtf8, FailureReason::InvalidUtf8);
+        if let Some(call) = terminal.observation() {
+            call.utf8_kind = Some(match err.utf8_error().error_len() {
+                Some(_) => Utf8FailureKind::InvalidSequence,
+                None => Utf8FailureKind::IncompleteEof,
+            });
+        }
+        "stdin is not valid UTF-8".to_owned()
+    })?;
     if !rehydrate && let Ok(bytes) = u64::try_from(input.len()) {
         if let Some(call) = terminal.observation() {
             call.input.stdout = bytes;

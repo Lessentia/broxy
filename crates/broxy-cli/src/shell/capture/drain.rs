@@ -15,7 +15,7 @@ use super::{
     Captured, FilterFailure,
     recovery::{SafeSummary, salvage_daemon_capture, salvage_utf8_prefix, salvage_window_prefix},
     stream::{DaemonCapture, Filter},
-    utf8::{LineBuffer, read_utf8_salvaging},
+    utf8::{LineBuffer, Utf8Failure, read_utf8_salvaging},
     witness::{PrefixProof, WitnessSnapshot},
 };
 use crate::domain::efficiency::{FailureReason, Stage};
@@ -27,7 +27,12 @@ pub(super) struct LocalWindowSalvage {
     pub(super) proof: PrefixProof,
 }
 
-pub(super) enum Utf8Salvage {
+pub(super) struct Utf8Salvage {
+    pub(super) failure: Utf8Failure,
+    prefix: Salvage,
+}
+
+enum Salvage {
     None,
     Prefix(Zeroizing<String>),
     Local {
@@ -58,10 +63,10 @@ pub(super) fn resolve_utf8_salvage(
     ep: Option<&Endpoint>,
     termination: IpcTermination,
 ) -> Option<SafeSummary> {
-    match salvage {
-        Utf8Salvage::None => None,
-        Utf8Salvage::Prefix(prefix) => salvage_utf8_prefix(&prefix, ep, termination),
-        Utf8Salvage::Local {
+    match salvage.prefix {
+        Salvage::None => None,
+        Salvage::Prefix(prefix) => salvage_utf8_prefix(&prefix, ep, termination),
+        Salvage::Local {
             mut filter,
             mut window,
             proof,
@@ -80,7 +85,7 @@ pub(super) fn resolve_utf8_salvage(
                 termination,
             )
         }
-        Utf8Salvage::Daemon { daemon, proof } => {
+        Salvage::Daemon { daemon, proof } => {
             let endpoint = ep?;
             let lease = daemon.flush_and_take_lease(endpoint)?;
             salvage_daemon_capture(endpoint, lease, proof, termination)
@@ -109,33 +114,33 @@ fn build_utf8_salvage(
     prefix: String,
     clean: bool,
     ep: Option<&Endpoint>,
-) -> Utf8Salvage {
+) -> Salvage {
     let Some(OverflowState { sink, witness, .. }) = overflow else {
-        return trim_complete_lines(prefix).map_or(Utf8Salvage::None, Utf8Salvage::Prefix);
+        return trim_complete_lines(prefix).map_or(Salvage::None, Salvage::Prefix);
     };
     if !clean {
-        return Utf8Salvage::None;
+        return Salvage::None;
     }
     match sink {
         Overflow::Local(local) => {
             if ep.is_some() {
-                return Utf8Salvage::None;
+                return Salvage::None;
             }
             match witness.prove_salvageable() {
                 Some(proof) => {
                     let (filter, window) = *local;
-                    Utf8Salvage::Local {
+                    Salvage::Local {
                         filter: Box::new(filter),
                         window: Box::new(window),
                         proof,
                     }
                 }
-                None => Utf8Salvage::None,
+                None => Salvage::None,
             }
         }
         Overflow::Daemon(daemon) => match witness.prove_salvageable() {
-            Some(proof) => Utf8Salvage::Daemon { daemon, proof },
-            None => Utf8Salvage::None,
+            Some(proof) => Salvage::Daemon { daemon, proof },
+            None => Salvage::None,
         },
     }
 }
@@ -198,9 +203,12 @@ pub(super) fn drain(reader: impl Read, ep: Option<&Endpoint>) -> DrainOutcome {
     });
     match status {
         Err(error) => return drain_fault(&error, false, overflow, ep),
-        Ok(Err(_)) => {
+        Ok(Err(failure)) => {
             let clean = line_buf.discard_incomplete();
-            let salvage = build_utf8_salvage(overflow, prefix, clean, ep);
+            let salvage = Utf8Salvage {
+                failure,
+                prefix: build_utf8_salvage(overflow, prefix, clean, ep),
+            };
             return DrainOutcome::InvalidUtf8 { salvage };
         }
         Ok(Ok(())) => (),

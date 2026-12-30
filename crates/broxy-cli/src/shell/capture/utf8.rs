@@ -1,7 +1,7 @@
 //! Bounded UTF-8 pipe readers and line-aligned overflow holdback.
 //!
 //! - `read_utf8`: strict streaming reader for `--raw` (never forwards a corrupt chunk prefix).
-//! - `read_utf8_salvaging`: drains pipe to EOF on invalid UTF-8 while forwarding only complete
+//! - `read_utf8_salvaging`: returns at the first invalid sequence while forwarding only complete
 //!   `\n`-terminated lines strictly preceding the corrupt byte.
 //! - `LineBuffer`: holds incomplete trailing lines (up to `MAX_RECOVERY_LINE_BYTES`) out of
 //!   overflow redactors/daemons so a corrupt line can be zeroized and discarded cleanly, and tags
@@ -9,8 +9,15 @@
 
 use std::io::{self, Read};
 
+use crate::domain::efficiency::Utf8FailureKind;
 use broxy_proxy::domain::stream_redactor::MAX_RECOVERY_LINE_BYTES;
 use broxy_vault::Zeroizing;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct Utf8Failure {
+    pub(super) offset: u64,
+    pub(super) kind: Utf8FailureKind,
+}
 
 /// Line-aligned chunk classification emitted by [`LineBuffer`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -209,14 +216,14 @@ fn emit_newline_terminated(
 pub(super) fn read_utf8(
     reader: impl Read,
     consume: impl FnMut(&str) -> io::Result<()>,
-) -> io::Result<Result<(), u64>> {
+) -> io::Result<Result<(), Utf8Failure>> {
     read_utf8_mode(reader, false, consume)
 }
 
 pub(super) fn read_utf8_salvaging(
     reader: impl Read,
     consume: impl FnMut(&str) -> io::Result<()>,
-) -> io::Result<Result<(), u64>> {
+) -> io::Result<Result<(), Utf8Failure>> {
     read_utf8_mode(reader, true, consume)
 }
 
@@ -224,7 +231,7 @@ fn read_utf8_mode(
     mut reader: impl Read,
     forward_complete_lines_before_error: bool,
     mut consume: impl FnMut(&str) -> io::Result<()>,
-) -> io::Result<Result<(), u64>> {
+) -> io::Result<Result<(), Utf8Failure>> {
     let mut buf = [0u8; 16384];
     let mut offset = 0u64;
     let mut carry = 0usize;
@@ -262,7 +269,10 @@ fn read_utf8_mode(
                 }
                 // Hand a definitive refusal back to the child owner immediately.
                 // Waiting for EOF here would bypass the bounded settlement path.
-                return Ok(Err(at));
+                return Ok(Err(Utf8Failure {
+                    offset: at,
+                    kind: Utf8FailureKind::InvalidSequence,
+                }));
             }
             Err(e) => {
                 let prefix = chunk
@@ -278,7 +288,10 @@ fn read_utf8_mode(
         buf.copy_within(len..end, 0);
     }
     if carry != 0 {
-        return Ok(Err(offset));
+        return Ok(Err(Utf8Failure {
+            offset,
+            kind: Utf8FailureKind::IncompleteEof,
+        }));
     }
     Ok(Ok(()))
 }

@@ -176,6 +176,9 @@ pub(super) fn finalize_outcome(
             })
         }
         CaptureOutcome::InvalidUtf8 { salvage } => {
+            if let Some(call) = terminal.observation() {
+                call.utf8_kind = Some(salvage.failure.kind);
+            }
             let summary = exit_info.and_then(|(term, _)| resolve_utf8_salvage(salvage, ep, term));
             let (availability, safe_summary_json) = summary_fields(summary, None);
             terminal.recovery().record_refusal(

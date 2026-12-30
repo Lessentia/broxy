@@ -1,8 +1,8 @@
 """Pure, fail-closed block renderer for Broxy Vint agent controller profiles.
 
-Inserts one short static snippet from a sibling Markdown file (`agents.md` or
+Inserts or upgrades one static snippet from a sibling Markdown file (`agents.md` or
 `skill.md`) between existing `<!-- broxy-vint:begin -->` and
-`<!-- broxy-vint:end -->` markers while preserving all existing rules inside
+`<!-- broxy-vint:end -->` markers while preserving all other rules inside
 the block and every byte outside the block.
 
 No file writes, no subprocess execution, no $HOME traversal, and no input data
@@ -25,6 +25,12 @@ _SNIPPET_FILES: dict[str, str] = {
     "skill": "skill.md",
 }
 _PACKAGE_DIR: Path = Path(__file__).resolve().parent
+
+# Exact bodies from d5574803e206. Never normalize, translate or match by prefix.
+_PREVIOUS_SNIPPETS = {
+    "agents": '- Используй `feedback` без `act`. Если цель известна и контроллер сам её не передаёт, ставь `~/.local/bin/broxy-vint act EVENT` перед аргументами. Выбирай `start` для нового действия, `check` для плановой проверки, `read[:REASON]` для дочитывания, `repeat[:REASON]` для повтора. Примеры `act check -- git status --short` и `act read:missing_detail log slice "<ref>" 1..20`. Причина необязательна, коды `missing_detail|capture_gap|reference_unavailable|filter_failure|child_failure|wrong_request|changed_input|planned|other|unknown`. Иначе используй обычный вызов. Не угадывай цель по команде или коду выхода. При включённом сборе (по умолчанию) без автоучёта шага только его владелец один раз после проверки итога вызывает `broxy-vint feedback step --case CODE`. Выбери `first_pass` при успехе с плановыми проверками, `recovered` при успехе после исправления, вынужденного повтора или дочитывания, `unresolved` для нерешённого, `abandoned` для прерванного, `unknown` при неполных данных. При потере подтверждения не повторяй.'.encode("utf-8"),
+    "skill": 'Use `feedback` without `act`. If you know the intent and no controller supplies it, use `~/.local/bin/broxy-vint act EVENT` before arguments. Choose `start` for new work, `check` for planned verification, `read[:REASON]` for more detail or `repeat[:REASON]` for a retry. Examples include `act check -- git status --short` and `act read:missing_detail log slice "<ref>" 1..20`. Omit the reason or choose `missing_detail|capture_gap|reference_unavailable|filter_failure|child_failure|wrong_request|changed_input|planned|other|unknown`. Otherwise use the normal call. Never guess from command or exit code. When collection is enabled (default) and no adapter closes the step, only its owner submits `broxy-vint feedback step --case CODE` once after assessing the result. Use `first_pass` for success including planned checks, `recovered` for success after a fix, forced retry or forced reread, `unresolved` for unsolved work, `abandoned` for stopped work or `unknown` for incomplete history. Never resend after a lost acknowledgement.'.encode("utf-8"),
+}
 
 _MALFORMED_MARKER_LINE_PATTERNS: tuple[re.Pattern[bytes], ...] = (
     re.compile(rb"<!--[^\n]*broxy-vint\s*:", re.IGNORECASE),
@@ -170,9 +176,9 @@ def _line_has_conflict(line: bytes, other_snippet: bytes) -> bool:
 
 
 def render(original: bytes, kind: str) -> bytes:
-    """Insert the `kind` snippet inside the `broxy-vint` marker block.
+    """Insert the `kind` snippet or replace its exact predecessor in place.
 
-    Preserves all existing lines inside the block and all bytes outside it.
+    Preserves the managed line ending and every other byte.
     Re-applying to already rendered bytes returns `original` unchanged.
     """
     if not isinstance(original, bytes):
@@ -186,30 +192,21 @@ def render(original: bytes, kind: str) -> bytes:
 
     inner_start, inner_end, begin_eol = _locate_block(original)
     inner = original[inner_start:inner_end]
-    inner_lines = [body for _s, _e, body, _eol in _split_lines_strict(inner)]
+    managed: tuple[int, bytes] | None = None
+    for start, _end, line, _eol in _split_lines_strict(inner):
+        if line in (expected_snippet, _PREVIOUS_SNIPPETS[kind]):
+            if managed is not None:
+                raise ProfileRenderError("duplicate broxy-vint fragment inside block")
+            managed = (inner_start + start, line)
+        elif line == _PREVIOUS_SNIPPETS[other_kind] or _line_has_conflict(line, other_snippet):
+            raise ProfileRenderError("conflicting broxy-vint fragment inside block")
 
-    exact_matches = 0
-    has_conflict = False
-    for line in inner_lines:
-        if line == expected_snippet:
-            exact_matches += 1
-        elif _line_has_conflict(line, other_snippet):
-            has_conflict = True
-
-    if exact_matches > 1:
-        raise ProfileRenderError("duplicate broxy-vint fragment inside block")
-    if has_conflict:
-        raise ProfileRenderError("conflicting broxy-vint fragment inside block")
-    if exact_matches == 1:
+    if managed is None:
+        return original[:inner_end] + expected_snippet + begin_eol + original[inner_end:]
+    start, line = managed
+    if line == expected_snippet:
         return original
-
-    return (
-        original[:inner_start]
-        + inner
-        + expected_snippet
-        + begin_eol
-        + original[inner_end:]
-    )
+    return original[:start] + expected_snippet + original[start + len(line):]
 
 
 __all__ = [

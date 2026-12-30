@@ -3,7 +3,7 @@
 
 Guarantees:
 - Zero AST `assert` statements (safe under `python3 -OB`).
-- Zero dependencies on the root clone (`/srv/agents/agent-home/.t3-vint/projects/broxy`),
+- Zero dependencies on the original data checkout,
   external datasets, already-paid ledger/records, API keys, paid transport, or network.
 - Actively isolates `BROXY_DATA_ROOT` and canonical/external default paths to a guaranteed-
   nonexistent directory during execution to prove self-containment.
@@ -25,9 +25,11 @@ THIS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(THIS_DIR))
 
 import corpora_6c as corp  # noqa: E402
+import eval_republic_6c as republic  # noqa: E402
 import eval_wave6c as ev  # noqa: E402
 import export_v7c_6c as exp  # noqa: E402
 import gen_triplets_6c as gen  # noqa: E402
+import paths_6c as paths  # noqa: E402
 
 
 def require(cond: bool, msg: str) -> None:
@@ -82,6 +84,10 @@ def _isolated_no_external_clone_env(missing_root: Path):
 
 
 def test_1_ast_prompt_and_open_allowlist_purity() -> dict:
+    require(paths.data_root(None) == THIS_DIR.parents[2], "data root must default to the checkout")
+    require(paths.data_root("/synthetic") == Path("/synthetic"), "data root override ignored")
+    _expect_error(lambda: paths.data_root("relative"), "absolute", "ambiguous data root")
+    _expect_error(lambda: paths.data_root("/synthetic/ood_audit"), "FORBIDDEN", "closed data root")
     py_files = sorted(THIS_DIR.glob("*.py"))
     require(len(py_files) >= 6, f"expected >=6 python modules in wave6_ml, got {len(py_files)}")
     for pf in py_files:
@@ -797,6 +803,7 @@ def test_5_vmhwm_kib_failclosed_registry_and_cache_contract() -> dict:
 
     # 5c. `_code_manifest_sha256` MUST include imported `r7/viterbi_r7.py` and change when it changes!
     manifest_labels = [lbl for lbl, _ in ev.CODE_MANIFEST_PATHS]
+    require("paths_6c.py" in manifest_labels, "data root configuration missing from code manifest")
     require("r7/viterbi_r7.py" in manifest_labels, f"viterbi_r7.py missing from CODE_MANIFEST_PATHS: {manifest_labels}")
 
     with tempfile.TemporaryDirectory(prefix="w6c_test_eval_synth_") as td:
@@ -973,6 +980,40 @@ def test_6_export_stratified_cal_and_isolation() -> dict:
     }
 
 
+def test_7_republic_probe_contract() -> dict:
+    with tempfile.TemporaryDirectory(prefix="w6c_frozen_ref_") as td:
+        ref = Path(td) / "reference.json"
+        for doc in (
+            {"coefficients": {"a": 1}, "cascade_fit": {"config": {"b": 2}}},
+            {"calibration": {"a": 1}, "cascade": {"b": 2}},
+        ):
+            raw = json.dumps(doc).encode()
+            ref.write_bytes(raw)
+            expected = ({"a": 1}, {"b": 2}, hashlib.sha256(raw).hexdigest())
+            require(ev.load_frozen_reference(ref) == expected, "frozen reference mismatch")
+
+    rows = []
+    for name, count in (("caucasus_lowercase_chat", 20), ("lowercase_non_slavic", 40), ("clean_republic_script", 10)):
+        for i in range(count):
+            clean = name == "clean_republic_script"
+            rows.append({
+                "substratum": name, "id": f"{name}-{i}", "text": "в ё",
+                "expected": "clean" if clean else "sensitive",
+                "gold_spans": [] if clean else [{"start_byte": 3, "end_byte": 5, "substring": "ё"}],
+            })
+    groups = republic.select_probes([{"substratum": "other"}, *rows])
+    require(groups["lowercase_non_slavic"][0].gold == ((3, 5),), "byte offsets changed")
+    require(not groups["clean_republic_script"][0].gold, "sign should be clean")
+    _expect_error(lambda: republic.select_probes(rows[1:]), "counts", "missing probe")
+    _expect_error(lambda: republic.select_probes(rows + [rows[0]]), "duplicate", "duplicate probe")
+    bad = dict(rows[0], gold_spans=[{"start_byte": 2, "end_byte": 3, "substring": "ё"}])
+    _expect_error(lambda: republic.select_probes([bad, *rows[1:]]), "span", "bad UTF-8 offsets")
+    mislabeled = dict(rows[-1], expected="sensitive")
+    _expect_error(lambda: republic.select_probes([*rows[:-1], mislabeled]), "label", "mislabeled sign")
+    _expect_error(lambda: republic.parse_probes(b"changed"), "probes changed", "unpinned probe bytes")
+    return {name: len(group) for name, group in groups.items()}
+
+
 def main() -> None:
     require(not __debug__, "test_wave6_ml.py MUST be executed under `python3 -OB`!")
     with tempfile.TemporaryDirectory(prefix="w6c_isolated_missing_root_") as td:
@@ -986,6 +1027,7 @@ def main() -> None:
                 "test_4_open_decontaminate_negative": test_4_open_only_decontaminate_negative_full_test(),
                 "test_5_vmhwm_registry_contract": test_5_vmhwm_kib_failclosed_registry_and_cache_contract(),
                 "test_6_export_stratified_and_isolation": test_6_export_stratified_cal_and_isolation(),
+                "test_7_republic_probe_contract": test_7_republic_probe_contract(),
                 "all_passed": True,
             }
     print(json.dumps(res, indent=2, ensure_ascii=False))

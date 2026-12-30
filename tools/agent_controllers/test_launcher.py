@@ -372,6 +372,30 @@ class LauncherBehaviorTests(unittest.TestCase):
                 self.assertIsNone(env["BROXY_EFFICIENCY_REASON"])
                 self.assertIsNone(env["BROXY_EFFICIENCY_SWITCH"])
 
+    def test_log_queries_pass_exact_argv_once_with_or_without_labels(self) -> None:
+        ref = "ref with spaces"
+        for query in (
+            ["facts", "--field", "status", "--field", "task.result", "--", ref, "-key value"],
+            ["grep", "-C", "0", "--limit", "7", "--", ref, "-marker *"],
+            ["grep", "-C", "3", "--max-bytes", "512", "--", ref, " a\tb "],
+            ["triage", ref],
+            ["slice", "--max-bytes", "4096", "--", ref, "401..509"],
+        ):
+            argv = ["log", *query]
+            for prefix, flags, expected in (
+                ([], {}, None),
+                (["act", "check"], {}, "check"),
+                (["act", "read:missing_detail"], {}, "read:missing_detail"),
+                (["act", "read:planned"], {"BROXY_FEEDBACK": "0"}, None),
+                (["act", "read:planned"], {"BROXY_EFFICIENCY": "0"}, None),
+            ):
+                with self.subTest(query=query[0], prefix=prefix, flags=flags):
+                    proc, records = self._run([*prefix, *argv], env=self._base_env(**flags))
+                    self.assertEqual(proc.returncode, 0)
+                    self.assertEqual(len(records), 1)
+                    self.assertEqual(records[0]["argv"], argv)
+                    self.assertEqual(records[0]["env"]["BROXY_EFFICIENCY_ACTION"], expected)
+
     def test_legacy_compatibility_without_act(self) -> None:
         command_cases: list[tuple[list[str], list[str]]] = [
             ([], []),

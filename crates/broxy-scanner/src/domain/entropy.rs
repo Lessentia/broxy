@@ -1,11 +1,12 @@
 //! Stack-allocated Shannon entropy detector for unlabeled high-entropy secrets.
 
+mod identifier;
 mod metadata;
 use super::lex::{Left, Rules};
 use super::patterns::{DetectedSpan, extract_handles_if_present, gaps};
 use super::syntax::{Resume, Syntax};
 use broxy_vault::RefKind;
-use metadata::{is_camel_case_words, is_metadata_slug};
+use metadata::is_public_name;
 use std::ops::Range;
 
 /// Maximum token length inspected by the entropy scanner.
@@ -235,7 +236,7 @@ fn is_entropy_secret_candidate(token: &str, threshold_milli: u32) -> bool {
         return bytes.len() >= 32
             && shannon_entropy_milli(bytes) * 3 >= threshold_milli.saturating_mul(2);
     }
-    if is_metadata_slug(token) || is_camel_case_words(token) || is_screaming_snake(token) {
+    if is_public_name(token) {
         return false;
     }
     shannon_entropy_milli(bytes) >= threshold_milli
@@ -250,13 +251,6 @@ fn is_padded_encoding(token: &str) -> bool {
         && body
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'_' | b'-'))
-}
-
-fn is_screaming_snake(token: &str) -> bool {
-    token.contains('_')
-        && token
-            .split('_')
-            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_uppercase()))
 }
 
 fn is_token_byte(b: u8) -> bool {

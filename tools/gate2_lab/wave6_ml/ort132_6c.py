@@ -12,7 +12,11 @@ from pathlib import Path
 
 import numpy as np
 
-BROXY_DATA_ROOT = Path("/srv/agents/agent-home/.t3-vint/projects/broxy")
+if __package__:
+    from .paths_6c import BROXY_DATA_ROOT
+else:
+    from paths_6c import BROXY_DATA_ROOT
+
 DEFAULT_RUNTIME_SO = (
     BROXY_DATA_ROOT
     / ".broxy/gate2-round2/input/onnxruntime-linux-x64-1.32.0/lib/libonnxruntime.so.1.32.0"

@@ -3,13 +3,16 @@
 
 use super::{
     IMPACT_STORE,
-    fallback::{EFFICIENCY_FALLBACK_STORE, IMPACT_FALLBACK_STORE, REASONS_FALLBACK_STORE},
+    fallback::{EFFICIENCY_FALLBACK_STORE, IMPACT_FALLBACK_STORE},
     health::{FallbackLock, HEALTH_STORE},
     locks::{DirLock, DropReason, LockMode, StorageError, try_lock_once},
+    store::reasons,
 };
 use crate::{
-    domain::storage_wait::{LockContention, ProgressWaiter, WaitBudgets, WaitPhase, WaitStep},
-    shell::efficiency::{LEGACY_STORE, REASONS_STORE},
+    domain::storage_wait::{
+        CommitProgress, LockContention, ProgressWaiter, WaitBudgets, WaitPhase, WaitStep,
+    },
+    shell::efficiency::LEGACY_STORE,
 };
 use std::{
     fs::{self, File},
@@ -19,7 +22,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MAX_TRACKED_FILES: usize = 7;
+pub(in crate::shell) struct AutoPaths {
+    primary: [PathBuf; 4],
+    fallback: [PathBuf; 5],
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct FileStamp {
@@ -31,8 +37,17 @@ struct FileStamp {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct ProgressStamp {
-    files: [Option<FileStamp>; MAX_TRACKED_FILES],
+struct ProgressStamp<const N: usize> {
+    files: [Option<FileStamp>; N],
+}
+
+impl<const N: usize> ProgressStamp<N> {
+    fn changed(&mut self, tracked: &[PathBuf; N]) -> bool {
+        let next = capture_progress_stamp(tracked);
+        let changed = *self != next;
+        *self = next;
+        changed
+    }
 }
 
 fn file_stamp(path: &Path) -> Option<FileStamp> {
@@ -45,13 +60,41 @@ fn file_stamp(path: &Path) -> Option<FileStamp> {
     })
 }
 
-fn capture_progress_stamp(tracked_files: &[PathBuf]) -> ProgressStamp {
-    debug_assert!(tracked_files.len() <= MAX_TRACKED_FILES);
-    let mut files = [None; MAX_TRACKED_FILES];
-    for (slot, path) in files.iter_mut().zip(tracked_files.iter()) {
-        *slot = file_stamp(path);
+fn capture_progress_stamp<const N: usize>(tracked_files: &[PathBuf; N]) -> ProgressStamp<N> {
+    ProgressStamp {
+        files: tracked_files.each_ref().map(|path| file_stamp(path)),
     }
-    ProgressStamp { files }
+}
+
+fn staged_write(tracked: &[PathBuf]) -> bool {
+    let Some(dir) = tracked.first().and_then(|path| path.parent()) else {
+        return false;
+    };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    // Bound the probe even with stale temporary files. Never open a candidate
+    // or treat unrelated directory activity as commit progress.
+    entries.take(64).flatten().any(|entry| {
+        let name = entry.file_name();
+        let Some((target, _)) = name
+            .to_str()
+            .and_then(|s| s.strip_prefix('.'))
+            .and_then(|s| s.rsplit_once(".tmp-"))
+        else {
+            return false;
+        };
+        tracked
+            .iter()
+            .any(|p| p.file_name() == Some(target.as_ref()))
+            && entry.metadata().is_ok_and(|m| {
+                m.is_file()
+                    && m.modified()
+                        .ok()
+                        .and_then(|t| t.elapsed().ok())
+                        .is_some_and(|age| age < Duration::from_secs(1))
+            })
+    })
 }
 
 fn probe_shared(file: &File) -> bool {
@@ -82,16 +125,24 @@ pub(in crate::shell) enum AutoLeaseError {
     Exhausted(DropReason),
 }
 
-pub(in crate::shell) fn tracked_auto_paths(dir: &Path) -> [PathBuf; MAX_TRACKED_FILES] {
-    [
-        LEGACY_STORE.active_path(dir),
-        EFFICIENCY_FALLBACK_STORE.active_path(dir),
-        IMPACT_STORE.active_path(dir),
-        IMPACT_FALLBACK_STORE.active_path(dir),
-        REASONS_STORE.active_path(dir),
-        REASONS_FALLBACK_STORE.active_path(dir),
-        HEALTH_STORE.active_path(dir),
-    ]
+pub(in crate::shell) fn tracked_auto_paths(dir: &Path) -> AutoPaths {
+    AutoPaths {
+        primary: [
+            LEGACY_STORE,
+            IMPACT_STORE,
+            reasons::PRIMARY.totals,
+            reasons::PRIMARY.utf8,
+        ]
+        .map(|store| store.active_path(dir)),
+        fallback: [
+            EFFICIENCY_FALLBACK_STORE,
+            IMPACT_FALLBACK_STORE,
+            reasons::FALLBACK.totals,
+            reasons::FALLBACK.utf8,
+            HEALTH_STORE,
+        ]
+        .map(|store| store.active_path(dir)),
+    }
 }
 
 enum FallbackState {
@@ -139,9 +190,26 @@ impl FallbackState {
     }
 }
 
+fn busy_step(
+    waiter: &mut ProgressWaiter,
+    origin: Instant,
+    progress: CommitProgress,
+    primary: &[PathBuf],
+) -> WaitStep {
+    let mut now = origin.elapsed();
+    if progress == CommitProgress::Unchanged && waiter.staging_probe_due(now) {
+        if staged_write(primary) {
+            waiter.on_staged_write();
+        }
+        // Charge the directory probe to the absolute cap, not to the next phase.
+        now = origin.elapsed();
+    }
+    waiter.on_busy(now, progress)
+}
+
 fn execute_wait_step(
     step: WaitStep,
-    waiter: &mut ProgressWaiter<ProgressStamp>,
+    waiter: &mut ProgressWaiter,
     origin: Instant,
     dir_file: &File,
     fallback: &FallbackState,
@@ -171,15 +239,16 @@ fn execute_wait_step(
 
 pub(in crate::shell) fn acquire_auto_lease(
     dir: &Path,
-    tracked_files: &[PathBuf],
+    paths: &AutoPaths,
 ) -> Result<AutoLease, AutoLeaseError> {
     let dir_file = DirLock::open_unlocked(dir).map_err(AutoLeaseError::Primary)?;
     if try_lock_once(&dir_file, LockMode::Exclusive).map_err(AutoLeaseError::Primary)? {
         return Ok(AutoLease::Primary(DirLock::from_locked_file(dir_file)));
     }
     let origin = Instant::now();
-    let initial = capture_progress_stamp(tracked_files);
-    let mut waiter = ProgressWaiter::new(WaitBudgets::AUTO_WRITE, Duration::ZERO, initial);
+    let mut primary_stamp = capture_progress_stamp(&paths.primary);
+    let mut fallback_stamp: Option<ProgressStamp<_>> = None;
+    let mut waiter = ProgressWaiter::new(WaitBudgets::AUTO_WRITE, Duration::ZERO);
     let mut fallback = FallbackState::Unopened;
     loop {
         if try_lock_once(&dir_file, LockMode::Exclusive).map_err(AutoLeaseError::Primary)? {
@@ -190,8 +259,20 @@ pub(in crate::shell) fn acquire_auto_lease(
         {
             return Ok(AutoLease::Fallback(lock));
         }
-        let stamp = capture_progress_stamp(tracked_files);
-        let step = waiter.on_busy(origin.elapsed(), stamp);
+        let fallback_changed = fallback_stamp
+            .as_mut()
+            .is_some_and(|s| s.changed(&paths.fallback));
+        let progress = if primary_stamp.changed(&paths.primary) {
+            CommitProgress::Primary
+        } else if fallback_changed {
+            CommitProgress::Fallback
+        } else {
+            CommitProgress::Unchanged
+        };
+        let step = busy_step(&mut waiter, origin, progress, &paths.primary);
+        if step == WaitStep::EnterDualShard {
+            fallback_stamp = Some(capture_progress_stamp(&paths.fallback));
+        }
         execute_wait_step(step, &mut waiter, origin, &dir_file, &fallback)
             .map_err(AutoLeaseError::Exhausted)?;
     }
@@ -207,14 +288,18 @@ pub(in crate::shell) fn acquire_loss_lock(
     }
     let tracked = [data_path.to_path_buf()];
     let origin = Instant::now();
-    let initial = capture_progress_stamp(&tracked);
-    let mut waiter = ProgressWaiter::new(WaitBudgets::LOSS_WRITE, Duration::ZERO, initial);
+    let mut stamp = capture_progress_stamp(&tracked);
+    let mut waiter = ProgressWaiter::new(WaitBudgets::LOSS_WRITE, Duration::ZERO);
     loop {
         if try_lock_once(&lock_file, LockMode::Exclusive)? {
             return Ok(FallbackLock::from_locked_file(lock_file));
         }
-        let stamp = capture_progress_stamp(&tracked);
-        match waiter.on_busy(origin.elapsed(), stamp) {
+        let progress = if stamp.changed(&tracked) {
+            CommitProgress::Primary
+        } else {
+            CommitProgress::Unchanged
+        };
+        match busy_step(&mut waiter, origin, progress, &tracked) {
             WaitStep::EnterDualShard | WaitStep::ProbeReaders => continue,
             WaitStep::Yield => thread::yield_now(),
             WaitStep::Sleep(dur) => thread::sleep(dur),
@@ -226,3 +311,7 @@ pub(in crate::shell) fn acquire_loss_lock(
 #[cfg(test)]
 #[path = "lease_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "lease_flush_tests.rs"]
+mod flush_tests;

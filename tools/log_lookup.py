@@ -31,16 +31,26 @@ import subprocess
 import sys
 import time
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
-from typing import Callable, Mapping, Sequence
+from typing import Callable, Iterator, Mapping, Sequence
+
+if __package__:
+    from .agent_actions import ActionSpec, ENV_ACTION, ENV_EFFICIENCY, ENV_FEEDBACK, LABEL_ENV_KEYS
+else:
+    # The isolated CLI (-I) does not put the script's directory on sys.path.
+    _TOOLS_DIR = str(Path(__file__).resolve().parent)
+    if _TOOLS_DIR not in sys.path:
+        sys.path.insert(0, _TOOLS_DIR)
+    from agent_actions import ActionSpec, ENV_ACTION, ENV_EFFICIENCY, ENV_FEEDBACK, LABEL_ENV_KEYS
 
 MAX_KEY_BYTES = 256
 MAX_FIELD_BYTES = 128
 MAX_FIELDS = 32
 MAX_CONTEXT = 32
 MAX_BUDGET_BYTES = 262_144
+MAX_EXPANDED_LINES = 65_536
 MAX_LIMIT = 500
 DEFAULT_FACTS_CONTEXT = 4
 DEFAULT_MAX_BYTES = 16_384
@@ -59,7 +69,7 @@ _RE_NEXT_SLICE = re.compile(
 _RE_REQUESTED_THROUGH = re.compile(
     r"# requested through (\d+)|agent byte limit at line \d+ through (\d+)"
 )
-_RE_NUMBERED_LINE = re.compile(rb"^(\d+)(?:\.\.(\d+))?: (.*)$")
+_RE_NUMBERED_LINE = re.compile(rb"^(\d{1,20})(?:\.\.(\d{1,20}))?: (.*)$")
 
 
 class QueryKind(str, Enum):
@@ -357,7 +367,7 @@ class PlannedCall:
     role: str
     op: LookupOp
     args: tuple[str, ...]
-    action_label: str
+    action_label: str | None
     raw_line_no: int | None = None
     target_field_lines: tuple[int, ...] = ()
     diagnostic_only: bool = False
@@ -486,7 +496,7 @@ class LookupResult:
 
     @property
     def combined_stdout(self) -> bytes:
-        return b"".join(f"{line_no}: ".encode("ascii") + body + b"\n" for line_no, body in self.merged_lines)
+        return b"".join(_compact_rows(self.merged_lines))
 
     def bound_map(self) -> dict[str, tuple[BoundFieldValue, ...]]:
         grouped: dict[str, list[BoundFieldValue]] = {}
@@ -561,7 +571,7 @@ def parse_notices(stderr: bytes) -> ParsedNotices:
                 add(NoticeKind.NO_MATCHES)
             if seg.startswith("missing fields:"):
                 add(NoticeKind.MISSING_FIELDS)
-            if seg.startswith(("partial log:", "[broxy log incomplete:")):
+            if seg.startswith(("partial log:", "partial output: omitted", "[broxy log incomplete:")):
                 add(NoticeKind.PARTIAL_LOG)
             if seg.startswith(("capture incomplete:", "[broxy log truncated:")):
                 add(NoticeKind.CAPTURE_INCOMPLETE)
@@ -636,8 +646,11 @@ def choose_initial_call(
     *,
     socket: str | None = None,
     budget: LookupBudget | None = None,
+    action: str | None = None,
 ) -> PlannedCall:
     """Deterministically choose the primary Broxy log command for a validated LookupSpec."""
+    if action is not None:
+        ActionSpec.parse(action)
     cap = _cap_bytes(spec.max_bytes, budget.max_total_bytes) if budget else spec.max_bytes
     sock = _socket_flags(socket)
     if spec.kind is QueryKind.KEY_FIELDS:
@@ -653,7 +666,7 @@ def choose_initial_call(
                 "-C", str(spec.context), "--max-bytes", str(cap), "--limit", str(spec.limit),
                 "--", ref, spec.key,
             ),
-            action_label="check",
+            action_label=action,
             facts_context=spec.context,
             facts_from=1,
         )
@@ -667,7 +680,7 @@ def choose_initial_call(
                 "-C", str(spec.context), "--max-bytes", str(cap), "--limit", str(spec.limit),
                 "--", ref, spec.key,
             ),
-            action_label="check",
+            action_label=action,
             facts_context=spec.context,
             facts_from=1,
         )
@@ -682,7 +695,7 @@ def choose_initial_call(
                 "-C", str(spec.context), "--max-bytes", str(cap), "--limit", str(spec.limit),
                 "--", ref, pat,
             ),
-            action_label="check",
+            action_label=action,
             grep_pattern=pat,
             grep_context=spec.context,
         )
@@ -695,7 +708,7 @@ def choose_initial_call(
             role="primary",
             op=LookupOp.SLICE_RAW,
             args=("log", "slice", *sock, "--raw", "--", ref, range_arg),
-            action_label="check",
+            action_label=action,
             raw_line_no=spec.line_start,
             slice_range=(spec.line_start, spec.line_end),
         )
@@ -709,40 +722,64 @@ def choose_initial_call(
         role="primary",
         op=LookupOp.SLICE_BUDGET,
         args=("log", "slice", *sock, "--max-bytes", str(cap), "--", ref, range_arg),
-        action_label="check",
+        action_label=action,
         slice_range=(spec.line_start, capped_end),
     )
+
+
+def _compact_rows(lines: tuple[tuple[int, bytes], ...]) -> Iterator[bytes]:
+    """Re-fold equal adjacent source lines, never bridging a gap or repeating the body."""
+    pos = 0
+    while pos < len(lines):
+        first, body = lines[pos]
+        last = first
+        pos += 1
+        while pos < len(lines) and lines[pos] == (last + 1, body):
+            last += 1
+            pos += 1
+        label = str(first) if last == first else f"{first}..{last}"
+        yield label.encode("ascii") + b": " + body + b"\n"
 
 
 def _merge_numbered_output(
     stdout: bytes,
     target: dict[int, bytes],
     *,
+    remaining_lines: int,
+    slice_range: tuple[int, int] | None,
     raw_line_no: int | None = None,
     overwrite: bool = False,
-) -> None:
-    """Merge Broxy output into a line-indexed map, expanding repeat runs and deduplicating windows."""
+) -> int:
+    """Charge every visited row before expansion, including overlaps and diagnostic pages."""
     if not stdout:
-        return
-    rows = stdout[:-1].split(b"\n") if stdout.endswith(b"\n") else stdout.split(b"\n")
-    if raw_line_no is not None:
-        if rows:
-            target[raw_line_no] = rows[0].rstrip(b"\r")
-        return
+        return remaining_lines
+    rows = stdout.removesuffix(b"\n").split(b"\n")
+    if raw_line_no is not None and len(rows) != 1:
+        raise ValueError("invalid raw reply")
     for raw_row in rows:
         row = raw_row.rstrip(b"\r")
-        m = _RE_NUMBERED_LINE.match(row)
-        if m:
+        if raw_line_no is not None:
+            start = end = raw_line_no
+            body = row
+        else:
+            m = _RE_NUMBERED_LINE.fullmatch(row)
+            if not m:
+                raise ValueError("invalid numbered reply")
             start = int(m.group(1))
             end = int(m.group(2)) if m.group(2) else start
-            if start < 1 or end < start:
-                continue
             body = m.group(3)
-            for ln in range(start, end + 1):
-                if overwrite:
-                    target[ln] = body
-                else:
-                    target.setdefault(ln, body)
+        if start < 1 or end < start:
+            raise ValueError("invalid line span")
+        remaining_lines -= end - start + 1
+        if remaining_lines < 0:
+            raise OverflowError("line budget exceeded")
+        if slice_range is not None and (start < slice_range[0] or end > slice_range[1]):
+            raise ValueError("line outside requested span")
+        for ln in range(start, end + 1):
+            if not overwrite and ln in target and target[ln] != body:
+                raise ValueError("conflicting replies")
+            target[ln] = body
+    return remaining_lines
 
 
 def _parse_projected_head(raw_line: str) -> tuple[int, str, str] | None:
@@ -963,7 +1000,7 @@ def _slice_call(
         role=role,
         op=LookupOp.SLICE_BUDGET,
         args=("log", "slice", *sock, "--max-bytes", str(cap), "--", ref, f"{start}..{end}"),
-        action_label="read:missing_detail",
+        action_label="read:planned" if role in ("paging", "diagnostic_paging") else "read:missing_detail",
         diagnostic_only=diagnostic_only,
         slice_range=(start, end),
     )
@@ -981,64 +1018,44 @@ def _enqueue_followups(
     seen_ranges: set[tuple[int, int, bool, bool]],
     seen_froms: set[tuple[LookupOp, int, bool]],
     expanded_context: set[tuple[LookupOp, int]],
-    tried_grep_fallback: list[bool],
-    slice_cursor_ref: list[int | None],
-    slice_target_end: int | None,
-) -> tuple[int, bool]:
-    """Enqueue ALL newly discovered continuations dispatched by `plan.op`, inheriting `diagnostic_only`.
-
-    Returns `(added_count, skipped_required)` where `skipped_required` is True when a
-    required continuation had to be skipped or truncated due to budget/raw constraints.
-    """
+) -> bool:
+    """Queue continuations, returning True if any required part was skipped."""
     sock = _socket_flags(socket)
-    added = 0
-    skipped = False
     diag = plan.diagnostic_only
+    skipped = (
+        plan.role in ("paging", "diagnostic_paging")
+        and parsed.next_from is not None
+        and (plan.op, parsed.next_from, diag) in seen_froms
+    )
 
     def push(call: PlannedCall) -> None:
-        nonlocal added
+        if len(queue) >= budget.max_calls:
+            # Already more queued work than can run after the current attempt.
+            return
         queue.append(call)
-        added += 1
 
     def add_slice(a: int, b: int, *, role: str, raw: bool, diagnostic_only: bool) -> bool:
         nonlocal skipped
-        if a < 1 or b < a:
+        outside = plan.slice_range is not None and (
+            a < plan.slice_range[0] or b > plan.slice_range[1]
+        )
+        if a < 1 or b < a or outside:
             skipped = True
             return False
-        if raw:
-            if a != b or not budget.allow_raw_single_line:
-                skipped = True
-                return False
-            key = (a, b, True, diagnostic_only)
-            if key not in seen_ranges:
-                seen_ranges.add(key)
-                push(
-                    _slice_call(
-                        ref, a, b, role=role, raw=True, cap=cap, socket=socket,
-                        diagnostic_only=diagnostic_only,
-                    )
-                )
-            return True
-        capped_b = min(b, a + budget.max_slice_span - 1)
-        if capped_b < b:
-            if (
-                spec.kind is QueryKind.ADDRESSED_SLICE
-                and not diagnostic_only
-                and slice_target_end is not None
-            ):
-                next_start = capped_b + 1
-                if next_start <= slice_target_end:
-                    cur = slice_cursor_ref[0]
-                    slice_cursor_ref[0] = next_start if cur is None else min(cur, next_start)
-            else:
-                skipped = True
-        b = capped_b
-        key = (a, b, False, diagnostic_only)
+        if raw and (a != b or not budget.allow_raw_single_line):
+            skipped = True
+            return False
+        # Addressed hints are confined to the already capped page. Only a
+        # non-addressed window can exceed the caller's span limit here.
+        if b - a + 1 > budget.max_slice_span:
+            b = a + budget.max_slice_span - 1
+            skipped = True
+        key = (a, b, raw, diagnostic_only)
         if key not in seen_ranges:
             seen_ranges.add(key)
             push(
                 _slice_call(
-                    ref, a, b, role=role, raw=False, cap=cap, socket=socket,
+                    ref, a, b, role=role, raw=raw, cap=cap, socket=socket,
                     diagnostic_only=diagnostic_only,
                 )
             )
@@ -1088,7 +1105,7 @@ def _enqueue_followups(
                             "--max-bytes", str(cap), "--limit", str(spec.limit),
                             "--", ref, plan.grep_pattern,
                         ),
-                        action_label="read:missing_detail",
+                        action_label="read:planned",
                         diagnostic_only=diag,
                         grep_pattern=plan.grep_pattern,
                         grep_context=plan.grep_context,
@@ -1098,7 +1115,7 @@ def _enqueue_followups(
             skipped = True
         if NoticeKind.MATCH_LIMIT in parsed.kinds and not handled_from:
             skipped = True
-        return added, skipped
+        return skipped
 
     if plan.op is LookupOp.SLICE_BUDGET:
         slice_role = (
@@ -1109,12 +1126,12 @@ def _enqueue_followups(
         handled_slice = enqueue_slice_hints(default_role=slice_role, diagnostic_only=diag)
         if NoticeKind.BYTE_LIMIT in parsed.kinds and not handled_slice:
             skipped = True
-        return added, skipped
+        return skipped
 
     if plan.op is LookupOp.SLICE_RAW:
         if NoticeKind.BYTE_LIMIT in parsed.kinds or NoticeKind.MATCH_LIMIT in parsed.kinds:
             skipped = True
-        return added, skipped
+        return skipped
 
     if plan.op is LookupOp.FACTS_PROJECTED:
         assert spec.key is not None
@@ -1178,7 +1195,7 @@ def _enqueue_followups(
                             "--max-bytes", str(cap), "--limit", str(spec.limit),
                             "--", ref, spec.key,
                         ),
-                        action_label="read:missing_detail",
+                        action_label="read:planned",
                         diagnostic_only=diag,
                         facts_context=plan.facts_context,
                         facts_from=parsed.next_from,
@@ -1198,9 +1215,7 @@ def _enqueue_followups(
             and parsed.next_from is None
             and NoticeKind.BYTE_LIMIT not in parsed.kinds
             and (NoticeKind.NO_MATCHES in parsed.kinds or NoticeKind.MISSING_FIELDS in parsed.kinds)
-            and not tried_grep_fallback[0]
         ):
-            tried_grep_fallback[0] = True
             escaped = re.escape(spec.key)
             push(
                 PlannedCall(
@@ -1217,7 +1232,7 @@ def _enqueue_followups(
                     grep_context=0,
                 )
             )
-        return added, skipped
+        return skipped
 
     # LookupOp.FACTS_KEY_ONLY
     assert spec.key is not None
@@ -1262,7 +1277,7 @@ def _enqueue_followups(
                         "--max-bytes", str(cap), "--limit", str(spec.limit),
                         "--", ref, spec.key,
                     ),
-                    action_label="read:missing_detail",
+                    action_label="read:planned",
                     diagnostic_only=diag,
                     facts_context=plan.facts_context,
                     facts_from=parsed.next_from,
@@ -1272,31 +1287,19 @@ def _enqueue_followups(
         skipped = True
     if NoticeKind.MATCH_LIMIT in parsed.kinds and not handled_from:
         skipped = True
-    return added, skipped
+    return skipped
 
 
 def _rewrite_call_budget(plan: PlannedCall, spec_max: int, remaining: int) -> PlannedCall:
     """Tighten `--max-bytes` on a queued call to match currently remaining byte budget."""
+    if plan.op is LookupOp.SLICE_RAW:
+        return plan
     cap = _cap_bytes(spec_max, remaining)
     args = list(plan.args)
-    if "--max-bytes" in args:
-        idx = args.index("--max-bytes")
-        if idx + 1 < len(args):
-            args[idx + 1] = str(cap)
-    return PlannedCall(
-        role=plan.role,
-        op=plan.op,
-        args=tuple(args),
-        action_label=plan.action_label,
-        raw_line_no=plan.raw_line_no,
-        target_field_lines=plan.target_field_lines,
-        diagnostic_only=plan.diagnostic_only,
-        grep_pattern=plan.grep_pattern,
-        grep_context=plan.grep_context,
-        facts_context=plan.facts_context,
-        facts_from=plan.facts_from,
-        slice_range=plan.slice_range,
-    )
+    # The router always places the budget after user-supplied field/socket flags.
+    idx = max(i for i, arg in enumerate(args[:-3]) if arg == "--max-bytes")
+    args[idx + 1] = str(cap)
+    return replace(plan, args=tuple(args))
 
 
 def execute_lookup(
@@ -1307,6 +1310,7 @@ def execute_lookup(
     budget: LookupBudget | None = None,
     socket: str | None = None,
     emit_action_env: bool = False,
+    action: str | None = None,
 ) -> LookupResult:
     """Execute one strategy-routed lookup under strict call/byte budgets without any oracle."""
     active_budget = budget or LookupBudget()
@@ -1315,6 +1319,8 @@ def execute_lookup(
         and spec.raw
         and not active_budget.allow_raw_single_line
     ):
+        if action is not None:
+            ActionSpec.parse(action)
         return LookupResult(
             status=LookupStatus.INCONCLUSIVE,
             query_kind=spec.kind,
@@ -1327,7 +1333,7 @@ def execute_lookup(
             error=CliErrorKind.NONE,
         )
 
-    initial = choose_initial_call(ref, spec, socket=socket, budget=active_budget)
+    initial = choose_initial_call(ref, spec, socket=socket, budget=active_budget, action=action)
     strategy = initial.op.value
     queue: deque[PlannedCall] = deque([initial])
 
@@ -1345,22 +1351,10 @@ def execute_lookup(
         seen_ranges.add((initial.slice_range[0], initial.slice_range[1], spec.raw, False))
     seen_froms: set[tuple[LookupOp, int, bool]] = set()
     expanded_context: set[tuple[LookupOp, int]] = set()
-    tried_grep_fallback = [False]
-    slice_target_end = (
-        spec.line_end
-        if spec.kind is QueryKind.ADDRESSED_SLICE and not spec.raw
-        else None
-    )
-    slice_cursor_ref: list[int | None] = [
-        initial.slice_range[1] + 1
-        if (
-            slice_target_end is not None
-            and initial.slice_range is not None
-            and initial.slice_range[1] < slice_target_end
-        )
-        else None
-    ]
+    slice_cursor = initial.slice_range[1] + 1 if initial.slice_range is not None else None
     spent = 0
+    remaining_lines = MAX_EXPANDED_LINES
+    required_lines: set[int] = set()
 
     def add_notices(kinds: tuple[NoticeKind, ...]) -> None:
         for k in kinds:
@@ -1368,23 +1362,21 @@ def execute_lookup(
                 all_notices.append(k)
 
     def make_result(status: LookupStatus, error: CliErrorKind = CliErrorKind.NONE) -> LookupResult:
+        lines = tuple(sorted(merged.items()))
+        # Raw reads acquire line prefixes here. Count the actual compact presentation
+        # before accepting the answer, without ever joining an oversized payload.
+        if sum(map(len, _compact_rows(lines))) > active_budget.max_total_bytes:
+            status, error, lines = LookupStatus.BUDGET_EXHAUSTED, CliErrorKind.BUDGET_EXCEEDED, ()
         return LookupResult(
             status=status,
             query_kind=spec.kind,
             strategy=strategy,
             attempts=tuple(attempts),
-            merged_lines=tuple(sorted(merged.items())),
+            merged_lines=lines,
             diagnostic_lines=tuple(sorted(diagnostic.items())),
             bound_fields=tuple(sorted(bound.values(), key=lambda b: (b.line_no, b.field))),
             notices=tuple(all_notices),
             error=error,
-        )
-
-    def has_pending_slice_chunks() -> bool:
-        return (
-            slice_cursor_ref[0] is not None
-            and slice_target_end is not None
-            and slice_cursor_ref[0] <= slice_target_end
         )
 
     while queue:
@@ -1393,7 +1385,9 @@ def execute_lookup(
 
         remaining = active_budget.max_total_bytes - spent
         plan = _rewrite_call_budget(queue.popleft(), spec.max_bytes, remaining)
-        env = {"BROXY_EFFICIENCY_ACTION": plan.action_label} if emit_action_env else None
+        env = None
+        if plan.action_label is not None and (action is not None or emit_action_env):
+            env = {ENV_ACTION: plan.action_label}
         out = runner(plan.args, env, remaining)
         parsed = parse_notices(out.stderr)
         total = len(out.stdout) + len(out.stderr)
@@ -1428,38 +1422,41 @@ def execute_lookup(
         if err is not CliErrorKind.NONE:
             return make_result(LookupStatus.CLI_ERROR, err)
 
-        if plan.diagnostic_only:
-            _merge_numbered_output(out.stdout, diagnostic, raw_line_no=plan.raw_line_no)
-        elif plan.op is LookupOp.FACTS_PROJECTED:
-            if plan.role == "expand_context" and plan.facts_from == 1:
-                merged.clear()
-                bound.clear()
-                unresolved_long_lines.clear()
-            _merge_numbered_output(out.stdout, merged, overwrite=(plan.role == "expand_context"))
+        expanding = plan.role == "expand_context"
+        recovering = (
+            plan.op is LookupOp.SLICE_RAW and spec.kind is QueryKind.KEY_FIELDS and not plan.diagnostic_only
+        )
+        if plan.slice_range is not None and not plan.diagnostic_only:
+            # These are capped request spans, never untrusted output ranges.
+            first, last = plan.slice_range
+            required_lines.update(range(first, last + 1))
+        if expanding and plan.facts_from == 1:
+            merged.clear()
+            bound.clear()
+            unresolved_long_lines.clear()
+        try:
+            remaining_lines = _merge_numbered_output(
+                out.stdout, diagnostic if plan.diagnostic_only else merged,
+                remaining_lines=remaining_lines, slice_range=plan.slice_range,
+                raw_line_no=plan.raw_line_no, overwrite=expanding or recovering,
+            )
+        except OverflowError:
+            return make_result(LookupStatus.BUDGET_EXHAUSTED, CliErrorKind.BUDGET_EXCEEDED)
+        except ValueError:
+            return make_result(LookupStatus.INCONCLUSIVE)
+
+        if not plan.diagnostic_only and plan.op is LookupOp.FACTS_PROJECTED:
             for item in _parse_projected_facts(out.stdout, spec.fields):
-                bound[(item.field, item.line_no)] = item
-            for line in parsed.long_value_lines:
-                unresolved_long_lines.add(line)
-            if plan.role == "expand_context":
-                if not parsed.incomplete_block_lines:
-                    unresolved_incomplete_blocks.clear()
-                else:
-                    unresolved_incomplete_blocks.update(parsed.incomplete_block_lines)
-            else:
-                unresolved_incomplete_blocks.update(parsed.incomplete_block_lines)
-        elif plan.op is LookupOp.FACTS_KEY_ONLY:
-            if plan.role == "expand_context" and plan.facts_from == 1:
-                merged.clear()
-            _merge_numbered_output(out.stdout, merged, overwrite=(plan.role == "expand_context"))
-            if plan.role == "expand_context":
-                if not parsed.incomplete_block_lines:
-                    unresolved_incomplete_blocks.clear()
-                else:
-                    unresolved_incomplete_blocks.update(parsed.incomplete_block_lines)
-            else:
-                unresolved_incomplete_blocks.update(parsed.incomplete_block_lines)
-        elif plan.op is LookupOp.SLICE_RAW and plan.raw_line_no is not None and spec.kind is QueryKind.KEY_FIELDS:
-            _merge_numbered_output(out.stdout, merged, raw_line_no=plan.raw_line_no)
+                key = (item.field, item.line_no)
+                if key in bound and bound[key].value != item.value:
+                    return make_result(LookupStatus.INCONCLUSIVE)
+                bound[key] = item
+            unresolved_long_lines.update(parsed.long_value_lines)
+        if plan.op in (LookupOp.FACTS_PROJECTED, LookupOp.FACTS_KEY_ONLY):
+            if expanding and not parsed.incomplete_block_lines:
+                unresolved_incomplete_blocks.clear()
+            unresolved_incomplete_blocks.update(parsed.incomplete_block_lines)
+        elif recovering:
             # An empty or partial reply cannot resolve a projected value.
             # Never reuse the projected line already present in the merged view.
             raw_line = out.stdout.removesuffix(b"\n").removesuffix(b"\r")
@@ -1485,75 +1482,33 @@ def execute_lookup(
             )
             if recovered_any and not still_truncated:
                 unresolved_long_lines.discard(plan.raw_line_no)
-        else:
-            _merge_numbered_output(out.stdout, merged, raw_line_no=plan.raw_line_no)
 
+        # Queue even at the limit. The loop guard reports unfinished work without
+        # issuing another call, so a second simulation of the queue is unnecessary.
         next_rem = active_budget.max_total_bytes - spent
-        if next_rem > 0 and len(attempts) < active_budget.max_calls:
-            _, skipped = _enqueue_followups(
-                queue,
-                ref,
-                spec,
-                plan,
-                parsed,
-                _cap_bytes(spec.max_bytes, next_rem),
-                active_budget,
-                socket,
-                seen_ranges,
-                seen_froms,
-                expanded_context,
-                tried_grep_fallback,
-                slice_cursor_ref,
-                slice_target_end,
+        skipped_followup |= _enqueue_followups(
+            queue,
+            ref,
+            spec,
+            plan,
+            parsed,
+            _cap_bytes(spec.max_bytes, next_rem),
+            active_budget,
+            socket,
+            seen_ranges,
+            seen_froms,
+            expanded_context,
+        )
+        if not queue and slice_cursor is not None and spec.line_end is not None and slice_cursor <= spec.line_end:
+            chunk_end = min(spec.line_end, slice_cursor + active_budget.max_slice_span - 1)
+            seen_ranges.add((slice_cursor, chunk_end, False, False))
+            queue.append(
+                _slice_call(
+                    ref, slice_cursor, chunk_end, role="paging", raw=False,
+                    cap=_cap_bytes(spec.max_bytes, next_rem), socket=socket,
+                )
             )
-            skipped_followup |= skipped
-            if not queue and has_pending_slice_chunks():
-                assert slice_cursor_ref[0] is not None and slice_target_end is not None
-                chunk_start = slice_cursor_ref[0]
-                chunk_end = min(slice_target_end, chunk_start + active_budget.max_slice_span - 1)
-                slice_cursor_ref[0] = chunk_end + 1 if chunk_end < slice_target_end else None
-                key = (chunk_start, chunk_end, False, False)
-                if key not in seen_ranges:
-                    seen_ranges.add(key)
-                    queue.append(
-                        _slice_call(
-                            ref,
-                            chunk_start,
-                            chunk_end,
-                            role="paging",
-                            raw=False,
-                            cap=_cap_bytes(spec.max_bytes, next_rem),
-                            socket=socket,
-                            diagnostic_only=False,
-                        )
-                    )
-        else:
-            pending_probe: deque[PlannedCall] = deque()
-            probe_cursor = list(slice_cursor_ref)
-            _, probe_skipped = _enqueue_followups(
-                pending_probe,
-                ref,
-                spec,
-                plan,
-                parsed,
-                1,
-                active_budget,
-                socket,
-                set(seen_ranges),
-                set(seen_froms),
-                set(expanded_context),
-                list(tried_grep_fallback),
-                probe_cursor,
-                slice_target_end,
-            )
-            probe_has_chunks = (
-                probe_cursor[0] is not None
-                and slice_target_end is not None
-                and probe_cursor[0] <= slice_target_end
-            )
-            if pending_probe or queue or probe_has_chunks:
-                return make_result(LookupStatus.BUDGET_EXHAUSTED)
-            skipped_followup |= probe_skipped
+            slice_cursor = chunk_end + 1
 
     return make_result(
         _classify_terminal_status(
@@ -1563,7 +1518,8 @@ def execute_lookup(
             bound=bound,
             notices=tuple(all_notices),
             primary_partial_scan=primary_partial_scan,
-            skipped_followup=skipped_followup,
+            diagnostic_fallback=any(item.role == "grep_fallback" for item in attempts),
+            skipped_followup=skipped_followup or not required_lines.issubset(merged),
             unresolved_long_lines=unresolved_long_lines,
             unresolved_incomplete_blocks=unresolved_incomplete_blocks,
         )
@@ -1578,6 +1534,7 @@ def _classify_terminal_status(
     bound: dict[tuple[str, int], BoundFieldValue],
     notices: tuple[NoticeKind, ...],
     primary_partial_scan: bool,
+    diagnostic_fallback: bool,
     skipped_followup: bool,
     unresolved_long_lines: set[int],
     unresolved_incomplete_blocks: set[int],
@@ -1603,7 +1560,7 @@ def _classify_terminal_status(
             by_field.setdefault(item.field, set()).add(item.value)
         if any(len(vals) > 1 for vals in by_field.values()):
             return LookupStatus.INCONCLUSIVE
-        if all(field in by_field for field in spec.fields):
+        if not diagnostic_fallback and all(field in by_field for field in spec.fields):
             return LookupStatus.FOUND
         if (
             not merged
@@ -1615,6 +1572,11 @@ def _classify_terminal_status(
             return LookupStatus.NOT_FOUND
         return LookupStatus.INCONCLUSIVE
 
+    if spec.kind is QueryKind.ADDRESSED_SLICE:
+        assert spec.line_start is not None and spec.line_end is not None
+        # Every accepted line was checked against its requested subrange on merge.
+        if len(merged) != spec.line_end - spec.line_start + 1:
+            return LookupStatus.INCONCLUSIVE
     if merged:
         return LookupStatus.FOUND
     if NoticeKind.BYTE_LIMIT in notice_set or NoticeKind.MATCH_LIMIT in notice_set:
@@ -1640,8 +1602,12 @@ def subprocess_runner(
         max_total_bytes: int,
     ) -> CliOutput:
         env = dict(base_env) if base_env is not None else dict(os.environ)
+        for key in LABEL_ENV_KEYS:
+            env.pop(key, None)
         if extra_env:
             env.update(extra_env)
+        if any(env.get(key, "1") != "1" for key in (ENV_FEEDBACK, ENV_EFFICIENCY)):
+            env.pop(ENV_ACTION, None)
         try:
             proc = subprocess.Popen(
                 [resolved, *args],
@@ -1733,6 +1699,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = _LookupParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--cli", type=Path, required=True, help="path to broxy CLI")
     parser.add_argument("--ref", required=True, help="retained log reference")
+    parser.add_argument("--action", metavar="EVENT", help="owner-supplied intent for the first call")
     parser.add_argument("--socket", default=None, help="optional daemon socket path")
     parser.add_argument("--max-calls", type=int, default=4)
     parser.add_argument("--max-total-bytes", type=int, default=32_768)
@@ -1787,7 +1754,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             allow_raw_single_line=not args.no_raw_single_line,
         )
         runner = subprocess_runner(args.cli, timeout=args.timeout)
-        result = execute_lookup(runner, args.ref, spec, budget=budget, socket=args.socket)
+        result = execute_lookup(runner, args.ref, spec, budget=budget, socket=args.socket, action=args.action)
     except (ValueError, OSError, OverflowError) as error:
         code = CliErrorKind.SPAWN_ERROR if isinstance(error, OSError) else CliErrorKind.INVALID_REQUEST
         if "--json" in argv:

@@ -305,9 +305,21 @@ pub(in crate::shell) fn parse_unique_map<T: DeserializeOwned>(
         .map_err(|_| StorageError::invalid(text))
 }
 
-pub(in crate::shell) fn replace(path: &Path, bytes: &[u8]) -> Result<(), StorageError> {
+pub(super) fn staged_file(path: &Path) -> Result<tempfile::NamedTempFile, StorageError> {
     let parent = path.parent().ok_or_else(StorageError::io)?;
-    let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(|_| StorageError::io())?;
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(StorageError::io)?;
+    // The random suffix still gives every writer a private, exclusive file.
+    tempfile::Builder::new()
+        .prefix(&format!(".{name}.tmp-"))
+        .tempfile_in(parent)
+        .map_err(|_| StorageError::io())
+}
+
+pub(in crate::shell) fn replace(path: &Path, bytes: &[u8]) -> Result<(), StorageError> {
+    let mut tmp = staged_file(path)?;
     tmp.write_all(bytes).map_err(|_| StorageError::io())?;
     tmp.persist(path).map_err(|_| StorageError::io())?;
     Ok(())

@@ -47,8 +47,11 @@ from decimal import Decimal, ROUND_CEILING
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-WORKTREE_ROOT = Path(__file__).resolve().parents[3]
-BROXY_DATA_ROOT = Path("/srv/agents/agent-home/.t3-vint/projects/broxy")
+if __package__:
+    from .paths_6c import BROXY_DATA_ROOT, WORKTREE_ROOT
+else:
+    from paths_6c import BROXY_DATA_ROOT, WORKTREE_ROOT
+
 THIS_DIR = Path(__file__).resolve().parent
 R7_DIR = WORKTREE_ROOT / "tools/gate2_lab/r7"
 
