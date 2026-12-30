@@ -1,12 +1,16 @@
-# Broxy 0.2.7 agent skill
+# Broxy agent skill
 
 - Run `broxy doctor` to compare CLI and daemon capabilities and inspect live protection. `broxy demo` exercises the engines locally. Preview installation with `broxy install --dry-run`.
 - Use `broxy run -- <program> <arg> ...` for literal arguments, including spaces, shell operators and child flags. `--exec` also forces direct execution of a program with no arguments. Use `broxy run --raw` for UTF-8 pipelines with separate redacted stdout and stderr. Add `--stdin` only to explicitly forward input to the child. Check exit status before consuming streamed results. Normal runs keep the AST guard and secret redaction active (compact single-line valid JSON `<= 16 KiB` on successful runs passes through automatically).
 - A single command string is a shell script. Use `broxy run --shell -- 'command | filter'` to select this explicitly. `broxy ast check` accepts the same forms.
 - Quote clean handles like `"{{ref:sha_...|len=64|head..tail}}"` in the calling shell. Broxy resolves them with their issuing daemon and session. Offline precision handles are local to the issuing process.
-- Keep secret, PEM and JWT handles opaque. Use clean SHA, hash, UUID and environment handles for comparisons. For logs over 512 KiB, check the truncation notice. Search and slices cover retained excerpts with original redacted line numbers. Use log handles with `broxy log slice "<ref>" 1..5` or `broxy log grep "<ref>" 'pattern'`; add `--raw` to omit `N: ` line-number prefixes when piping into `broxy validate json`, `jq`, or scripts (truncation notices go to stderr).
+- Keep secret, PEM and JWT handles opaque. Use clean SHA, hash, UUID and environment handles for comparisons.
+- Choose a [log lookup](docs/LOG_LOOKUP.md) by question. Set `$ref` to the quoted log handle from this session. For a known public key and field, use `broxy log facts --field status -- "$ref" "$key"`. Repeat `--field` for more fields.
+- For text or a regex, use `broxy log grep -C 0 -- "$ref" "$pattern"`. Use `-C 3` for surrounding lines. For a failure overview, use `broxy log triage "$ref"` and check `drill_needed`.
+- Only request a slice for a known range, e.g. `broxy log slice --max-bytes 4096 -- "$ref" 42..48`. Above 512 KiB, searches and slices cover retained excerpts. Check gaps and truncation notices before drawing conclusions.
+- For pipelines use `--raw` on grep or slice without a byte budget to omit line numbers. Truncation notices go to stderr.
 - `broxy eq <a> <b>` compares bytes. `broxy verify-file <file> <sha256_or_ref>` reports digest coordinates. `broxy diff <a> <b>` compares text and binary files.
-- In agent mode `run` folds adjacent repeated log entries on success and failure. `[xN]` is a count. Check the cause, exit status and any truncation notice. Use `broxy log triage "<ref>"` for JSON and inspect retained lines when `drill_needed` is true. Request `run --triage` up front for structured errors. Preserve the child status.
+- In agent mode `run` folds adjacent repeated log entries on success and failure. `[xN]` is a count. Request `run --triage` up front for structured errors. Preserve the child status.
 - Prefer `broxy scan --project < health.jsonl` for a fleet overview, `scan --project --compare before.json < after.json` for recovery and `diff --summary a.toml b.toml` for config changes. Use `--records` with `--project` only for per-record details. Aliases are local to one call. Treat incomplete or uncertain results as unresolved.
 - `broxy validate <json|yaml|toml|sql> [file]` validates a file or stdin.
 - `broxy run --snapshot <file> -- <command>` and `broxy snapshot <file>` print the private transaction store outside the worktree. Restore with `broxy rollback [tx_id]` from the same working directory.

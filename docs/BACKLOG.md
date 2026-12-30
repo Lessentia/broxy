@@ -1,6 +1,19 @@
-# Broxy Backlog (vNext Ideas)
+# Broxy backlog
 
-## 1. Adaptive Typo & Voice-Phonetic Normalization Dictionary (Opt-In)
+## v0.3.0 delivery status
+
+See the [changelog](../CHANGELOG.md) for results and the [product boundary](PRODUCT-BOUNDARY.md) for deployment scope.
+
+| Wave | Status | Scope |
+|---|---|---|
+| 1 | Delivered | Mixed-JSON recovery, Armored Lock and upstream diagnostics, AST false-block fixes, LogZoom first responses and field lookup, Gate 1 document OCR. |
+| 2 | Delivered | Track 6B clinical provisions, query-directed controllers and bounded lookups, feedback locking and UTF-8 diagnostics, qualified code identifiers, [Wave 6C-v2 evidence and recipe](../tools/gate2_lab/wave6_ml/RESULTS-WAVE6C-V2.md). |
+| 3 | Delivered in documentation and lab tooling | Four product tiers, [five archived R5/R6 scripts](../tools/gate2_lab/archive/README.md) and updated agent instructions. |
+| 3 | Verify on the combined build | Dense-form OCR service mode, cumulative visual limits, E8 admission across proxy and Contour RPC, visual readiness in `doctor` and the Core install boundary. |
+
+The 180-second Colab Stage 2 experiment remains open. The CPU candidate failed promotion. Keep frozen R4 as the baseline.
+
+## Future idea · Adaptive Typo & Voice-Phonetic Normalization Dictionary (Opt-In)
 
 **Motivation:**
 Users interacting via voice dictation or fast typing frequently produce phonetic transcriptions or recurring typos of technical acronyms and domain terms (for example, typing Cyrillic `"пэдээф"` instead of `"PDF"`, or dictated phonetic spellings of `"LLM"`, `"JSON"`, `"SSH"`, `"SQL"`). Normalizing these locally before sending to the LLM both reduces token consumption (6 Cyrillic letters -> 3 ASCII letters) and improves semantic clarity.
