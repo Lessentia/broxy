@@ -73,7 +73,7 @@ enum RuGuardCmd {
 /// Cloneable client handle to the bounded, single-owner RU-152FZ / 323-ФЗ guard actor.
 #[derive(Clone)]
 pub struct RuGuardClient {
-    lifetime: std::sync::Weak<()>,
+    lifetime: std::sync::Weak<crate::domain::ru_guard::ContourToggle>,
     tx: SyncSender<RuGuardCmd>,
 }
 
@@ -105,7 +105,7 @@ impl RuGuardActor {
         };
 
         let (tx, rx) = mpsc::sync_channel::<RuGuardCmd>(GUARD_QUEUE_CAPACITY);
-        let owner = std::sync::Arc::new(());
+        let owner = std::sync::Arc::new(state.cfg.enabled);
         let lifetime = std::sync::Arc::downgrade(&owner);
         let join = thread::Builder::new()
             .name("broxy-ru-guard".to_string())
@@ -140,6 +140,13 @@ impl Drop for RuGuardActor {
 }
 
 impl RuGuardClient {
+    /// A micro-token-only listener has a live actor but no protected traffic.
+    pub(super) fn protects_session(&self) -> bool {
+        self.lifetime
+            .upgrade()
+            .is_some_and(|enabled| enabled.is_on())
+    }
+
     pub(super) fn is_live(&self) -> bool {
         self.lifetime.strong_count() != 0
     }

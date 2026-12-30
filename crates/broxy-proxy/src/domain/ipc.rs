@@ -141,6 +141,9 @@ pub struct Diagnostic {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum IpcRequest {
+    AdmitTurn {
+        text: String,
+    },
     Redact {
         text: String,
     },

@@ -1,10 +1,10 @@
 //! Controlled-clock boundary tests for `Sessions::sweep` deadline tracking.
 
-use super::tests::{call, scope};
+use super::tests::{TestResult, call, scope};
 use super::*;
 
 #[test]
-fn capture_renewals_and_fifo_evictions_keep_only_live_deadlines() {
+fn capture_renewals_and_fifo_evictions_keep_only_live_deadlines() -> TestResult {
     let log_cfg = LogStoreConfig {
         max_entries: 2,
         ttl_ms: 5000,
@@ -15,28 +15,27 @@ fn capture_renewals_and_fifo_evictions_keep_only_live_deadlines() {
         log_cfg,
         ScanPolicy::default(),
         AntiSpinConfig::default(),
-    )
-    .expect("sessions");
+    )?;
     let open = IpcRequest::CaptureChunk {
         capture_id: None,
         chunk: "hello\n".into(),
     };
-    let IpcResponse::CaptureOpened { capture_id } = call(&mut sessions, 0, open, 0) else {
+    let IpcResponse::CaptureOpened { capture_id } = call(&mut sessions, 0, open, 0)? else {
         panic!("expected CaptureOpened");
     };
-    let legacy = scope(0);
+    let legacy = scope(0)?;
     for now in 1u64..=1000 {
         let renew = IpcRequest::CaptureChunk {
             capture_id: Some(capture_id.clone()),
             chunk: String::new(),
         };
-        assert_eq!(call(&mut sessions, 0, renew, now), IpcResponse::Ok);
+        assert_eq!(call(&mut sessions, 0, renew, now)?, IpcResponse::Ok);
         if now.is_multiple_of(50) {
             let ingest = IpcRequest::LogIngest {
                 raw: "log line\n".into(),
             };
             assert!(matches!(
-                call(&mut sessions, 0, ingest, now),
+                call(&mut sessions, 0, ingest, now)?,
                 IpcResponse::LogDigest { .. }
             ));
         }
@@ -66,10 +65,11 @@ fn capture_renewals_and_fifo_evictions_keep_only_live_deadlines() {
     sessions.sweep(61_000);
     assert!(sessions.states[&legacy].captures.is_empty());
     assert_eq!(sessions.next_sweep_ms, u64::MAX);
+    Ok(())
 }
 
 #[test]
-fn equal_log_expiries_survive_until_byte_budget_evicts_both() {
+fn equal_log_expiries_survive_until_byte_budget_evicts_both() -> TestResult {
     let log_cfg = LogStoreConfig {
         ttl_ms: 100,
         max_entries: 8,
@@ -80,9 +80,8 @@ fn equal_log_expiries_survive_until_byte_budget_evicts_both() {
         log_cfg,
         ScanPolicy::default(),
         AntiSpinConfig::default(),
-    )
-    .expect("sessions");
-    let legacy = scope(0);
+    )?;
+    let legacy = scope(0)?;
     for (now, raw, expected) in [
         (10, "one\n", vec![110]),
         (10, "two\n", vec![110, 110]),
@@ -90,7 +89,7 @@ fn equal_log_expiries_survive_until_byte_budget_evicts_both() {
     ] {
         let ingest = IpcRequest::LogIngest { raw: raw.into() };
         assert!(matches!(
-            call(&mut sessions, 0, ingest, now),
+            call(&mut sessions, 0, ingest, now)?,
             IpcResponse::LogDigest { .. }
         ));
         let state = &sessions.states[&legacy];
@@ -104,10 +103,11 @@ fn equal_log_expiries_survive_until_byte_budget_evicts_both() {
     sessions.sweep(111);
     assert!(sessions.states[&legacy].logs.is_empty());
     assert!(sessions.states[&legacy].log_deadlines.is_empty());
+    Ok(())
 }
 
 #[test]
-fn sessions_sweep_exact_boundaries_for_logs_vault_idle_and_burn() {
+fn sessions_sweep_exact_boundaries_for_logs_vault_idle_and_burn() -> TestResult {
     let vault_cfg = VaultConfig {
         ttl_ms: 100,
         ..VaultConfig::default()
@@ -121,9 +121,8 @@ fn sessions_sweep_exact_boundaries_for_logs_vault_idle_and_burn() {
         log_cfg,
         ScanPolicy::default(),
         AntiSpinConfig::default(),
-    )
-    .expect("sessions");
-    let scoped = scope(1);
+    )?;
+    let scoped = scope(1)?;
 
     let _ = call(
         &mut sessions,
@@ -133,7 +132,7 @@ fn sessions_sweep_exact_boundaries_for_logs_vault_idle_and_burn() {
             value: "Fixture-Sweep-Boundary-001".into(),
         },
         10,
-    );
+    )?;
     let _ = call(
         &mut sessions,
         1,
@@ -141,8 +140,8 @@ fn sessions_sweep_exact_boundaries_for_logs_vault_idle_and_burn() {
             raw: "log line\n".into(),
         },
         10,
-    );
-    let IpcResponse::CheckToken { token } = call(&mut sessions, 1, IpcRequest::MintCheckToken, 10)
+    )?;
+    let IpcResponse::CheckToken { token } = call(&mut sessions, 1, IpcRequest::MintCheckToken, 10)?
     else {
         panic!("expected CheckToken");
     };
@@ -172,8 +171,8 @@ fn sessions_sweep_exact_boundaries_for_logs_vault_idle_and_burn() {
             value: "Legacy-Fixture-Before-Burn".into(),
         },
         200,
-    );
-    let _ = call(&mut sessions, 0, IpcRequest::Burn, 220);
+    )?;
+    let _ = call(&mut sessions, 0, IpcRequest::Burn, 220)?;
     let _ = call(
         &mut sessions,
         0,
@@ -182,7 +181,7 @@ fn sessions_sweep_exact_boundaries_for_logs_vault_idle_and_burn() {
             value: "Legacy-Fixture-After-Burn!".into(),
         },
         230,
-    );
+    )?;
     sessions.sweep(329);
     assert_eq!(
         sessions.states[&SessionScope::DefaultLegacy]
@@ -197,4 +196,5 @@ fn sessions_sweep_exact_boundaries_for_logs_vault_idle_and_burn() {
             .entry_count(),
         0
     );
+    Ok(())
 }

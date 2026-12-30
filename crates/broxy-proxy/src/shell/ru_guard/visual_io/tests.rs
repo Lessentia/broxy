@@ -99,8 +99,9 @@ fn rejects_limit_plus_one_reply_and_expired_total_deadline()
         &sock,
         VisualMediaKind::Png,
         PNG_BYTES,
-        Duration::from_secs(2),
+        Instant::now() + Duration::from_secs(2),
         exact_limit,
+        PNG_BYTES.len(),
     )?;
     assert!(matches!(ok, VisualDecision::Sanitized { .. }));
 
@@ -109,8 +110,9 @@ fn rejects_limit_plus_one_reply_and_expired_total_deadline()
         &sock,
         VisualMediaKind::Png,
         PNG_BYTES,
-        Duration::from_secs(2),
+        Instant::now() + Duration::from_secs(2),
         exact_limit,
+        PNG_BYTES.len(),
     );
     assert!(overflow.is_err(), "limit + 1 reply must fail closed");
 
@@ -120,8 +122,9 @@ fn rejects_limit_plus_one_reply_and_expired_total_deadline()
         &sock,
         VisualMediaKind::Png,
         PNG_BYTES,
-        Duration::from_millis(90),
+        started + Duration::from_millis(90),
         exact_limit.saturating_add(16),
+        PNG_BYTES.len(),
     );
     assert!(slow.is_err(), "slow-drip peer must trip total deadline");
     assert!(started.elapsed() < Duration::from_secs(2));
@@ -131,8 +134,9 @@ fn rejects_limit_plus_one_reply_and_expired_total_deadline()
         &sock,
         VisualMediaKind::Png,
         PNG_BYTES,
-        Duration::ZERO,
+        Instant::now(),
         exact_limit,
+        PNG_BYTES.len(),
     );
     assert!(zero.is_err(), "zero deadline must fail closed immediately");
 

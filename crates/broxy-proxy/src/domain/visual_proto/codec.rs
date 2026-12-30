@@ -13,8 +13,21 @@ use super::text::restore_display_json_bytes;
 /// Standard RFC 4648 base64 encoder (zero dependencies).
 #[must_use]
 pub fn encode_base64(bytes: &[u8]) -> String {
+    encode_into(
+        bytes,
+        String::with_capacity(bytes.len().div_ceil(3).saturating_mul(4)),
+    )
+}
+
+pub(crate) fn try_encode_base64(bytes: &[u8]) -> Option<String> {
+    let mut out = String::new();
+    out.try_reserve_exact(bytes.len().div_ceil(3).checked_mul(4)?)
+        .ok()?;
+    Some(encode_into(bytes, out))
+}
+
+fn encode_into(bytes: &[u8], mut out: String) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3).saturating_mul(4));
     for chunk in bytes.chunks(3) {
         let [b0, b1, b2] = match chunk {
             [a] => [*a, 0, 0],
@@ -54,7 +67,9 @@ pub fn encode_base64(bytes: &[u8]) -> String {
 /// malformed padding, and payloads exceeding `max_bytes`).
 #[must_use]
 pub fn decode_base64_bounded(input: &str, max_bytes: usize) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity((input.len() / 4).saturating_mul(3).min(max_bytes));
+    let mut out = Vec::new();
+    out.try_reserve_exact((input.len() / 4).saturating_mul(3).min(max_bytes))
+        .ok()?;
     let mut quad = [0u8; 4];
     let mut qlen = 0usize;
     let mut pad = 0usize;

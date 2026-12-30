@@ -148,6 +148,7 @@ impl ActorState {
                 stderr_sample,
             } => self.observe_spin(command, exit_code, stderr_sample),
             IpcRequest::CheckVaultLeaks { text } => self.check_vault_leaks(text, now),
+            IpcRequest::AdmitTurn { .. } => ipc_error("admit_turn requires session router"),
             IpcRequest::MintCheckToken => ipc_error("mint_check_token requires session router"),
             IpcRequest::Shutdown => IpcResponse::Ok,
         }

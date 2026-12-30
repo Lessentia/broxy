@@ -138,7 +138,7 @@ fn serve(
 }
 
 pub struct Scope {
-    proxy: ProxyServer,
+    pub(super) proxy: ProxyServer,
     pub session: SessionClient,
 }
 

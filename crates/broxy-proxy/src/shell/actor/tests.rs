@@ -2,12 +2,16 @@ use super::*;
 use broxy_vault::SessionId;
 use proptest::prelude::*;
 
-pub(super) fn scope(lane: usize) -> SessionScope {
-    match lane {
-        0 => SessionScope::DefaultLegacy,
-        1 => SessionScope::Scoped(SessionId::parse("sess_a").expect("fixture")),
-        _ => SessionScope::Scoped(SessionId::parse("sess_b").expect("fixture")),
+pub(super) type TestResult<T = ()> = Result<T, ProxyError>;
+
+pub(super) fn scope(lane: usize) -> TestResult<SessionScope> {
+    if lane == 0 {
+        return Ok(SessionScope::DefaultLegacy);
     }
+    let name = if lane == 1 { "sess_a" } else { "sess_b" };
+    SessionId::parse(name)
+        .map(SessionScope::Scoped)
+        .map_err(|e| ProxyError::IpcProtocol(e.to_string()))
 }
 
 pub(super) fn call(
@@ -15,26 +19,27 @@ pub(super) fn call(
     lane: usize,
     request: IpcRequest,
     now: u64,
-) -> IpcResponse {
+) -> TestResult<IpcResponse> {
     sessions.sweep(now);
     let (reply, rx) = mpsc::sync_channel(1);
-    assert!(sessions.dispatch(scope(lane), ActorCommand::Ipc { request, reply }, now));
-    rx.recv().expect("reply")
+    assert!(sessions.dispatch(scope(lane)?, ActorCommand::Ipc { request, reply }, now));
+    rx.recv().map_err(|_| ProxyError::ActorClosed)
 }
 
 struct Record {
     lane: usize,
     value: String,
     handle: String,
+    lookup_key: String,
     expires: u64,
     log: bool,
 }
 
-fn issue(sessions: &mut Sessions, lane: usize, sequence: usize, now: u64, log: bool) -> Record {
+fn issue(actor: &mut Sessions, lane: usize, seq: usize, now: u64, log: bool) -> TestResult<Record> {
     let value = if log {
-        format!("event {sequence}")
+        format!("event {seq}")
     } else {
-        format!("{sequence:064x}")
+        format!("{seq:064x}")
     };
     let request = if log {
         IpcRequest::LogIngest { raw: value.clone() }
@@ -43,25 +48,20 @@ fn issue(sessions: &mut Sessions, lane: usize, sequence: usize, now: u64, log: b
             text: value.clone(),
         }
     };
-    let handle = match call(sessions, lane, request, now) {
+    let handle = match call(actor, lane, request, now)? {
         IpcResponse::LogDigest { handle, .. } => handle,
         IpcResponse::Text { text } => text,
         response => panic!("issue failed: {response:?}"),
     };
-    assert!(RefHandle::parse(&handle).is_ok());
-    Record {
+    let lookup_key = RefHandle::parse(&handle)?.lookup_key();
+    Ok(Record {
+        lookup_key,
         lane,
         value,
         handle,
         expires: now + 10,
         log,
-    }
-}
-
-fn lookup_key(handle: &str) -> String {
-    RefHandle::parse(handle)
-        .expect("issued handle")
-        .lookup_key()
+    })
 }
 
 fn active_clean_record<'a>(
@@ -76,11 +76,13 @@ fn active_clean_record<'a>(
     if record.expires > now {
         return Some(record);
     }
-    let key = lookup_key(&record.handle);
     // Clean handles carry a 16-bit (4-hex) salted tag; after expiry within the same
     // (namespace, generation), a later live entry in the SAME lane may reuse that lookup key.
     records.iter().rev().find(|other| {
-        !other.log && other.lane == lane && other.expires > now && lookup_key(&other.handle) == key
+        !other.log
+            && other.lane == lane
+            && other.expires > now
+            && other.lookup_key == record.lookup_key
     })
 }
 
@@ -90,7 +92,7 @@ fn verify_record(
     record: &Record,
     records: &[Record],
     now: u64,
-) {
+) -> TestResult {
     let live = record.lane == lane && record.expires > now;
     if record.log {
         let slice = |handle| IpcRequest::LogSlice {
@@ -103,8 +105,8 @@ fn verify_record(
             pattern: "event".into(),
             max_matches: 1,
         };
-        let read = call(sessions, lane, slice(record.handle.clone()), now);
-        let hits = call(sessions, lane, grep(record.handle.clone()), now);
+        let read = call(sessions, lane, slice(record.handle.clone()), now)?;
+        let hits = call(sessions, lane, grep(record.handle.clone()), now)?;
         if live {
             assert_eq!(
                 read,
@@ -125,12 +127,12 @@ fn verify_record(
         } else {
             assert!(matches!(read, IpcResponse::Error { .. }));
             assert!(matches!(hits, IpcResponse::Error { .. }));
-            assert_eq!(read, call(sessions, lane, slice("missing".into()), now));
-            assert_eq!(hits, call(sessions, lane, grep("missing".into()), now));
+            assert_eq!(read, call(sessions, lane, slice("missing".into()), now)?);
+            assert_eq!(hits, call(sessions, lane, grep("missing".into()), now)?);
         }
     } else {
         let resolve = |handle| IpcRequest::ResolveCleanHandle { handle };
-        let result = call(sessions, lane, resolve(record.handle.clone()), now);
+        let result = call(sessions, lane, resolve(record.handle.clone()), now)?;
         let active = active_clean_record(lane, record, records, now);
         if let Some(expected) = active {
             assert_eq!(
@@ -148,10 +150,11 @@ fn verify_record(
                     lane,
                     resolve("{{ref:sha_ffffffffff}}".into()),
                     now
-                )
+                )?
             );
         }
     }
+    Ok(())
 }
 
 proptest! {
@@ -166,18 +169,18 @@ proptest! {
         for (lane, expiry) in secret_expiry.iter_mut().enumerate() {
             *expiry = now + 10;
             let secret = format!("sk-proj-SecretFixture1234567890ABCD{lane}");
-            let redacted = call(&mut sessions, lane, IpcRequest::Redact {text: secret}, now);
+            let redacted = call(&mut sessions, lane, IpcRequest::Redact {text: secret}, now)?;
             assert!(matches!(redacted, IpcResponse::Text {text} if text.starts_with("{{ref:sec_")));
             for log in [false, true] {
-                records.push(issue(&mut sessions, lane, records.len(), now, log));
+                records.push(issue(&mut sessions, lane, records.len(), now, log)?);
             }
         }
         for (lane, op, step) in actions {
             match op {
-                0 | 1 => records.push(issue(&mut sessions, lane, records.len(), now, op == 1)),
+                0 | 1 => records.push(issue(&mut sessions, lane, records.len(), now, op == 1)?),
                 2 => {
                     secret_expiry[lane] = now;
-                    let result = call(&mut sessions, lane, IpcRequest::Burn, now);
+                    let result = call(&mut sessions, lane, IpcRequest::Burn, now)?;
                     assert!(matches!(result, IpcResponse::Burned {..}));
                     for record in &mut records {
                         if record.lane == lane { record.expires = now; }
@@ -187,68 +190,68 @@ proptest! {
                 _ => (),
             }
             for (reader, expiry) in secret_expiry.iter().enumerate() {
-                let stats = call(&mut sessions, reader, IpcRequest::Stats, now);
+                let stats = call(&mut sessions, reader, IpcRequest::Stats, now)?;
                 assert!(matches!(stats, IpcResponse::Stats {tainted_entries,..} if tainted_entries == usize::from(*expiry > now)));
-                for record in &records { verify_record(&mut sessions, reader, record, &records, now); }
+                for record in &records { verify_record(&mut sessions, reader, record, &records, now)?; }
             }
         }
     }
 }
 
 #[test]
-fn siblings_share_vault_capacity_and_expiry_releases_it() {
+fn siblings_share_vault_capacity_and_expiry_releases_it() -> TestResult {
     let config = VaultConfig {
         max_entries: 1,
         ttl_ms: 10,
         ..VaultConfig::default()
     };
-    let mut sessions =
-        Sessions::new(config, ScanPolicy::default(), AntiSpinConfig::default()).expect("sessions");
-    let first = issue(&mut sessions, 1, 1, 1, false);
+    let mut sessions = Sessions::new(config, ScanPolicy::default(), AntiSpinConfig::default())?;
+    let first = issue(&mut sessions, 1, 1, 1, false)?;
     let req = IpcRequest::Redact {
         text: format!("{:064x}", 2),
     };
     assert!(matches!(
-        call(&mut sessions, 2, req.clone(), 2),
+        call(&mut sessions, 2, req.clone(), 2)?,
         IpcResponse::Error { .. }
     ));
-    verify_record(&mut sessions, 1, &first, std::slice::from_ref(&first), 10);
+    verify_record(&mut sessions, 1, &first, std::slice::from_ref(&first), 10)?;
     assert!(matches!(
-        call(&mut sessions, 2, req, 11),
+        call(&mut sessions, 2, req, 11)?,
         IpcResponse::Text { .. }
     ));
+    Ok(())
 }
 
 #[test]
-fn log_entry_budget_is_shared_and_burn_releases_only_its_share() {
+fn log_entry_budget_is_shared_and_burn_releases_only_its_share() -> TestResult {
     let mut sessions = Sessions::new(
         VaultConfig::default(),
         ScanPolicy::default(),
         AntiSpinConfig::default(),
-    )
-    .expect("sessions");
+    )?;
     let max = LogStoreConfig::default().max_entries;
-    let first = issue(&mut sessions, 1, 0, 1, true);
+    let first = issue(&mut sessions, 1, 0, 1, true)?;
     for seq in 1..max {
-        issue(&mut sessions, 2, seq, 1, true);
+        issue(&mut sessions, 2, seq, 1, true)?;
     }
     let ingest = IpcRequest::LogIngest {
         raw: "another".into(),
     };
     assert!(matches!(
-        call(&mut sessions, 0, ingest.clone(), 2),
+        call(&mut sessions, 0, ingest.clone(), 2)?,
         IpcResponse::Error { .. }
     ));
-    call(&mut sessions, 2, IpcRequest::Burn, 2);
+    call(&mut sessions, 2, IpcRequest::Burn, 2)?;
     assert!(matches!(
-        call(&mut sessions, 0, ingest, 2),
+        call(&mut sessions, 0, ingest, 2)?,
         IpcResponse::LogDigest { .. }
     ));
-    verify_record(&mut sessions, 1, &first, std::slice::from_ref(&first), 2);
+    verify_record(&mut sessions, 1, &first, std::slice::from_ref(&first), 2)?;
+    Ok(())
 }
 
 #[test]
-fn daemon_errors_carry_fixed_codes_for_log_capacity_malformed_json_and_size_limit() {
+fn daemon_errors_carry_fixed_codes_for_log_capacity_malformed_json_and_size_limit() -> TestResult {
     let mut sessions = Sessions::with_limits(
         VaultConfig::default(),
         LogStoreConfig {
@@ -258,9 +261,8 @@ fn daemon_errors_carry_fixed_codes_for_log_capacity_malformed_json_and_size_limi
         },
         ScanPolicy::default(),
         AntiSpinConfig::default(),
-    )
-    .expect("sessions");
-    let _ = issue(&mut sessions, 1, 0, 1, true);
+    )?;
+    let _ = issue(&mut sessions, 1, 0, 1, true)?;
     let cap_err = call(
         &mut sessions,
         2,
@@ -272,7 +274,7 @@ fn daemon_errors_carry_fixed_codes_for_log_capacity_malformed_json_and_size_limi
             spin: None,
         },
         2,
-    );
+    )?;
     assert!(matches!(
         cap_err,
         IpcResponse::Error {
@@ -291,7 +293,7 @@ fn daemon_errors_carry_fixed_codes_for_log_capacity_malformed_json_and_size_limi
             spin: None,
         },
         2,
-    );
+    )?;
     assert!(matches!(
         json_err,
         IpcResponse::Error {
@@ -307,7 +309,7 @@ fn daemon_errors_carry_fixed_codes_for_log_capacity_malformed_json_and_size_limi
             chunk: "x".repeat(capture::MAX_CAPTURE_CHUNK_BYTES + 1),
         },
         2,
-    );
+    )?;
     assert!(matches!(
         size_err,
         IpcResponse::Error {
@@ -315,18 +317,17 @@ fn daemon_errors_carry_fixed_codes_for_log_capacity_malformed_json_and_size_limi
             ..
         }
     ));
+    Ok(())
 }
 
 #[test]
-fn active_clean_record_never_confuses_cross_lane_matching_lookup_key() {
-    let shared = RefHandle::build(broxy_vault::RefKind::Sha256, "1234", b"x")
-        .expect("fixture")
-        .as_str()
-        .to_owned();
+fn active_clean_record_never_confuses_cross_lane_matching_lookup_key() -> TestResult {
+    let shared = RefHandle::build(broxy_vault::RefKind::Sha256, "1234", b"x")?;
     let rec = |lane, value: &str, expires| Record {
         lane,
         value: value.into(),
-        handle: shared.clone(),
+        handle: shared.as_str().to_owned(),
+        lookup_key: shared.lookup_key(),
         expires,
         log: false,
     };
@@ -343,4 +344,5 @@ fn active_clean_record_never_confuses_cross_lane_matching_lookup_key() {
         active_clean_record(1, &records[0], &records, 10).map(|r| r.value.as_str()),
         Some("lane1-new")
     );
+    Ok(())
 }

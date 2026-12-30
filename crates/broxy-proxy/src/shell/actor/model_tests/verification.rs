@@ -1,5 +1,12 @@
 use super::*;
 
+pub(super) fn private(value: &dyn std::fmt::Debug) {
+    let printed = format!("{value:?} {value:#?}");
+    for marker in [MARKER, "sess_a", "sess_b"] {
+        assert!(!printed.contains(marker), "payload or token in Debug");
+    }
+}
+
 // The retained row can be intact even when the command has more output.
 #[derive(Clone, Copy)]
 pub(super) enum LogExtent {
@@ -9,12 +16,12 @@ pub(super) enum LogExtent {
 }
 
 impl History {
-    pub(super) fn verify(&mut self) {
+    pub(super) fn verify(&mut self) -> TestResult {
         let mut totals = [0; 4];
         for lane in 0..3 {
-            let scope = scope(lane);
+            let scope = scope(lane)?;
             private(&scope);
-            let stats = self.call(lane, IpcRequest::Stats);
+            let stats = self.call(lane, IpcRequest::Stats)?;
             let owner = &self.lanes[lane];
             let tainted = owner
                 .values
@@ -35,13 +42,14 @@ impl History {
             totals[1] += actual.vault.retained_bytes();
             totals[2] += actual.logs.len();
             totals[3] += actual.logs.total_bytes();
-            self.verify_reads(lane);
+            self.verify_reads(lane)?;
         }
         assert!(totals[0] <= VAULT_ENTRIES && totals[1] <= BYTES);
         assert!(totals[2] <= LOG_ENTRIES && totals[3] <= BYTES);
+        Ok(())
     }
 
-    fn verify_reads(&mut self, lane: usize) {
+    fn verify_reads(&mut self, lane: usize) -> TestResult {
         let resolve = |h: &str| IpcRequest::ResolveCleanHandle { handle: h.into() };
         let slice = |h: &str| IpcRequest::LogSlice {
             handle: h.into(),
@@ -54,9 +62,9 @@ impl History {
             max_matches: 1,
         };
         let missing = [
-            self.call(lane, resolve(MISSING)),
-            self.call(lane, slice(MISSING)),
-            self.call(lane, grep(MISSING)),
+            self.call(lane, resolve(MISSING))?,
+            self.call(lane, slice(MISSING))?,
+            self.call(lane, grep(MISSING))?,
         ];
         assert!(
             missing
@@ -88,11 +96,11 @@ impl History {
                         .then(|| "capture incomplete: searched retained lines only".to_owned()),
                 });
                 assert_eq!(
-                    self.call(lane, slice(&h)),
+                    self.call(lane, slice(&h))?,
                     expected_slice.unwrap_or_else(|| missing[1].clone())
                 );
                 let disclosed = expected_grep.unwrap_or_else(|| missing[2].clone());
-                let legacy = self.call(lane, grep(&h));
+                let legacy = self.call(lane, grep(&h))?;
                 if incomplete {
                     assert_eq!(
                         legacy,
@@ -109,7 +117,7 @@ impl History {
                     pattern: "event".into(),
                     max_matches: 1,
                 };
-                assert_eq!(self.call(lane, request), disclosed);
+                assert_eq!(self.call(lane, request)?, disclosed);
             } else {
                 let expected = owner
                     .and_then(|map| {
@@ -119,10 +127,11 @@ impl History {
                     })
                     .map(|(raw, _)| IpcResponse::Text { text: raw.clone() });
                 assert_eq!(
-                    self.call(lane, resolve(&h)),
+                    self.call(lane, resolve(&h))?,
                     expected.unwrap_or_else(|| missing[0].clone())
                 );
             }
         }
+        Ok(())
     }
 }

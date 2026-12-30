@@ -34,12 +34,21 @@ impl fmt::Debug for DaemonCapabilities {
 }
 
 impl DaemonCapabilities {
+    const SESSION_RISK: &'static str = "session_risk.v1";
     const LOG_VIEW: &'static str = "log_view.v1";
     const LOG_GREP_NOTICE: &'static str = "log_grep_notice.v1";
     const FAILURE_REASON: &'static str = "failure_reason.v1";
     const CAPTURE_WINDOW: &'static str = "capture_window.v1";
     /// Bump when the scanner or log policy changes. Also separates automatic sessions.
     pub const REPORT_POLICY: &'static str = "identity.v6";
+
+    /// Explicit admission requires a daemon that isolates scoped risk state.
+    #[must_use]
+    pub fn supports_session_risk(&self) -> bool {
+        self.protocol_version == 2
+            && self.session_isolation
+            && self.capabilities.iter().any(|c| c == Self::SESSION_RISK)
+    }
 
     /// Required before launching a command whose presentation needs the new report format.
     #[must_use]
@@ -87,6 +96,7 @@ impl DaemonCapabilities {
                 "present.v1",
                 "diagnose.v2",
                 "vault_check.v1",
+                Self::SESSION_RISK,
                 Self::REPORT_POLICY,
                 Self::LOG_VIEW,
                 Self::LOG_GREP_NOTICE,

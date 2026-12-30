@@ -7,6 +7,7 @@ use broxy_vault::{SessionScope, SinkId, Zeroizing};
 
 use crate::domain::error::ProxyError;
 use crate::domain::ipc::{ContourRpcOp, ContourRpcReply, ContourToken};
+use crate::domain::session_risk::{Verdict, turns::Turn};
 use crate::shell::ru_guard::RuGuardClient;
 use crate::shell::ru_guard::residual::CloudFormat;
 
@@ -81,20 +82,63 @@ impl SessionClient {
     }
 }
 
+impl super::Sessions {
+    pub(super) fn has_protected_binding(&self, scope: &SessionScope) -> bool {
+        self.attached_ru
+            .iter()
+            .any(|b| &b.scope == scope && b.guard.protects_session())
+    }
+}
+
+fn contour_turns(op: &ContourRpcOp) -> Result<Option<Vec<Turn>>, ProxyError> {
+    match op {
+        ContourRpcOp::RedactText { body } => {
+            let mut turn = Turn::new("user");
+            turn.append(body);
+            Ok(Some(vec![turn]))
+        }
+        ContourRpcOp::RedactJson { body } => {
+            crate::shell::ru_guard::json_turns(body.as_bytes()).map(Some)
+        }
+        ContourRpcOp::AuditJson | ContourRpcOp::RehydrateForSink { .. } => Ok(None),
+    }
+}
+
 pub(super) fn execute_contour_rpc(
-    attached: &[AttachedRuGuard],
-    scope: &SessionScope,
+    sessions: &mut super::Sessions,
+    scope: SessionScope,
     token: &ContourToken,
     op: ContourRpcOp,
+    now: u64,
 ) -> ContourRpcReply {
-    let Some(bound) = attached
-        .iter()
-        .find(|b| &b.scope == scope && b.token.ct_eq(token))
-    else {
-        return ContourRpcReply::Error {
-            message: "invalid contour bearer token".into(),
-        };
+    let reject = |reason: &str| ContourRpcReply::Error {
+        message: reason.into(),
     };
+    // The actor processes one command at a time. Observing risk does not change guard bindings.
+    let Some(index) = sessions
+        .attached_ru
+        .iter()
+        .position(|b| b.scope == scope && b.token.ct_eq(token) && b.guard.is_live())
+    else {
+        return reject("invalid contour bearer token");
+    };
+    let Ok(turns) = contour_turns(&op) else {
+        return reject("invalid contour JSON");
+    };
+    if let Some(turns) = turns {
+        match sessions.observe_scope(scope, now, turns) {
+            Ok(Verdict::Normal) => {}
+            Ok(Verdict::Escalate | Verdict::Saturated) => return reject("[BLOCKED_SESSION_RISK]"),
+            Err(_) => return reject("session risk unavailable"),
+        }
+    }
+    let Some(bound) = sessions.attached_ru.get(index) else {
+        return reject("contour binding unavailable");
+    };
+    execute(bound, op)
+}
+
+fn execute(bound: &AttachedRuGuard, op: ContourRpcOp) -> ContourRpcReply {
     let result: Result<String, ProxyError> = match op {
         ContourRpcOp::RedactJson { body } => bound
             .guard
