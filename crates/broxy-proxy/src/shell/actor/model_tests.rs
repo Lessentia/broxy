@@ -1,12 +1,12 @@
 //! Reference model: three independent maps of plaintext values and ordered logs.
 //! Handles are opaque outputs. Admission, expiry, FIFO, burn, and read results are
 //! predicted from the model alone; the implementation never supplies expected state.
-use super::tests::scope;
+use super::tests::{TestResult, scope};
 use super::*;
 use proptest::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 mod verification;
-use verification::LogExtent;
+use verification::{LogExtent, private};
 
 const TTL: u64 = 10;
 const BYTES: usize = 192;
@@ -14,13 +14,6 @@ const VAULT_ENTRIES: usize = 4;
 const LOG_ENTRIES: usize = 4;
 const MISSING: &str = "{{ref:sha_0123456789}}";
 const MARKER: &str = "FixtureCanary";
-
-fn private(value: &dyn std::fmt::Debug) {
-    let printed = format!("{value:?} {value:#?}");
-    for marker in [MARKER, "sess_a", "sess_b"] {
-        assert!(!printed.contains(marker), "payload or token in Debug");
-    }
-}
 
 #[derive(Default)]
 struct Namespace {
@@ -89,28 +82,28 @@ impl History {
         })
     }
 
-    fn call(&mut self, lane: usize, req: IpcRequest) -> IpcResponse {
+    fn call(&mut self, lane: usize, req: IpcRequest) -> TestResult<IpcResponse> {
         private(&req);
-        let result = super::tests::call(&mut self.actor, lane, req, self.now);
+        let result = super::tests::call(&mut self.actor, lane, req, self.now)?;
         private(&result);
-        result
+        Ok(result)
     }
 
     fn run<T: Send + 'static>(
         &mut self,
         lane: usize,
         op: impl FnOnce(&mut ActorState, u64) -> T + Send + 'static,
-    ) -> T {
+    ) -> TestResult<T> {
         let (reply, rx) = mpsc::sync_channel(1);
-        let cmd = ActorCommand::run(reply, move |state, now| {
-            op(state.expect("three admitted scopes"), now)
-        });
+        let cmd = ActorCommand::run(reply, move |state, now| state.map(|s| op(s, now)));
         self.actor.sweep(self.now);
-        assert!(self.actor.dispatch(scope(lane), cmd, self.now));
-        rx.recv().expect("actor reply")
+        assert!(self.actor.dispatch(scope(lane)?, cmd, self.now));
+        rx.recv()
+            .map_err(|_| ProxyError::ActorClosed)?
+            .map_err(ProxyError::from)
     }
 
-    fn issue(&mut self, lane: usize, kind: RefKind, slot: u8) {
+    fn issue(&mut self, lane: usize, kind: RefKind, slot: u8) -> TestResult {
         let raw = if kind == RefKind::Secret {
             format!("sk-proj-{MARKER}1234567890AbCd{slot}")
         } else {
@@ -126,11 +119,11 @@ impl History {
             && (prior.is_some() || (entries < VAULT_ENTRIES && bytes + raw.len() <= BYTES));
         let result = if kind == RefKind::Sha256 && slot.is_multiple_of(2) {
             let value = raw.clone();
-            self.run(lane, move |s, now| s.vault.put(kind, value.as_bytes(), now))
+            self.run(lane, move |s, now| s.vault.put(kind, value.as_bytes(), now))?
                 .map(|h| h.as_str().to_owned())
                 .ok()
         } else {
-            match self.call(lane, IpcRequest::Redact { text: raw.clone() }) {
+            match self.call(lane, IpcRequest::Redact { text: raw.clone() })? {
                 IpcResponse::Text { text } => Some(text),
                 IpcResponse::Error { .. } => None,
                 other => panic!("unexpected redact reply: {other:?}"),
@@ -138,10 +131,7 @@ impl History {
         };
         assert_eq!(result.is_some(), admitted);
         if let Some(handle) = result {
-            assert_eq!(
-                RefHandle::parse(&handle).expect("issued handle").kind(),
-                kind
-            );
+            assert_eq!(RefHandle::parse(&handle)?.kind(), kind);
             if let Some(previous) = prior {
                 assert_eq!(handle, previous, "repeat must deduplicate");
             }
@@ -150,9 +140,15 @@ impl History {
                 .values
                 .insert(raw, (handle, self.now + TTL, kind));
         }
+        Ok(())
     }
 
-    fn ingest(&mut self, lane: usize, size: u8, command: Option<(IpcTermination, bool)>) {
+    fn ingest(
+        &mut self,
+        lane: usize,
+        size: u8,
+        command: Option<(IpcTermination, bool)>,
+    ) -> TestResult {
         let raw = format!("event {MARKER} {}", ".".repeat(usize::from(size) * 28));
         let others: Vec<_> = self
             .lanes
@@ -175,7 +171,7 @@ impl History {
                 truncated,
             };
             private(&input);
-            let response = self.run(lane, move |s, now| s.ingest_command(&input, now));
+            let response = self.run(lane, move |s, now| s.ingest_command(&input, now))?;
             private(&response);
             response
                 .map(|r| {
@@ -200,7 +196,7 @@ impl History {
                 })
                 .ok()
         } else {
-            match self.call(lane, IpcRequest::LogIngest { raw: raw.clone() }) {
+            match self.call(lane, IpcRequest::LogIngest { raw: raw.clone() })? {
                 IpcResponse::LogDigest {
                     handle,
                     total_lines: 1,
@@ -215,7 +211,7 @@ impl History {
             let kept = raw[..raw.len().min(BYTES)].to_owned(); // ASCII fixtures
             let owner = &mut self.lanes[lane];
             while owner.logs.len() >= LOG_ENTRIES || owner.log_bytes() + kept.len() > BYTES {
-                owner.logs.pop_front().expect("oldest retained log");
+                assert!(owner.logs.pop_front().is_some(), "oldest retained log");
             }
             self.handles.insert((lane, true, handle.clone()));
             let extent = match (raw.len() > BYTES, command.is_some_and(|(_, cut)| cut)) {
@@ -225,9 +221,10 @@ impl History {
             };
             owner.logs.push_back((handle, kept, self.now + TTL, extent));
         }
+        Ok(())
     }
 
-    fn burn(&mut self, lane: usize, fail: bool) {
+    fn burn(&mut self, lane: usize, fail: bool) -> TestResult {
         let result = if fail {
             self.run(lane, |s, _| {
                 s.burn_with(|vault| {
@@ -237,9 +234,9 @@ impl History {
                         ))
                     })
                 })
-            })
+            })?
         } else {
-            self.call(lane, IpcRequest::Burn)
+            self.call(lane, IpcRequest::Burn)?
         };
         let owner = &mut self.lanes[lane];
         if fail {
@@ -259,16 +256,17 @@ impl History {
         owner.burned += owner.values.len();
         owner.values.clear();
         owner.logs.clear();
+        Ok(())
     }
 
-    fn step(&mut self, lane: usize, action: Step) {
+    fn step(&mut self, lane: usize, action: Step) -> TestResult {
         match action {
-            Step::Clean(slot) => self.issue(lane, RefKind::Sha256, slot),
-            Step::Secret(slot) => self.issue(lane, RefKind::Secret, slot),
-            Step::Log(n) => self.ingest(lane, n, None),
-            Step::Command(n, term, cut) => self.ingest(lane, n, Some((term, cut))),
-            Step::Burn => self.burn(lane, false),
-            Step::FailReseed => self.burn(lane, true),
+            Step::Clean(slot) => self.issue(lane, RefKind::Sha256, slot)?,
+            Step::Secret(slot) => self.issue(lane, RefKind::Secret, slot)?,
+            Step::Log(n) => self.ingest(lane, n, None)?,
+            Step::Command(n, term, cut) => self.ingest(lane, n, Some((term, cut)))?,
+            Step::Burn => self.burn(lane, false)?,
+            Step::FailReseed => self.burn(lane, true)?,
             Step::Advance(delta) => {
                 self.now += delta;
                 for (index, owner) in self.lanes.iter_mut().enumerate() {
@@ -282,7 +280,7 @@ impl History {
                 self.actor.sweep(self.now);
             }
         }
-        self.verify();
+        self.verify()
     }
 }
 
@@ -316,7 +314,7 @@ proptest! {
             (2, Step::Command(1, IpcTermination::Signal(15), true)), (0, Step::Log(0)),
             (1, Step::FailReseed), (1, Step::Log(0)), (1, Step::Secret(0)), (1, Step::Burn),
         ];
-        for (lane, step) in prefix.into_iter().chain(actions) { h.step(lane, step); }
+        for (lane, step) in prefix.into_iter().chain(actions) { h.step(lane, step)?; }
     }
 }
 

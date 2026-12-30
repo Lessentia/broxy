@@ -199,7 +199,7 @@ impl Sessions {
                 true
             }
             ActorCommand::ContourRpc { token, op, reply } => {
-                let resp = ru_bridge::execute_contour_rpc(&self.attached_ru, &scope, &token, op);
+                let resp = ru_bridge::execute_contour_rpc(self, scope, &token, op, now);
                 let _sent = reply.send(resp);
                 true
             }
@@ -222,6 +222,9 @@ impl Sessions {
         request: IpcRequest,
         now: u64,
     ) -> IpcResponse {
+        if let IpcRequest::AdmitTurn { text } = request {
+            return self.admit_turn(scope, now, text);
+        }
         let (response, next_deadline) = match self.access(scope, now) {
             Ok(state) => {
                 let log_seq_before = state.log_seq;

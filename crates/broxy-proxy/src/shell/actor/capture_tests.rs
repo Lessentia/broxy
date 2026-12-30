@@ -1,17 +1,16 @@
 //! Controlled-time daemon tests for capture keepalive/eviction/slot reuse and disclosed log grep.
 
-use super::tests::call;
+use super::tests::{TestResult, call};
 use super::*;
 use crate::CaptureFinish;
 
 #[test]
-fn capture_keepalive_extends_ttl_with_controlled_clock_and_evicts_abandoned() {
+fn capture_keepalive_extends_ttl_with_controlled_clock_and_evicts_abandoned() -> TestResult {
     let mut sessions = Sessions::new(
         VaultConfig::default(),
         ScanPolicy::default(),
         AntiSpinConfig::default(),
-    )
-    .expect("sessions");
+    )?;
 
     let IpcResponse::CaptureOpened { capture_id } = call(
         &mut sessions,
@@ -21,7 +20,8 @@ fn capture_keepalive_extends_ttl_with_controlled_clock_and_evicts_abandoned() {
             chunk: "src/lib.rs:42:13: error[E0308]: mismatched types\n".into(),
         },
         1_000,
-    ) else {
+    )?
+    else {
         panic!("expected CaptureOpened");
     };
 
@@ -35,7 +35,7 @@ fn capture_keepalive_extends_ttl_with_controlled_clock_and_evicts_abandoned() {
                 chunk: String::new(),
             },
             41_000,
-        ),
+        )?,
         IpcResponse::Ok
     );
     sessions.sweep(75_000);
@@ -48,7 +48,7 @@ fn capture_keepalive_extends_ttl_with_controlled_clock_and_evicts_abandoned() {
                 chunk: "tail line\n".into(),
             },
             80_000,
-        ),
+        )?,
         IpcResponse::Ok
     );
     assert_eq!(
@@ -60,7 +60,7 @@ fn capture_keepalive_extends_ttl_with_controlled_clock_and_evicts_abandoned() {
                 chunk: String::new(),
             },
             120_000,
-        ),
+        )?,
         IpcResponse::Ok
     );
     sessions.sweep(155_000);
@@ -79,7 +79,7 @@ fn capture_keepalive_extends_ttl_with_controlled_clock_and_evicts_abandoned() {
             store_log: false,
         }),
         160_000,
-    )
+    )?
     else {
         panic!("expected Presented after keepalive");
     };
@@ -95,7 +95,8 @@ fn capture_keepalive_extends_ttl_with_controlled_clock_and_evicts_abandoned() {
             chunk: "stale\n".into(),
         },
         200_000,
-    ) else {
+    )?
+    else {
         panic!("expected CaptureOpened");
     };
     sessions.sweep(260_000);
@@ -111,7 +112,7 @@ fn capture_keepalive_extends_ttl_with_controlled_clock_and_evicts_abandoned() {
                 store_log: false,
             }),
             260_001,
-        ),
+        )?,
         IpcResponse::Error {
             code: Some(IpcErrorCode::NotFound),
             ..
@@ -129,7 +130,8 @@ fn capture_keepalive_extends_ttl_with_controlled_clock_and_evicts_abandoned() {
                 chunk: "row\n".into(),
             },
             300_000,
-        ) else {
+        )?
+        else {
             panic!("expected CaptureOpened");
         };
         ids.push(capture_id);
@@ -143,7 +145,7 @@ fn capture_keepalive_extends_ttl_with_controlled_clock_and_evicts_abandoned() {
                 chunk: "overflow\n".into(),
             },
             300_001,
-        ),
+        )?,
         IpcResponse::Error {
             code: Some(IpcErrorCode::LogCapacity),
             ..
@@ -156,7 +158,7 @@ fn capture_keepalive_extends_ttl_with_controlled_clock_and_evicts_abandoned() {
                 1,
                 IpcRequest::CaptureAbort { capture_id: id },
                 300_002
-            ),
+            )?,
             IpcResponse::Ok
         );
     }
@@ -170,20 +172,21 @@ fn capture_keepalive_extends_ttl_with_controlled_clock_and_evicts_abandoned() {
                     chunk: "reused\n".into(),
                 },
                 300_003,
-            ),
+            )?,
             IpcResponse::CaptureOpened { .. }
         ));
     }
+    Ok(())
 }
 
 #[test]
-fn legacy_log_grep_refuses_partial_logs_while_complete_logs_and_disclosed_grep_work() {
+fn legacy_log_grep_refuses_partial_logs_while_complete_logs_and_disclosed_grep_work() -> TestResult
+{
     let mut sessions = Sessions::new(
         VaultConfig::default(),
         ScanPolicy::default(),
         AntiSpinConfig::default(),
-    )
-    .expect("sessions");
+    )?;
 
     let IpcResponse::LogDigest {
         handle: complete_handle,
@@ -195,7 +198,7 @@ fn legacy_log_grep_refuses_partial_logs_while_complete_logs_and_disclosed_grep_w
             raw: "event 0\n".into(),
         },
         1,
-    )
+    )?
     else {
         panic!("expected LogDigest");
     };
@@ -209,7 +212,7 @@ fn legacy_log_grep_refuses_partial_logs_while_complete_logs_and_disclosed_grep_w
                 max_matches: 5,
             },
             2,
-        ),
+        )?,
         IpcResponse::GrepHits { ref hits, notice: None } if hits.len() == 1
     ));
 
@@ -231,13 +234,17 @@ fn legacy_log_grep_refuses_partial_logs_while_complete_logs_and_disclosed_grep_w
             store_log: true,
         }),
         3,
-    )
+    )?
     else {
         panic!("expected Presented");
     };
     assert_eq!(omitted_lines, 1);
-    let doc: serde_json::Value = serde_json::from_str(&text).expect("triage json");
-    let handle = doc["log_ref"].as_str().expect("log_ref").to_owned();
+    let doc: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| ProxyError::IpcProtocol(e.to_string()))?;
+    let handle = doc["log_ref"]
+        .as_str()
+        .ok_or_else(|| ProxyError::IpcProtocol("missing log_ref".into()))?
+        .to_owned();
 
     // Old LogGrep op MUST refuse partial logs (both hit and 0-hit queries).
     for pat in ["E0308", "NO_MATCH_AT_ALL"] {
@@ -251,7 +258,7 @@ fn legacy_log_grep_refuses_partial_logs_while_complete_logs_and_disclosed_grep_w
                     max_matches: 5,
                 },
                 4,
-            ),
+            )?,
             IpcResponse::Error {
                 code: Some(IpcErrorCode::InvalidRequest),
                 ..
@@ -269,7 +276,8 @@ fn legacy_log_grep_refuses_partial_logs_while_complete_logs_and_disclosed_grep_w
             max_matches: 5,
         },
         5,
-    ) else {
+    )?
+    else {
         panic!("expected GrepHits");
     };
     assert_eq!(hits.len(), 1);
@@ -284,9 +292,11 @@ fn legacy_log_grep_refuses_partial_logs_while_complete_logs_and_disclosed_grep_w
             max_matches: 5,
         },
         6,
-    ) else {
+    )?
+    else {
         panic!("expected GrepHits");
     };
     assert!(hits.is_empty());
     assert!(notice.as_deref().is_some_and(|n| n.contains("omitted 1")));
+    Ok(())
 }

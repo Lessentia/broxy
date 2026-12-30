@@ -4,6 +4,10 @@
 mod contract;
 #[path = "session_risk/http.rs"]
 mod http;
+#[path = "session_risk/ipc.rs"]
+mod ipc;
+#[path = "session_risk/mitm.rs"]
+mod mitm;
 #[path = "session_risk/representations.rs"]
 mod representations;
 mod support;
