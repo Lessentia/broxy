@@ -17,7 +17,7 @@ broxy demo
 
 The demo uses synthetic traffic and temporary files. It exercises a local proxy, log summaries, a checksum mismatch and rollback. Installing the binary alone leaves your AI client's routing unchanged.
 
-For v0.3.0, the [product boundary](docs/PRODUCT-BOUNDARY.md) explains which workflows come with Core and which require separate services. The [changelog](CHANGELOG.md) tracks unreleased changes.
+For v0.3.0, the [product boundary](docs/PRODUCT-BOUNDARY.md) explains which workflows come with Core and which require separate services. The [changelog](CHANGELOG.md) summarizes changes across Waves 1–3.
 
 ## Choose what to protect
 
@@ -37,4 +37,4 @@ On a configured route, a private address can travel as a reference. If the model
 
 ## License
 
-Broxy 0.2.7 is source-available under the [Quiet Latch Source-Available Non-Commercial License (No Code Reuse)](LICENSE). You may read the source and build and run unmodified copies for non-commercial use. Code reuse and redistribution are prohibited. Commercial use requires a paid license.
+Broxy 0.3.0 is source-available under the [Quiet Latch Source-Available Non-Commercial License (No Code Reuse)](LICENSE). You may read the source and build and run unmodified copies for non-commercial use. Code reuse and redistribution are prohibited. Commercial use requires a paid license.

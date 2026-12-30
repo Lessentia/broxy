@@ -2,7 +2,7 @@
 
 Start with **Supported Core** for local commands and proxy traffic. Enable the enterprise profile only when you have configured its policy and local services. These tiers describe operational scope. The [license](../LICENSE) applies across all four.
 
-v0.3.0 is unreleased. The E8 and attachment requirements below describe the release target. Check the [changelog](../CHANGELOG.md) and your installed build before relying on them.
+Applies to workspace version `0.3.0`. Check the [changelog](../CHANGELOG.md) and your installed build before relying on opt-in capabilities.
 
 ## Supported Core
 

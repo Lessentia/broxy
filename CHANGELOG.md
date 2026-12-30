@@ -1,8 +1,8 @@
 # Changelog
 
-## v0.3.0 (unreleased)
+## v0.3.0
 
-The workspace version is still 0.2.7. See the [product boundary](docs/PRODUCT-BOUNDARY.md) for the scope of each feature.
+Workspace version `0.3.0` (git tag pending release sign-off). See the [product boundary](docs/PRODUCT-BOUNDARY.md) for the scope of each feature.
 
 ### Wave 1
 
@@ -23,8 +23,7 @@ The workspace version is still 0.2.7. See the [product boundary](docs/PRODUCT-BO
 ### Wave 3
 
 - Moved [five standalone R5/R6 scripts](tools/gate2_lab/archive/README.md) without changing their contents. Documented the four product tiers and retained shared lab dependencies.
-
-The following release targets await integration and verification on the combined build.
-
-- The visual service adds `serve-visual --ocr-profile dense-form` alongside `strict`. A cumulative `VisualBudget` covers all attachments in one request. The CLI reports `VisualReadiness` in `doctor` and leaves visual service provisioning separate from Core installation.
-- E8 extends session risk checks across transports through `session_risk.v1`, `AdmitTurn` and Contour RPC.
+- Visual service (`visual-lab serve-visual`) pins `--ocr-profile strict` (default) or `--ocr-profile dense-form` at startup while keeping `broxy.visual.v1` and output verification unchanged.
+- Proxy attachment handling enforces a cumulative `VisualBudget` per request (at most 16 attachments, 8 MiB decoded input, 12 MiB output, one shared monotonic deadline) with bounded nonblocking Unix-socket connect and fail-closed HTTP 415 handling.
+- E8 extends session risk checks across HTTP, MITM, scoped IPC (`session_risk.v1` / `AdmitTurn`) and Contour RPC through one shared session accumulator.
+- The CLI reports `VisualReadiness` in `broxy doctor`, clarifies the Core vs Enterprise boundary in `broxy install --dry-run`, and aligns workspace crate versions to `0.3.0`.

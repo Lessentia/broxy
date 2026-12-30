@@ -8,8 +8,7 @@ See the [changelog](../CHANGELOG.md) for results and the [product boundary](PROD
 |---|---|---|
 | 1 | Delivered | Mixed-JSON recovery, Armored Lock and upstream diagnostics, AST false-block fixes, LogZoom first responses and field lookup, Gate 1 document OCR. |
 | 2 | Delivered | Track 6B clinical provisions, query-directed controllers and bounded lookups, feedback locking and UTF-8 diagnostics, qualified code identifiers, [Wave 6C-v2 evidence and recipe](../tools/gate2_lab/wave6_ml/RESULTS-WAVE6C-V2.md). |
-| 3 | Delivered in documentation and lab tooling | Four product tiers, [five archived R5/R6 scripts](../tools/gate2_lab/archive/README.md) and updated agent instructions. |
-| 3 | Verify on the combined build | Dense-form OCR service mode, cumulative visual limits, E8 admission across proxy and Contour RPC, visual readiness in `doctor` and the Core install boundary. |
+| 3 | Delivered | Dense-form OCR service mode (`serve-visual --ocr-profile dense-form`), cumulative `VisualBudget`, cross-transport E8 (`session_risk.v1` / `AdmitTurn` + Contour RPC), `VisualReadiness` in `doctor`, Core install boundary, four product tiers, [five archived R5/R6 scripts](../tools/gate2_lab/archive/README.md), and `0.3.0` workspace version alignment. |
 
 The 180-second Colab Stage 2 experiment remains open. The CPU candidate failed promotion. Keep frozen R4 as the baseline.
 

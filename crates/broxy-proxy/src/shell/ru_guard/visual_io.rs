@@ -55,7 +55,7 @@ pub fn verify_visual_peer_credentials(stream: &UnixStream) -> Result<(), ProxyEr
     verify_owner_peer_credentials(stream, "visual")
 }
 
-/// Shared post-connect `SO_PEERCRED` peer UID verification (single `unsafe` site across sidecars).
+/// Shared post-connect `SO_PEERCRED` peer UID verification across sidecars.
 pub(super) fn verify_owner_peer_credentials(
     stream: &UnixStream,
     label: &str,
