@@ -1,4 +1,5 @@
 //! Validate the entire item before accepting even a partial token from either encoder.
+mod frame;
 mod lexicon;
 use super::super::{Anchor, Genre, Hit, Kind, Observation};
 
@@ -12,27 +13,36 @@ enum Provision {
 
 pub(in crate::domain::calibration) fn verified(text: &str, row: Observation, hits: &[Hit]) -> bool {
     if !matches!(row.ctx.genre, Genre::Medical | Genre::Public)
+        || row.ctx.explicit_anchor
+        || row.ctx.has_person_name
+        || row.ctx.has_multi_word_name
         || row.ctx.anchor == Anchor::Quasi
         || row.ctx.refs != 0
-        || row.ctx.has_multi_word_name
+        || row.ctx.evidence == 0
         || row.kinds[0] == row.kinds[1]
         || !row.kinds.contains(&Some(Kind::Patient))
-        || !row
-            .kinds
-            .iter()
-            .flatten()
-            .all(|k| hits.iter().any(|h| h.kind == *k))
         || !row.peaks.iter().all(|p| (0.0..=1.0).contains(p))
+        || crate::domain::adjudicate::has_ru_identity_document(text)
     {
         return false;
     }
     let Some(body) = numbered(text) else {
         return false;
     };
-    let Some(provision) = parse(body) else {
+    let Some(first) = hits.iter().find(|h| h.kind == Kind::Patient) else {
         return false;
     };
-    hits.iter().all(|hit| covered(body, provision, hit))
+    let isolated = hits.len() == 1
+        && row.ctx.anchor == Anchor::Absent
+        && row.ctx.genre == Genre::Medical
+        && punctuation(body.strip_suffix('.').unwrap_or(body))
+        && super::pathology(body)
+        && super::is_non_personal_patient_hit(first);
+    (isolated || parse(body, row.ctx.anchor).is_some())
+        && hits
+            .iter()
+            .filter(|h| h.kind == Kind::Patient)
+            .all(|h| covered(body, h))
 }
 
 fn numbered(text: &str) -> Option<&str> {
@@ -52,33 +62,68 @@ fn numbered(text: &str) -> Option<&str> {
     Some(body.trim_start_matches(' '))
 }
 
-fn parse(body: &str) -> Option<Provision> {
-    if body.len() > 2048 {
+fn parse(body: &str, anchor: Anchor) -> Option<Provision> {
+    if body.len() > 2048 || body.contains(|c: char| c.is_whitespace() && c != ' ') {
         return None;
     }
     let sentence = body.strip_suffix(['.', ';']).unwrap_or(body);
-    let expanded = sentence.replace(" т.е. ", " ");
+    // Expand only a complete abbreviation, including the spaced form. Other
+    // periods still delimit unverified sentences, dates or initials.
+    let mut tokens = sentence.split_ascii_whitespace().peekable();
+    let mut expanded = String::new();
+    while let Some(token) = tokens.next() {
+        if !expanded.is_empty() {
+            expanded.push(' ');
+        }
+        if token == "т.е." || (token == "т." && tokens.next_if_eq(&"е.").is_some()) {
+            expanded.push_str("то есть");
+        } else {
+            expanded.push_str(token);
+        }
+    }
     if !punctuation(&expanded) {
         return None;
     }
     let folded = expanded.to_lowercase().replace('ё', "е");
+    if !anchor_explained(&folded, anchor) {
+        return None;
+    }
+    let listing = folded.contains(';');
     let mut item = None;
     for clause in folded.split(';') {
         let words: Vec<_> = clause
             .split(|c: char| !c.is_alphanumeric())
             .filter(|w| !w.is_empty())
             .collect();
-        if words.len() < 4 && !folded.contains(';') {
+        if words.len() < 4 && !listing {
             return None;
         }
-        let section = clinical_clause(&words)?;
-        // A list may continue with another anatomical criterion, never a new topic.
-        if section != Provision::Injury && (folded.contains(';') || clause.contains(':')) {
+        let section = frame::classify(clause, &words)?;
+        if (section != Provision::Injury && (listing || clause.contains(':')))
+            || !valid_roles(&words, section)
+        {
             return None;
         }
         item = Some(section);
     }
     item
+}
+
+// Only these soft anchors can be explained by the grammar below. Any new
+// trigger requires an explicit interpretation before it can share this rule.
+fn anchor_explained(body: &str, anchor: Anchor) -> bool {
+    use lexicon::{adjective, noun};
+    let mut words = body.split(|c: char| !c.is_alphabetic());
+    match anchor {
+        Anchor::Absent => true,
+        Anchor::Quasi => false,
+        Anchor::Confidential => words.any(|w| adjective(w, "закрыт внутренн")),
+        Anchor::Individual => words.any(|w| {
+            matches!(w, "пациента" | "госпитализации" | "позвонков")
+                || noun(w, "позвонк позвоночник")
+                || adjective(w, "межпозвоночн")
+        }),
+    }
 }
 
 fn punctuation(body: &str) -> bool {
@@ -98,120 +143,8 @@ fn punctuation(body: &str) -> bool {
     depth == 0 && !quoted
 }
 
-fn injury(words: &[&str]) -> bool {
-    let has = |term| words.contains(&term);
-    let anatomic = lexicon::ANATOMY.split_ascii_whitespace().any(has);
-    match words {
-        ["открытый", "или", "закрытый", "перелом", ..] => anatomic,
-        ["закрытое" | "открытое", "повреждение", ..] => {
-            anatomic && has("разрывом")
-        }
-        ["повреждение", ..] => anatomic && has("открытое") && has("закрытое"),
-        ["перелом", ..] => {
-            anatomic
-                && (has("или")
-                    || has("либо")
-                    || has("нарушением")
-                    || has("сдавлением")
-                    || has("отломков"))
-        }
-        ["рана", ..] => anatomic && has("проникающая"),
-        ["ранение", ..] => anatomic && words.len() >= 3,
-        ["вывих", ..] => has("позвонка") || has("позвонков"),
-        ["травматический", "разрыв", ..] => has("диска") && has("сдавлением"),
-        ["ушиб", ..] => has("синдромом") && anatomic,
-        ["расстройство", ..] => has("кровообращения") && has("приводящее"),
-        ["эмболия", ..] => has("сосудов") && has("или"),
-        ["потеря", "речи", ..] => has("необратимая") && has("способности"),
-        ["потеря", ..] => anatomic && (has("приравнивается") || has("отделение")),
-        ["повреждения", ..] => has("оцениваются") && has("вред") && has("здоровью"),
-        _ => false,
-    }
-}
-
-fn definition(words: &[&str]) -> bool {
-    let has = |term| words.contains(&term);
-    match words {
-        [
-            "основное" | "сопутствующее",
-            "заболевание",
-            "заболевание",
-            ..,
-        ] => has("которое") && (has("вызывает") || has("приводит")),
-        ["суррогатное", "материнство", "представляет", "собой", ..] => {
-            has("вынашивание") && has("рождение") && has("ребенка")
-        }
-        ["моментом", "смерти", ..] => {
-            has("является") && has("момент") && (has("мозга") || has("биологической"))
-        }
-        ["серьезная" | "нежелательная", ..] => {
-            has("реакция") && has("организма") && (has("применением") || has("требующая"))
-        }
-        ["страховым", "случаем", ..] => {
-            has("является") && has("вследствие") && has("исследованиях")
-        }
-        _ => false,
-    }
-}
-
-fn procedure(words: &[&str]) -> bool {
-    let has = |term| words.contains(&term);
-    match words {
-        ["трансплантация" | "пересадка", ..] => {
-            has("органов")
-                && has("только")
-                && has("случае")
-                && (has("применена") || has("проведена"))
-        }
-        ["медицинская", "стерилизация", ..] => {
-            has("только") && has("проведена") && has("заявлению")
-        }
-        ["медицинское" | "профилактическое", "обследование", ..] => {
-            has("проводится") && has("при") && has("показаниях")
-        }
-        ["не", "ранее", ..] => {
-            has("момента")
-                && has("обращения")
-                && has("беременности")
-                && (has("дней") || has("суток"))
-        }
-        ["при", "выявлении", ..] => has("плода") && has("направляется") && has("центр"),
-        _ => false,
-    }
-}
-
-fn sanitary(words: &[&str]) -> bool {
-    let has = |term| words.contains(&term);
-    match words {
-        ["наибольшее", "эпидемиологическое", "значение", ..] => {
-            has("имеют") && has("инфекции")
-        }
-        ["противоэпидемические", "мероприятия", ..] => {
-            has("проводятся") && has("лиц") && has("контактировавших")
-        }
-        ["при", "выявлении", "очага", ..] => {
-            has("инфекции") && has("принимаются") && has("лица")
-        }
-        _ => false,
-    }
-}
-
-fn clinical_clause(words: &[&str]) -> Option<Provision> {
-    let provision = if injury(words) {
-        Provision::Injury
-    } else if definition(words) {
-        Provision::Definition
-    } else if procedure(words) {
-        Provision::Procedure
-    } else if sanitary(words) {
-        Provision::Sanitary
-    } else {
-        return None;
-    };
-    valid_roles(words, provision).then_some(provision)
-}
-
 fn valid_roles(words: &[&str], provision: Provision) -> bool {
+    use lexicon::{adjective, noun, trauma};
     let mut prev = None;
     for (index, &word) in words.iter().enumerate() {
         let next = words.get(index + 1).copied();
@@ -235,28 +168,24 @@ fn valid_roles(words: &[&str], provision: Provision) -> bool {
                         && words.get(index + 2) == Some(&"смерти"))
             }
             "госпитализации" => prev == Some("требующая"),
-            "закрытый" | "закрытое" | "закрытая" => {
-                matches!(next, Some("перелом" | "повреждение" | "рана"))
-            }
-            "внутреннего" | "внутренних" => {
-                matches!(next, Some("органа" | "органов"))
-            }
-            "позвонка" | "позвонков" => matches!(
-                prev,
-                Some(
-                    "шейного"
-                        | "грудного"
-                        | "поясничного"
-                        | "шейных"
-                        | "грудных"
-                        | "нескольких"
-                )
-            ),
+            "больной" | "больная" => false,
+            "для" => !matches!(prev, Some("только" | "не")),
             "у" => next == Some("плода"),
+            w if adjective(w, "закрыт") => {
+                next.is_some_and(trauma)
+                    || matches!(words.get(..index), Some([.., head, open, "или"])
+                    if trauma(head) && adjective(open, "открыт"))
+            }
+            w if adjective(w, "внутренн") => {
+                next.is_some_and(|n| noun(n, "орган") || n == "органов")
+            }
+            w if noun(w, "позвонк") || w == "позвонков" => {
+                prev.is_some_and(|p| adjective(p, "шейн грудн поясничн") || p == "нескольких")
+            }
             _ => true,
         };
         let duration = provision == Provision::Sanitary
-            && prev == Some("до")
+            && matches!(prev, Some("до" | "течение"))
             && matches!(next, Some("дня" | "дней" | "суток"))
             && !word.starts_with('0')
             && word.bytes().all(|b| b.is_ascii_digit())
@@ -269,7 +198,7 @@ fn valid_roles(words: &[&str], provision: Provision) -> bool {
     true
 }
 
-fn covered(body: &str, provision: Provision, hit: &Hit) -> bool {
+fn covered(body: &str, hit: &Hit) -> bool {
     let span = hit.substring.as_str();
     if span.trim() != span
         || !span
@@ -280,52 +209,17 @@ fn covered(body: &str, provision: Provision, hit: &Hit) -> bool {
     {
         return false;
     }
-    if hit.kind != Kind::Patient && !general_role(span, hit.kind, provision) {
-        return false;
-    }
     // Search from every character boundary, including overlapping occurrences.
     // The encoder can stop inside a word. Only its verified completion may follow.
+    let body = body.to_lowercase().replace('ё', "е");
+    let span = span.to_lowercase().replace('ё', "е");
     body.char_indices().all(|(pos, _)| {
         let (before, rest) = body.split_at(pos);
-        let Some(after) = rest.strip_prefix(span) else {
+        let Some(after) = rest.strip_prefix(&span) else {
             return true;
         };
         (!span.starts_with(char::is_alphabetic) || !before.ends_with(char::is_alphabetic))
             && (!after.starts_with(char::is_alphabetic)
-                || (hit.kind == Kind::Patient
-                    && span.chars().count() >= 6
-                    && span.ends_with(char::is_alphabetic)))
+                || (span.chars().count() >= 6 && span.ends_with(char::is_alphabetic)))
     })
-}
-
-fn general_role(span: &str, kind: Kind, provision: Provision) -> bool {
-    let role: Vec<_> = span
-        .split([',', ' ', '('])
-        .filter(|w| !w.is_empty())
-        .collect();
-    let threshold = |words: &[&str]| {
-        matches!(
-            words,
-            [
-                "имеющего",
-                "не",
-                "менее",
-                "двух" | "трех" | "четырех",
-                "детей"
-            ]
-        )
-    };
-    match kind {
-        Kind::Person if provision == Provision::Definition => matches!(
-            role.as_slice(),
-            ["суррогатной", "матерью", "женщиной"]
-                | ["потенциальными", "родителями"]
-                | ["одинокой", "женщиной"]
-        ),
-        Kind::Employee => provision == Provision::Procedure && threshold(&role),
-        Kind::Person if provision == Provision::Procedure => {
-            role.strip_prefix(&["гражданина"]).is_some_and(threshold)
-        }
-        Kind::Person | Kind::Address | Kind::Patient | Kind::CommercialSecret => false,
-    }
 }

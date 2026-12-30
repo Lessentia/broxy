@@ -262,9 +262,16 @@ pub fn decide_guarded_or_precision(
         && !row.ctx.has_person_name
         && row.ctx.evidence > 0
         && matches!(row.ctx.genre, Genre::Medical | Genre::Public | Genre::Code);
+    let numbered = text.trim_start().starts_with(char::is_numeric);
+    let mut item = None;
     let hits_non_personal = !concrete_address
+        && (!numbered || !patient::conflicting_hits(text, row, hits))
         && hits.iter().all(|h| {
             if h.kind == Kind::Patient {
+                if numbered {
+                    return *item
+                        .get_or_insert_with(|| patient::reference::verified(text, row, hits));
+                }
                 return row.ctx.anchor == Anchor::Absent
                     && !row.ctx.has_multi_word_name
                     && row.ctx.genre == Genre::Medical
@@ -300,18 +307,8 @@ pub fn decide_guarded_or_precision(
     {
         return Decision::Safe;
     }
-    // Numbered clinical items need a proof for the entire body. The isolated
-    // pathology rule cannot vouch for neighboring clauses or a second hit.
-    let clinical_item = text.trim_start().starts_with(char::is_numeric)
-        && (row.kinds.contains(&Some(Kind::Patient))
-            || hits.iter().any(|h| h.kind == Kind::Patient));
-    let verified = if clinical_item {
-        patient::reference::verified(text, row, hits)
-    } else {
-        hits_non_personal
-    };
     if public
-        && verified
+        && hits_non_personal
         && !code_text_person
         && (row.kinds.iter().any(Option::is_none) || row.kinds[0] != row.kinds[1])
     {
