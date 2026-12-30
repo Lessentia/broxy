@@ -192,7 +192,28 @@ pub(super) fn layout(spec: &InstallArgs, target: &Target) -> Outcome<Layout> {
         existing,
     )?)
 }
+
+fn describe_install(terminal: &mut dyn Terminal, level: Level) {
+    let (core, remove) = match level {
+        Level::User => ("Use the existing broxy core binary", "broxy uninstall"),
+        Level::Hardened => (
+            "Copy the broxy core binary to /usr/local/bin/broxy",
+            "broxy uninstall --hardened",
+        ),
+    };
+    terminal.out_line(format_args!(
+        "{core} and configure the proxy with broxy.toml.\n\
+         Git hooks are optional. Run broxy check --hook-snippet for manual setup.\n\
+         Gate 2 and the visual sidecar are opt-in. Broxy never installs or starts them. Launch them separately.\n\
+         Verify on the target host with broxy doctor.\n\
+         Remove with {remove}. For a staged installation, repeat the same --root argument."
+    ));
+}
+
 pub(super) fn describe(terminal: &mut dyn Terminal, plan: &Layout, op: Operation) {
+    if op == Operation::Install {
+        describe_install(terminal, plan.level);
+    }
     terminal.out_line(format_args!(
         "{COMPARISON}\n{op:?} {:?} | CA {} (root.pem + private 0600 key)\nReceipt {}/{}",
         plan.level,

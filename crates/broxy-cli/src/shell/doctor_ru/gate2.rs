@@ -8,6 +8,7 @@ use std::path::Path;
 use broxy_proxy::{ProxyError, probe_gate2_v1_socket, verify_gate2_socket_security};
 
 use super::egress::EgressRouteStatus;
+use super::visual::VisualReadiness;
 use crate::shell::Outcome;
 
 const GATE2_PROBE_TIMEOUT_MS: u64 = 1_500;
@@ -78,16 +79,29 @@ impl Gate2Readiness {
     }
 }
 
-/// Combined independent verdicts for `gate2_socket` and `egress_route`.
+/// Independent verdicts for both local sidecars and the upstream route.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RuDoctorVerdict {
     pub gate2: Gate2Readiness,
+    pub visual: VisualReadiness,
     pub egress: EgressRouteStatus,
 }
 
 impl RuDoctorVerdict {
-    /// Converts independent `gate2_socket` and `egress_route` verdicts into a fail-closed outcome.
+    /// Preserve the existing outcome text when no visual failure needs reporting.
     pub fn into_outcome(self) -> Outcome {
+        if !matches!(
+            self.visual,
+            VisualReadiness::Disabled | VisualReadiness::Ready
+        ) {
+            return Err(format!(
+                "doctor compliance check failed: visual_socket={} (gate2_socket={}, egress_route={})",
+                self.visual.status_code(),
+                self.gate2.status_code(),
+                self.egress.as_str()
+            )
+            .into());
+        }
         match (self.gate2.is_ok(), self.egress.is_allowed()) {
             (true, true) => Ok(()),
             (false, true) => Err(format!(
