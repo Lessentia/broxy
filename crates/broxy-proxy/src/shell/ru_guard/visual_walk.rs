@@ -16,7 +16,7 @@ mod sidecar;
 use super::visual_policy::{
     detect_unapproved_attachment, restore_stashed_strings, stash_approved_visual_strings,
 };
-use sidecar::run_visual_sidecar;
+use sidecar::{VisualBatch, run_visual_sidecar};
 
 pub(in crate::shell) struct PreparedVisualJson {
     pub(in crate::shell) turns: Vec<crate::domain::session_risk::turns::Turn>,
@@ -89,16 +89,19 @@ fn sanitize(
     aliases: &mut Evidence,
 ) -> Result<HashSet<String>, ProxyError> {
     let mut approved = HashSet::new();
-    walk_and_sanitize(timeout_ms, socket, root, &mut approved, aliases, 0)?;
+    let mut batch = VisualBatch::new(socket, timeout_ms)?;
+    walk_and_sanitize(&mut batch, root, &mut approved, aliases, 0)?;
     if let Some(reason) = detect_unapproved_attachment(root, &approved) {
         return Err(reject_media(reason));
+    }
+    if !approved.is_empty() {
+        batch.check_time()?;
     }
     Ok(approved)
 }
 
 fn walk_and_sanitize(
-    timeout_ms: u64,
-    socket: &Path,
+    batch: &mut VisualBatch,
     value: &mut Value,
     approved: &mut HashSet<String>,
     aliases: &mut Evidence,
@@ -122,11 +125,11 @@ fn walk_and_sanitize(
                 {
                     for item in items {
                         let previous = aliases.enter(item);
-                        walk_and_sanitize(timeout_ms, socket, item, approved, aliases, depth + 2)?;
+                        walk_and_sanitize(batch, item, approved, aliases, depth + 2)?;
                         aliases.finish(previous, item, approved, depth + 2)?;
                     }
                 } else if matches!(k.as_str(), "inline_data" | "inlineData") {
-                    sanitize_gemini_inline_value(timeout_ms, socket, v, approved, aliases)?;
+                    sanitize_gemini_inline_value(batch, v, approved, aliases)?;
                 } else if is_anthropic_block
                     && k == "source"
                     && v.as_object()
@@ -134,22 +137,22 @@ fn walk_and_sanitize(
                         .and_then(Value::as_str)
                         == Some("base64")
                 {
-                    sanitize_anthropic_source_value(timeout_ms, socket, v, approved, aliases)?;
+                    sanitize_anthropic_source_value(batch, v, approved, aliases)?;
                 } else if k == "image_url" {
-                    sanitize_image_url_value(timeout_ms, socket, v, approved, aliases)?;
+                    sanitize_image_url_value(batch, v, approved, aliases)?;
                 } else if k == "file_data" {
                     if let Value::String(s) = v {
-                        sanitize_data_uri_string(timeout_ms, socket, s, approved, aliases)?;
+                        sanitize_data_uri_string(batch, s, approved, aliases)?;
                     }
                 } else {
-                    walk_and_sanitize(timeout_ms, socket, v, approved, aliases, depth + 1)?;
+                    walk_and_sanitize(batch, v, approved, aliases, depth + 1)?;
                 }
             }
             Ok(())
         }
         Value::Array(items) => {
             for item in items {
-                walk_and_sanitize(timeout_ms, socket, item, approved, aliases, depth + 1)?;
+                walk_and_sanitize(batch, item, approved, aliases, depth + 1)?;
             }
             Ok(())
         }
@@ -158,17 +161,16 @@ fn walk_and_sanitize(
 }
 
 fn sanitize_image_url_value(
-    timeout_ms: u64,
-    socket: &Path,
+    batch: &mut VisualBatch,
     val: &mut Value,
     approved: &mut HashSet<String>,
     aliases: &mut Evidence,
 ) -> Result<(), ProxyError> {
     match val {
-        Value::String(s) => sanitize_data_uri_string(timeout_ms, socket, s, approved, aliases),
+        Value::String(s) => sanitize_data_uri_string(batch, s, approved, aliases),
         Value::Object(obj) => {
             if let Some(Value::String(s)) = obj.get_mut("url") {
-                sanitize_data_uri_string(timeout_ms, socket, s, approved, aliases)?;
+                sanitize_data_uri_string(batch, s, approved, aliases)?;
             }
             Ok(())
         }
@@ -177,14 +179,13 @@ fn sanitize_image_url_value(
 }
 
 fn sanitize_data_uri_string(
-    timeout_ms: u64,
-    socket: &Path,
+    batch: &mut VisualBatch,
     s: &mut String,
     approved: &mut HashSet<String>,
     aliases: &mut Evidence,
 ) -> Result<(), ProxyError> {
     if let Some((media, b64)) = parse_data_uri_attachment(s) {
-        let (out_media, out_b64) = run_visual_sidecar(timeout_ms, socket, media, b64, aliases)?;
+        let (out_media, out_b64) = run_visual_sidecar(batch, media, b64, aliases)?;
         let sanitized = format!("data:{};base64,{out_b64}", out_media.as_mime());
         approved.insert(sanitized.clone());
         *s = sanitized;
@@ -193,8 +194,7 @@ fn sanitize_data_uri_string(
 }
 
 fn sanitize_anthropic_source_value(
-    timeout_ms: u64,
-    socket: &Path,
+    batch: &mut VisualBatch,
     source_val: &mut Value,
     approved: &mut HashSet<String>,
     aliases: &mut Evidence,
@@ -220,7 +220,7 @@ fn sanitize_anthropic_source_value(
         .get("data")
         .and_then(Value::as_str)
         .ok_or_else(|| reject_media("missing Anthropic attachment base64 data"))?;
-    let (out_media, out_b64) = run_visual_sidecar(timeout_ms, socket, media, b64, aliases)?;
+    let (out_media, out_b64) = run_visual_sidecar(batch, media, b64, aliases)?;
     approved.insert(out_b64.clone());
     src.insert(
         "media_type".to_owned(),
@@ -231,8 +231,7 @@ fn sanitize_anthropic_source_value(
 }
 
 fn sanitize_gemini_inline_value(
-    timeout_ms: u64,
-    socket: &Path,
+    batch: &mut VisualBatch,
     inline_val: &mut Value,
     approved: &mut HashSet<String>,
     aliases: &mut Evidence,
@@ -266,7 +265,7 @@ fn sanitize_gemini_inline_value(
         .get("data")
         .and_then(Value::as_str)
         .ok_or_else(|| reject_media("missing Gemini inline_data base64 data"))?;
-    let (out_media, out_b64) = run_visual_sidecar(timeout_ms, socket, media, b64, aliases)?;
+    let (out_media, out_b64) = run_visual_sidecar(batch, media, b64, aliases)?;
     approved.insert(out_b64.clone());
     inner.insert(
         mime_key.to_owned(),

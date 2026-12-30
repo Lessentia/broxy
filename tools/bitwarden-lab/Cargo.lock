@@ -159,7 +159,7 @@ dependencies = [
 
 [[package]]
 name = "broxy-adversary"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "broxy-ru-pii",
  "broxy-scanner",
@@ -171,7 +171,7 @@ dependencies = [
 
 [[package]]
 name = "broxy-ast"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "broxy-vault",
  "tree-sitter",
@@ -180,7 +180,7 @@ dependencies = [
 
 [[package]]
 name = "broxy-contour"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -189,7 +189,7 @@ dependencies = [
 
 [[package]]
 name = "broxy-gate2d"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "broxy-adversary",
  "broxy-proxy",
@@ -207,7 +207,7 @@ dependencies = [
 
 [[package]]
 name = "broxy-logzoom"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "broxy-vault",
  "regex-automata",
@@ -217,14 +217,14 @@ dependencies = [
 
 [[package]]
 name = "broxy-medical"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "broxy-ops"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "broxy-vault",
  "getrandom 0.3.4",
@@ -238,7 +238,7 @@ dependencies = [
 
 [[package]]
 name = "broxy-proxy"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "broxy-ast",
  "broxy-contour",
@@ -261,7 +261,7 @@ dependencies = [
 
 [[package]]
 name = "broxy-ru-pii"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "aho-corasick",
  "broxy-vault",
@@ -273,7 +273,7 @@ dependencies = [
 
 [[package]]
 name = "broxy-scanner"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "aho-corasick",
  "broxy-vault",
@@ -282,7 +282,7 @@ dependencies = [
 
 [[package]]
 name = "broxy-vault"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "getrandom 0.3.4",
  "libc",
@@ -292,7 +292,7 @@ dependencies = [
 
 [[package]]
 name = "broxy-wire-opt"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "broxy-vault",
  "serde",

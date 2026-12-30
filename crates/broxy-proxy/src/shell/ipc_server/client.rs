@@ -91,6 +91,7 @@ pub(super) fn ipc_io(err: io::Error) -> ProxyError {
 
 enum Operation {
     ScopedRequest,
+    AdmitTurn,
     LogView,
     LogGrepDisclosed,
     CommandIngest,
@@ -100,6 +101,7 @@ enum Operation {
 fn require_support(socket: &Path, scoped: bool, operation: Operation) -> Result<(), ProxyError> {
     let unsupported = || {
         ProxyError::IpcProtocol(match operation {
+        Operation::AdmitTurn => "daemon does not advertise session_risk.v1 support".into(),
         Operation::LogView => "daemon does not advertise log_view.v1 support; use plain log grep or log slice in this session".into(),
         Operation::LogGrepDisclosed => "daemon does not advertise log_grep_notice.v1 support".into(),
         Operation::ScopedRequest | Operation::CommandIngest | Operation::Present =>
@@ -114,6 +116,7 @@ fn require_support(socket: &Path, scoped: bool, operation: Operation) -> Result<
         }
     })?;
     if capabilities.protocol_version < 2
+        || (matches!(operation, Operation::AdmitTurn) && !capabilities.supports_session_risk())
         || (scoped && !capabilities.session_isolation)
         || (matches!(operation, Operation::LogView) && !capabilities.supports_log_view())
         || (matches!(operation, Operation::LogGrepDisclosed)
@@ -164,6 +167,9 @@ pub fn send_ipc_command_ingest(
 
 /// Sends a single JSON-line [`IpcRequest`] over `socket_path` and reads its [`IpcResponse`].
 pub fn send_ipc_request(socket_path: &Path, req: &IpcRequest) -> Result<IpcResponse, ProxyError> {
+    if matches!(req, IpcRequest::AdmitTurn { .. }) {
+        return Err(ProxyError::IpcProtocol("protected session required".into()));
+    }
     if matches!(req, IpcRequest::LogView { .. }) {
         require_support(socket_path, false, Operation::LogView)?;
     } else if matches!(req, IpcRequest::LogGrepDisclosed { .. }) {
@@ -177,7 +183,9 @@ pub fn send_scoped_ipc_request(
     session_id: &SessionId,
     req: &IpcRequest,
 ) -> Result<IpcResponse, ProxyError> {
-    let operation = if matches!(req, IpcRequest::LogView { .. }) {
+    let operation = if matches!(req, IpcRequest::AdmitTurn { .. }) {
+        Operation::AdmitTurn
+    } else if matches!(req, IpcRequest::LogView { .. }) {
         Operation::LogView
     } else if matches!(req, IpcRequest::LogGrepDisclosed { .. }) {
         Operation::LogGrepDisclosed

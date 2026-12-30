@@ -14,10 +14,11 @@ use broxy_vault::Zeroizing;
 use crate::domain::error::ProxyError;
 use crate::domain::visual_proto::{
     MAX_VISUAL_INPUT_BYTES, MAX_VISUAL_REPLY_WIRE_BYTES, VisualDecision, VisualMediaKind,
-    VisualRequest, verify_visual_v1_response,
+    VisualRequest, try_encode_base64, verify_bounded_response,
 };
 
 use super::envelope_walk::fresh_request_id;
+mod connect;
 
 /// Strictly verifies that `socket` is a non-symlink Unix domain socket with exact `0600`
 /// permissions owned by the current effective UID.
@@ -54,7 +55,7 @@ pub fn verify_visual_peer_credentials(stream: &UnixStream) -> Result<(), ProxyEr
     verify_owner_peer_credentials(stream, "visual")
 }
 
-/// Shared post-connect `SO_PEERCRED` peer UID verification (single `unsafe` site across sidecars).
+/// Shared post-connect `SO_PEERCRED` peer UID verification across sidecars.
 pub(super) fn verify_owner_peer_credentials(
     stream: &UnixStream,
     label: &str,
@@ -121,14 +122,16 @@ pub(super) fn query_visual_v1(
     socket: &Path,
     media: VisualMediaKind,
     raw_bytes: &[u8],
-    timeout_ms: u64,
+    deadline: Instant,
+    output_limit: usize,
 ) -> Result<VisualDecision, ProxyError> {
     query_visual_v1_with_limits(
         socket,
         media,
         raw_bytes,
-        Duration::from_millis(timeout_ms),
+        deadline,
         MAX_VISUAL_REPLY_WIRE_BYTES,
+        output_limit,
     )
 }
 
@@ -136,8 +139,9 @@ fn query_visual_v1_with_limits(
     socket: &Path,
     media: VisualMediaKind,
     raw_bytes: &[u8],
-    total_timeout: Duration,
+    deadline: Instant,
     max_reply_bytes: u64,
+    output_limit: usize,
 ) -> Result<VisualDecision, ProxyError> {
     if raw_bytes.is_empty() || raw_bytes.len() > MAX_VISUAL_INPUT_BYTES {
         return Ok(VisualDecision::FailClosed(
@@ -147,35 +151,37 @@ fn query_visual_v1_with_limits(
     if !media.validate_magic(raw_bytes) {
         return Ok(VisualDecision::FailClosed("visual input magic mismatch"));
     }
-    let deadline = Instant::now()
-        .checked_add(total_timeout)
-        .ok_or_else(|| ProxyError::InvalidHttp("visual timeout overflow".into()))?;
     let _ = remaining_until(deadline, "visual")?;
     verify_visual_socket_security(socket)?;
 
     let request_id = fresh_request_id()?;
-    let req = VisualRequest::new(request_id.clone(), media, raw_bytes);
-    let mut wire = Zeroizing::new(
-        serde_json::to_vec(&req).map_err(|e| ProxyError::InvalidHttp(e.to_string()))?,
-    );
+    let payload = try_encode_base64(raw_bytes)
+        .ok_or_else(|| ProxyError::Io("visual payload allocation failed".into()))?;
+    let req = VisualRequest::with_payload(request_id.clone(), media, payload);
+    let mut wire = Zeroizing::new(Vec::new());
+    // The protocol, media, 24 hex digits and JSON punctuation fit in 128 bytes.
+    wire.try_reserve_exact(req.payload_b64.len().saturating_add(128))
+        .map_err(|_| ProxyError::Io("visual request allocation failed".into()))?;
+    serde_json::to_writer(&mut *wire, &req).map_err(|e| ProxyError::InvalidHttp(e.to_string()))?;
+    drop(req);
     wire.push(b'\n');
 
-    let _ = remaining_until(deadline, "visual")?;
-    let mut stream = UnixStream::connect(socket)
-        .map_err(|e| ProxyError::Io(format!("visual socket connect: {e}")))?;
+    let mut stream = connect::connect(socket, deadline)?;
     // Authenticate connected peer UID via kernel SO_PEERCRED before sending a single raw byte.
     verify_visual_peer_credentials(&stream)?;
 
     write_all_deadline(&mut stream, &wire, deadline, "visual")?;
+    drop(wire);
     shutdown_write_checked(&stream, "visual")?;
 
     let reply = read_bounded_reply_deadline(&mut stream, max_reply_bytes, deadline, "visual")?;
     let reply_str = std::str::from_utf8(&reply)
         .map_err(|_| ProxyError::InvalidHttp("non-utf8 visual sidecar reply".into()))?;
-    Ok(verify_visual_v1_response(
+    Ok(verify_bounded_response(
         &request_id,
         media,
         reply_str.trim(),
+        output_limit,
     ))
 }
 
@@ -255,6 +261,9 @@ pub(super) fn read_bounded_reply_deadline(
             Ok(0) => break,
             Ok(n) => {
                 if let Some(slice) = chunk.get(..n) {
+                    reply
+                        .try_reserve(n)
+                        .map_err(|_| ProxyError::Io(format!("{label} reply allocation failed")))?;
                     reply.extend_from_slice(slice);
                 }
                 if u64::try_from(reply.len()).unwrap_or(u64::MAX) > max_reply_bytes {

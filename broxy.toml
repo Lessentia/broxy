@@ -37,14 +37,18 @@ max_entries = 4096
 [anti_spin]
 trip_threshold = 3
 
-# RU-152FZ / 323-FZ enterprise contour (uncomment to activate; Armored Lock prevents downgrade)
+# Opt-in Enterprise (RU 152-ФЗ / 323-ФЗ). See docs/PRODUCT-BOUNDARY.md.
+# Configure this section in the owner's policy. Core installation leaves it disabled.
+# Provision Gate 2 R4 and the visual service separately before setting their sockets.
 # [compliance.ru_152fz]
 # enabled = true
-# egress = "ru_sovereign"                      # default (1B): RF/local LLMs only | "ru_deidentified_cloud" (1-line admin unlock)
+# egress = "ru_sovereign"                      # default, RF/local LLMs only | "ru_deidentified_cloud"
 # sovereign_allow_hosts = []                   # extra internal/LAN vLLM/MedGemma hosts
-# free_text = "strict_drop"                    # default (3A): 0% leaks without Gate 2 | "allow_after_gate1" (requires ack below)
+# free_text = "strict_drop"                    # drop free text without Gate 2 | "allow_after_gate1" requires acknowledgement
 # acknowledge_free_text_leak_liability = false # must be true to opt into allow_after_gate1 (3B)
-# gate2_socket = ""                            # e.g. "/run/broxy/gate2.sock" (0600, broxy.gate2.v1)
+# gate2_socket = ""                            # Armored Lock pins the owner's choice, e.g. "/run/broxy/gate2.sock" (0600)
+# visual_socket = ""                           # empty blocks detected attachments on deidentified cloud egress
+# visual_timeout_ms = 15000                    # v0.3.0 shares one deadline across attachments in a request
 # wire_micro_tokens = true                     # append-only @O1/@P1/@H1 + cached 4-line primer
 # draft_only_guard = true                      # read + unposted drafts only for 1C/MIS/DB contours
 

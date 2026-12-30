@@ -1,6 +1,7 @@
 //! Pure Sans-I/O `broxy.visual.v1` local UDS sidecar protocol contract, media magic-byte
 //! verification, and fail-closed response validation.
 
+pub mod budget;
 mod codec;
 mod stream;
 mod text;
@@ -11,6 +12,7 @@ use std::sync::LazyLock;
 use broxy_scanner::{PrivacyMode, ScannerEngine, check_text};
 use serde::{Deserialize, Serialize};
 
+pub(crate) use codec::try_encode_base64;
 pub use codec::{VisualReplyContext, decode_base64_bounded, encode_base64, restore_visual_aliases};
 pub use stream::VisualSseRestorer;
 pub use text::VisualTextStream;
@@ -109,11 +111,19 @@ impl std::fmt::Debug for VisualRequest {
 impl VisualRequest {
     #[must_use]
     pub fn new(request_id: String, media: VisualMediaKind, raw_bytes: &[u8]) -> Self {
+        Self::with_payload(request_id, media, encode_base64(raw_bytes))
+    }
+
+    pub(crate) fn with_payload(
+        request_id: String,
+        media: VisualMediaKind,
+        payload_b64: String,
+    ) -> Self {
         Self {
             protocol: VISUAL_PROTOCOL_VERSION.to_owned(),
             request_id,
             media,
-            payload_b64: encode_base64(raw_bytes),
+            payload_b64,
         }
     }
 }
@@ -206,6 +216,20 @@ pub fn verify_visual_v1_response(
     input_media: VisualMediaKind,
     response_json: &str,
 ) -> VisualDecision {
+    verify_bounded_response(
+        expected_request_id,
+        input_media,
+        response_json,
+        MAX_VISUAL_OUTPUT_BYTES,
+    )
+}
+
+pub(crate) fn verify_bounded_response(
+    expected_request_id: &str,
+    input_media: VisualMediaKind,
+    response_json: &str,
+    output_limit: usize,
+) -> VisualDecision {
     let Ok(parsed) = serde_json::from_str::<VisualResponse>(response_json) else {
         return VisualDecision::FailClosed("malformed visual v1 json");
     };
@@ -217,7 +241,7 @@ pub fn verify_visual_v1_response(
     }
     match parsed.verdict.as_str() {
         "fail_closed" => VisualDecision::FailClosed("visual sidecar failed closed"),
-        "sanitized" => verify_sanitized_payload(input_media, parsed),
+        "sanitized" => verify_sanitized_payload(input_media, parsed, output_limit),
         _ => VisualDecision::FailClosed("unknown visual verdict"),
     }
 }
@@ -228,6 +252,7 @@ static VISUAL_SCANNER: LazyLock<Result<ScannerEngine, String>> =
 fn verify_sanitized_payload(
     input_media: VisualMediaKind,
     parsed: VisualResponse,
+    output_limit: usize,
 ) -> VisualDecision {
     let expected_media = input_media.expected_sanitized_media();
     let Some(output_media) = parsed.output_media else {
@@ -239,7 +264,9 @@ fn verify_sanitized_payload(
     let Some(payload_b64) = parsed.payload_b64 else {
         return VisualDecision::FailClosed("missing visual payload_b64");
     };
-    let Some(bytes) = decode_base64_bounded(&payload_b64, MAX_VISUAL_OUTPUT_BYTES) else {
+    let Some(bytes) =
+        decode_base64_bounded(&payload_b64, output_limit.min(MAX_VISUAL_OUTPUT_BYTES))
+    else {
         return VisualDecision::FailClosed("invalid or oversized visual payload_b64");
     };
     if bytes.is_empty() || !output_media.validate_magic(&bytes) {

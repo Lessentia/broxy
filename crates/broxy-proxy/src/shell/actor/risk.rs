@@ -1,7 +1,8 @@
 //! Only the actor can turn an admitted SessionScope into a vault namespace.
 //! The listener cannot select a scope from a header, cookie, or JSON field.
 use super::{
-    ActorCommand, ProxyError, SessionClient, SessionScope, Sessions, SyncSender, Zeroizing,
+    ActorCommand, IpcResponse, ProxyError, SessionClient, SessionScope, Sessions, SyncSender,
+    Zeroizing, ipc_error,
 };
 use crate::domain::session_risk::{RiskSummary, Verdict, turns::Turn};
 use ring::rand::{SecureRandom, SystemRandom};
@@ -23,6 +24,25 @@ impl SessionClient {
 }
 
 impl Sessions {
+    pub(super) fn admit_turn(
+        &mut self,
+        scope: SessionScope,
+        now: u64,
+        text: String,
+    ) -> IpcResponse {
+        let text = Zeroizing::new(text);
+        if !matches!(scope, SessionScope::Scoped(_)) || !self.has_protected_binding(&scope) {
+            return ipc_error("protected session required");
+        }
+        let mut turn = Turn::new("user");
+        turn.text = text;
+        match self.observe_scope(scope, now, vec![turn]) {
+            Ok(Verdict::Normal) => IpcResponse::Ok,
+            Ok(Verdict::Escalate | Verdict::Saturated) => ipc_error("[BLOCKED_SESSION_RISK]"),
+            Err(_) => ipc_error("session risk unavailable"),
+        }
+    }
+
     pub(super) fn dispatch_risk(&mut self, scope: SessionScope, req: Request, now: u64) {
         match req {
             Request::Summary(reply) => {
@@ -33,21 +53,18 @@ impl Sessions {
                 let _sent = reply.send(summary);
             }
             Request::Observe(turns, reply) => {
-                let namespace = self
-                    .access(scope, now)
-                    .map(|state| state.vault.namespace_id())
-                    .map_err(ProxyError::from);
-                let _sent = reply.send(namespace.and_then(|id| self.observe(id, now, turns)));
+                let _sent = reply.send(self.observe_scope(scope, now, turns));
             }
         }
     }
 
-    fn observe(
+    pub(super) fn observe_scope(
         &mut self,
-        namespace: u32,
+        scope: SessionScope,
         now: u64,
         turns: Vec<Turn>,
     ) -> Result<Verdict, ProxyError> {
+        let namespace = self.access(scope, now)?.vault.namespace_id();
         let mut salt = Zeroizing::new([0; 32]);
         SystemRandom::new().fill(salt.as_mut()).map_err(|_| {
             ProxyError::ServiceUnavailable("session risk entropy unavailable".into())
