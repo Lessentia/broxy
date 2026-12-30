@@ -17,6 +17,8 @@ broxy demo
 
 The demo uses synthetic traffic and temporary files. It exercises a local proxy, log summaries, a checksum mismatch and rollback. Installing the binary alone leaves your AI client's routing unchanged.
 
+For v0.3.0, the [product boundary](docs/PRODUCT-BOUNDARY.md) explains which workflows come with Core and which require separate services. The [changelog](CHANGELOG.md) tracks unreleased changes.
+
 ## Choose what to protect
 
 | When you want to… | Start here | What to check |

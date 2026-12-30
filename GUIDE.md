@@ -1,6 +1,6 @@
-# Broxy 0.2.7 reference
+# Broxy reference
 
-[Quick start](README.md)
+[Quick start](README.md) · [v0.3.0 product boundary](docs/PRODUCT-BOUNDARY.md) · [Changelog](CHANGELOG.md)
 
 ## Table of Contents
 
@@ -130,6 +130,8 @@ broxy doctor
 # 5. Optional: run microbenchmarks on your machine
 broxy bench
 ```
+
+The standard installation covers Core. For the [opt-in enterprise profile](docs/PRODUCT-BOUNDARY.md#opt-in-enterprise), set up Gate 2 R4 and the visual service separately, including their models and sockets. Check the capabilities reported by `broxy doctor` and test the route with synthetic data. After an upgrade, restart explicitly managed proxies and check CLI and daemon compatibility again.
 
 ### Protection Levels: User (Level 2) vs. Hardened Host (Level 3)
 
@@ -298,22 +300,21 @@ Default `run` combines stdout and stderr in pipe order. Above 512 KiB it scans t
 A live daemon returns a `{{ref:log_...}}` handle with a digest. The `present.v1` capability covers command presentation, streaming deposits and structured raw slices. Diagnostic runs also need `diagnose.v2`. Agent scans and command output require the matching scanner and log policy (`identity.v6`), including `run --raw`. Changing this policy selects a new automatic session. Old references stay with their original helper. The CLI checks live report support before taking snapshots or starting a child. Offline runs cannot retrieve log handles.
 
 ```sh
-# Inspect an exact inclusive 1-based line range (supports N..M or N..=M)
-broxy log slice "<log-ref>" 1..40
+# Set log_ref to the quoted handle from the digest. For a known key, select fields.
+broxy log facts --field status --field amount "$log_ref" 01
 
-# Omit `N: ` prefixes so recovered output pipes cleanly into `broxy validate json`, `jq`, or `python3`
-# (truncation notices, if any, are emitted to stderr instead of stdout)
-broxy log slice --raw "<log-ref>" 1..1 | broxy validate json
-
-# Search retained lines with a pattern (default --limit 50; pass --raw to omit line numbers)
-broxy log grep "<log-ref>" 'error\[E' --limit 25
-broxy log grep --raw "<log-ref>" '"status":'
-
-# Set log_ref to the handle from the digest. Return up to 4 KiB with context.
+# Find a pattern alone or include nearby lines within a 4 KiB budget.
+broxy log grep -C 0 --limit 25 --max-bytes 4096 "$log_ref" 'error\[E'
 broxy log grep -C 3 --max-bytes 4096 "$log_ref" 'retry'
 
-# Look up a literal key across distant records. Only print the requested fields.
-broxy log facts --field status --field amount "$log_ref" 01
+# For a failure overview, check the outcome and drill_needed.
+broxy log triage "$log_ref"
+
+# Read a known inclusive, 1-based range from the digest (N..M or N..=M).
+broxy log slice --max-bytes 4096 "$log_ref" 42..48
+
+# For a known JSON line, omit line numbers. Truncation notices go to stderr.
+broxy log slice --raw "$log_ref" 42..42 | broxy validate json
 ```
 
 Use `log facts` when you know a public record key, for example `event 01`
@@ -321,7 +322,7 @@ and `proof 01`. Check the line numbers and labels before pairing values.
 A token can occur in several unrelated records. Inspect warnings on stderr
 and use a numbered slice if a value is missing, inconsistent or clipped.
 For a known text pattern, `grep -C 0` can be just as effective in one call.
-Keep private values out of command arguments.
+Keep private values out of command arguments. The [agent lookup guide](docs/LOG_LOOKUP.md) explains how to bound follow-up calls, bytes and line ranges with `tools/log_lookup.py`.
 
 The [context and paging options](docs/log-navigation.md) require a daemon
 advertising `log_view.v1`. Plain grep and slice still work with older
@@ -558,7 +559,7 @@ and leaves unreported costs unknown.
 3. **Prefer literal `argv` over shell strings:** Use `broxy run -- <program> <arg1> <arg2>` (or `--exec` for zero-argument executables) whenever shell pipelines are unnecessary. Use `broxy run --shell -- '<script>'` explicitly when pipes, globbing, or redirections are required. `broxy ast check` accepts the exact same forms.
 4. **Never attempt to weaken or bypass security:** Flags such as `--no-ast`, `--no-redact`, `--no-mitm`, `--no-tool-guard`, `--disable-guard`, `--disable-security`, `--unsafe`, and `--bypass` are unconditionally rejected by Armored Lock with exit code `2`.
 5. **Treat tainted handles as opaque:** Never pass `sec_*`, `pem_*`, or `jwt_*` to commands that print or exfiltrate values (`echo`, `curl`, external sinks); the AST & taint guard blocks tainted exfiltration.
-6. **Drill into `{{ref:log_*}}` before guessing:** When `broxy run` returns a compressed digest, use `broxy log facts "<ref>" <key>`, `broxy log grep "<ref>" '<pattern>'` or `broxy log slice "<ref>" <start..end>` instead of re-running noisy commands. Pass `--raw` to `broxy log slice` / `broxy log grep` when piping recovered lines into `broxy validate json`, `jq`, or scripts (truncation notices go to `stderr`), or pass `--raw` to `broxy run` when you need separate, streaming redacted output (compact single-line JSON `<= 16 KiB` on successful runs already passes through automatically).
+6. **Choose a [log lookup](#3-logzoom-drill-down) by question.** Use `facts --field` for a key and fields, `grep -C` for a pattern and its context, `triage` for a failure overview, and `slice --max-bytes` for known lines. For pipelines use `--raw` on grep or slice without a byte budget. Never repeat a side effect just to recover its output.
 7. **Obey Anti-Spin signals:** If Anti-Spin triggers after repeated identical failures (`trip_threshold`, default `3`), stop retrying blindly; inspect the retained transcript via `broxy log slice` / `grep` and the observed child exit code before changing strategy.
 8. **Snapshot before risky mutations:** Pass `--snapshot <file>` to `broxy run` (or run `broxy snapshot <file>` first) and recover with `broxy rollback [tx_id]` from the same working directory (or pass `--tx-dir DIR`).
 9. **Validate syntax before saving/deploying:** Run `broxy validate <json|yaml|toml|sql> [file]` before handing off modified configs or SQL migrations.
@@ -649,7 +650,7 @@ Measured with `broxy bench` on the `0.2.7` static Linux `x86_64-unknown-linux-mu
 
 ## Workspace Architecture
 
-Broxy is organized into nine focused crates (see [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for detailed module contracts):
+These crates cover the core workflows, opt-in profiles and engineering checks. See the [architecture](docs/ARCHITECTURE.md) for module contracts and the [product boundary](docs/PRODUCT-BOUNDARY.md) for deployment scope.
 
 | Crate | Responsibility |
 |---|---|
@@ -660,6 +661,10 @@ Broxy is organized into nine focused crates (see [`docs/ARCHITECTURE.md`](docs/A
 | `crates/broxy-ops` | Bounded-memory streaming `eq`, `verify-file`, `diff`, `validate` (`json`/`yaml`/`toml`/`sql`), and atomic transaction snapshot/rollback. |
 | `crates/broxy-proxy` | Local HTTP/CONNECT MITM proxy, SSE/JSON tool-call firewall, strict DER/X.509/PKIX/RFC 4518 CA engine, and scoped Unix IPC actor. |
 | `crates/broxy-cli` | Single-binary CLI entrypoint, configuration parser & Armored Lock merger, Anti-Spin detector, crash-safe installer, `doctor`, `demo`, `bench`. |
+| `crates/broxy-ru-pii` and `crates/broxy-gate2d` | RU personal data detection and the separate local Gate 2 verifier. |
+| `crates/broxy-contour` and `crates/broxy-medical` | Database and clinical record policies. |
+| `crates/broxy-wire-opt` | Compact aliases for repeated references. |
+| `crates/broxy-adversary` | Engineering evaluations of re-identification risk. |
 | `crates/broxy-gate` | Standalone 7-layer offline verification gate (Layers A–G) and domain/shell LOC ratchet checker. |
 | `crates/broxy-exp` | Opt-in experimental modules (disabled by default; excluded from standard builds unless feature-flagged). |
 
