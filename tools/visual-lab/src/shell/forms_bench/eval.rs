@@ -62,13 +62,8 @@ fn mask_package_and_verify_form(
         .collect();
     let mut aliases = Vec::new();
     let mut counters = VisualAliasCounters::with_epoch(W4_FIXTURE_ALIAS_EPOCH);
-    let plan = build_scan_redaction_plan(
-        scan,
-        &gate.per_line,
-        ocr_count,
-        &mut aliases,
-        &mut counters,
-    );
+    let plan =
+        build_scan_redaction_plan(scan, &gate.per_line, ocr_count, &mut aliases, &mut counters);
     let mut masked = scan.image.clone();
     let mask_report = if !plan.regions.is_empty() {
         apply_opaque_mask(&mut masked, &plan.regions, &eng.ttf_mask)?
@@ -259,16 +254,11 @@ fn scan_input(
     eng: &mut FormsEngines,
     profile: OcrProfile,
 ) -> Result<OrientOutcome> {
-    // Start dense pages upright. A weak line must not authorize a fast rotated guess.
-    let classifier = match profile {
-        OcrProfile::Strict => eng.doc_ori.as_mut(),
-        OcrProfile::DenseForm => None,
-    };
     scan_page_with_axis_d(
         page,
         &mut eng.ocr,
         &mut eng.vision,
-        classifier,
+        profile.orientation_classifier(eng.doc_ori.as_mut()),
         None,
         PageScanConfig {
             run_rf_detr: eng.run_rf_detr,

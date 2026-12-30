@@ -13,7 +13,7 @@ use super::{
     visual_pipeline::{VisualAliasCounters, VisualDaemonState, handle_visual_request},
     w3_metrics::{SHA_DET_V5, SHA_REC_V6_ONNX, SHA_REC_V6_YML, SHA_RF_DETR, SHA_YUNET, pinned},
 };
-use crate::{Failure, Result};
+use crate::{Failure, Result, domain::ocr_profile::OcrProfile};
 use broxy_proxy::{
     VISUAL_PROTOCOL_VERSION, VisualRequest, VisualResponse, probe_gate2_v1_socket,
     verify_gate2_socket_security,
@@ -32,6 +32,7 @@ use std::{
 pub const MAX_REQUEST_WIRE_BYTES: u64 = 14 * 1024 * 1024;
 
 pub struct ServeVisualArgs {
+    pub ocr_profile: OcrProfile,
     pub socket: PathBuf,
     pub gate2_socket: PathBuf,
     pub models_dir: PathBuf,
@@ -41,6 +42,26 @@ pub struct ServeVisualArgs {
     pub threads: usize,
     pub run_rf_detr: bool,
     pub max_requests: Option<usize>,
+}
+
+impl ServeVisualArgs {
+    /// Local startup diagnostics, emitted only after model loading and socket binding succeed.
+    #[must_use]
+    pub fn readiness(&self, alias_epoch: &str) -> Value {
+        let classifier = self
+            .ocr_profile
+            .orientation_classifier(self.doc_ori_model.as_ref());
+        json!({
+            "status": "ready",
+            "protocol": VISUAL_PROTOCOL_VERSION,
+            "socket": self.socket.display().to_string(),
+            "alias_epoch": alias_epoch,
+            "ocr_profile": self.ocr_profile.name(),
+            "rf_detr_enabled": self.run_rf_detr,
+            "doc_ori_enabled": classifier.is_some(),
+            "dinov2_enabled": self.dinov2_model.is_some(),
+        })
+    }
 }
 
 pub fn parse_serve_args(
@@ -55,6 +76,7 @@ pub fn parse_serve_args(
     let mut threads = 4_usize;
     let mut run_rf_detr = true;
     let mut max_requests = None;
+    let mut profile = None;
 
     while let Some(flag) = input.next() {
         let key = flag.to_str().ok_or(Failure::Usage)?;
@@ -74,10 +96,15 @@ pub fn parse_serve_args(
             "--threads" => threads = parse_usize_arg(input.next(), 1, 12)?,
             "--max-requests" => max_requests = Some(parse_usize_arg(input.next(), 1, 100_000)?),
             "--no-rf-detr" => run_rf_detr = false,
+            "--ocr-profile" if profile.is_none() => {
+                let raw = input.next().ok_or(Failure::Usage)?;
+                profile = Some(OcrProfile::parse(raw.to_str().ok_or(Failure::Usage)?)?);
+            }
             _ => return Err(Failure::Usage),
         }
     }
     Ok(ServeVisualArgs {
+        ocr_profile: profile.unwrap_or_default(),
         socket: socket.ok_or(Failure::Usage)?,
         gate2_socket: gate2_socket.ok_or(Failure::Usage)?,
         models_dir: models_dir.ok_or(Failure::Usage)?,
@@ -125,15 +152,7 @@ pub fn run_serve_visual(args: &ServeVisualArgs) -> Result<Value> {
 
     let bound = BoundUnixSocket::bind(&args.socket)?;
 
-    let ready = json!({
-        "status": "ready",
-        "protocol": VISUAL_PROTOCOL_VERSION,
-        "socket": args.socket.display().to_string(),
-        "alias_epoch": state.alias_counters.epoch_hex(),
-        "rf_detr_enabled": args.run_rf_detr,
-        "doc_ori_enabled": state.doc_ori.is_some(),
-        "dinov2_enabled": state.dinov2.is_some(),
-    });
+    let ready = args.readiness(state.alias_counters.epoch_hex());
     writeln!(std::io::stderr(), "{ready}").map_err(|_| Failure::Export)?;
 
     let mut served = 0_usize;
@@ -192,6 +211,7 @@ fn load_daemon_state(args: &ServeVisualArgs) -> Result<VisualDaemonState> {
         .map_err(|_| Failure::Oracle)?;
     let alias_counters = VisualAliasCounters::from_os_random()?;
     Ok(VisualDaemonState {
+        ocr_profile: args.ocr_profile,
         ocr,
         vision,
         doc_ori,

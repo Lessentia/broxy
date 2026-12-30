@@ -18,6 +18,15 @@ impl OcrProfile {
         }
     }
 
+    /// Dense forms start upright so a weak text line cannot approve a fast rotated guess.
+    #[must_use]
+    pub fn orientation_classifier<T>(self, classifier: Option<T>) -> Option<T> {
+        match self {
+            Self::Strict => classifier,
+            Self::DenseForm => None,
+        }
+    }
+
     #[must_use]
     pub fn gate(self) -> OcrGateConfig {
         match self {

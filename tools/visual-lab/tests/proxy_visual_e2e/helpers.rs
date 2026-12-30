@@ -20,6 +20,7 @@ use visual_lab::{
     domain::{
         image_buf::RgbImageBuf,
         ocr_post::{OcrGateConfig, OcrVerdict},
+        ocr_profile::OcrProfile,
         pdf_audit::text_contains_sensitive_needle,
         synth_docs::FontPack,
     },
@@ -33,9 +34,9 @@ pub struct ChildGuard(Child);
 
 impl Drop for ChildGuard {
     fn drop(&mut self) {
-        if self.0.kill().is_ok() && self.0.wait().is_ok() {
-            // Child terminated cleanly.
-        }
+        // Reap even a daemon that exited before the shutdown request.
+        let _ = self.0.kill();
+        let _ = self.0.wait();
     }
 }
 
@@ -46,6 +47,7 @@ pub fn spawn_visual_daemon(
     runtime: &Path,
     doc_ori: Option<&str>,
     dinov2: Option<&str>,
+    profile: OcrProfile,
 ) -> Result<(ChildGuard, String), Box<dyn Error>> {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_visual-lab"));
     cmd.args(["serve-visual", "--socket"])
@@ -56,7 +58,7 @@ pub fn spawn_visual_daemon(
         .arg(models_dir)
         .arg("--runtime")
         .arg(runtime)
-        .args(["--threads", "4", "--no-rf-detr"])
+        .args(["--threads", "2", "--no-rf-detr"])
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
     if let Some(ori) = doc_ori {
@@ -65,9 +67,12 @@ pub fn spawn_visual_daemon(
     if let Some(d) = dinov2 {
         cmd.arg("--dinov2-model").arg(d);
     }
-    let mut child = cmd.spawn()?;
-    let stderr = child.stderr.take().ok_or("missing visuald stderr")?;
-    let guard = ChildGuard(child);
+    // Omit the option for Strict to exercise the daemon's real default.
+    if profile == OcrProfile::DenseForm {
+        cmd.args(["--ocr-profile", "dense-form"]);
+    }
+    let mut guard = ChildGuard(cmd.spawn()?);
+    let stderr = guard.0.stderr.take().ok_or("missing visuald stderr")?;
     let mut line = String::new();
     let _bytes = BufReader::new(stderr).read_line(&mut line)?;
     let ready: Value = serde_json::from_str(line.trim())
@@ -75,6 +80,12 @@ pub fn spawn_visual_daemon(
     if ready.get("status").and_then(Value::as_str) != Some("ready") {
         return Err(format!("visuald not ready: {line}").into());
     }
+    assert_eq!(ready["protocol"], "broxy.visual.v1");
+    assert_eq!(ready["ocr_profile"], profile.name());
+    assert_eq!(
+        ready["doc_ori_enabled"],
+        doc_ori.is_some() && profile == OcrProfile::Strict
+    );
     let epoch = ready
         .get("alias_epoch")
         .and_then(Value::as_str)
@@ -108,10 +119,13 @@ pub fn verify_upstream_png_clean(
             .pointer("/content/0/image_url/url")
             .and_then(Value::as_str)
             .ok_or("missing openai uri")?;
-        let (_media, raw_b64) = parse_data_uri_attachment(uri).ok_or("bad data uri")?;
+        let (media, raw_b64) = parse_data_uri_attachment(uri).ok_or("bad data uri")?;
+        assert_eq!(media, broxy_proxy::VisualMediaKind::Png);
         raw_b64.to_owned()
     };
     let png = decode_base64_bounded(&b64, 16 * 1024 * 1024).ok_or("bad png b64")?;
+    assert!(broxy_proxy::VisualMediaKind::Png.validate_magic(&png));
+    assert!(visual_lab::shell::raster_clean::inspect_raster_metadata(&png).is_clean());
     for c in canaries {
         assert!(
             !png.windows(c.len()).any(|w| w == c.as_bytes()),
@@ -224,8 +238,12 @@ pub fn load_fonts() -> Result<FontPack, Box<dyn Error>> {
 }
 
 pub fn openai_png_payload(png: &[u8]) -> String {
+    openai_image_payload("image/png", png)
+}
+
+pub fn openai_image_payload(mime: &str, image: &[u8]) -> String {
     json!({"model": "gpt-5", "messages": [{"role": "user", "content": [
-        {"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{}", encode_base64(png))}}
+        {"type": "image_url", "image_url": {"url": format!("data:{mime};base64,{}", encode_base64(image))}}
     ]}]})
     .to_string()
 }
@@ -236,7 +254,17 @@ pub fn bind_proxy(
     visual_socket: Option<PathBuf>,
     session: SessionClient,
 ) -> Result<ProxyServer, ProxyError> {
-    ProxyServer::bind_with_options(
+    let (config, options) = proxy_settings(upstream_addr, gate2_sock, visual_socket, 25_000);
+    ProxyServer::bind_with_options(config, options, session)
+}
+
+pub fn proxy_settings(
+    upstream_addr: SocketAddr,
+    gate2_sock: &Path,
+    visual_socket: Option<PathBuf>,
+    visual_timeout_ms: u64,
+) -> (ProxyConfig, ProxyRuntimeOptions) {
+    (
         ProxyConfig {
             listen_addr: "127.0.0.1:0".into(),
             upstream_url: format!("http://{upstream_addr}"),
@@ -250,12 +278,11 @@ pub fn bind_proxy(
                 free_text: FreeTextGuardMode::Gate2UnixSocket(gate2_sock.to_owned()),
                 wire_micro_tokens: ContourToggle::On,
                 visual_socket,
-                visual_timeout_ms: 25_000,
+                visual_timeout_ms,
                 ..RuGuardConfig::default()
             },
             ..Default::default()
         },
-        session,
     )
 }
 

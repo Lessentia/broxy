@@ -30,7 +30,7 @@ use crate::{
     Failure, Result,
     domain::{
         image_buf::RgbImageBuf,
-        ocr_post::OcrGateConfig,
+        ocr_profile::OcrProfile,
         visual_vault::{MaskRenderReport, apply_opaque_mask},
     },
 };
@@ -44,6 +44,7 @@ const MAX_PDF_PAGES: usize = 16;
 
 /// Live models and monotonic alias state owned by the single-threaded `serve-visual` daemon.
 pub struct VisualDaemonState {
+    pub ocr_profile: OcrProfile,
     pub ocr: OnnxOcrEngine,
     pub vision: OnnxVisionGuard,
     pub doc_ori: Option<DocOrientationClassifier>,
@@ -185,14 +186,16 @@ fn sanitize_one_page(
 ) -> Result<PageOutcome> {
     let cfg = PageScanConfig {
         run_rf_detr: state.run_rf_detr,
-        gate: OcrGateConfig::default(),
+        gate: state.ocr_profile.gate(),
         axis_d: state.axis_d,
     };
     let orient = scan_page_with_axis_d(
         img,
         &mut state.ocr,
         &mut state.vision,
-        state.doc_ori.as_mut(),
+        state
+            .ocr_profile
+            .orientation_classifier(state.doc_ori.as_mut()),
         state.dinov2.as_mut(),
         cfg,
     )?;
